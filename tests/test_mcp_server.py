@@ -81,16 +81,17 @@ class McpProtocolTests(unittest.TestCase):
 
         resources = self.server.handle_message({"jsonrpc": "2.0", "id": 5, "method": "resources/list"})["result"]["resources"]
         uris = {r["uri"] for r in resources}
-        self.assertIn("concplan://docs/agents", uris)
+        self.assertIn("concplan://docs/readme", uris)
+        self.assertIn("concplan://docs/todolist", uris)
         self.assertIn("concplan://prompts/scir-generation", uris)
 
-        agents_res = self.server.handle_message({
+        readme_res = self.server.handle_message({
             "jsonrpc": "2.0",
             "id": 6,
             "method": "resources/read",
-            "params": {"uri": "concplan://docs/agents"},
+            "params": {"uri": "concplan://docs/readme"},
         })["result"]["contents"][0]
-        self.assertIn("ConcPlanVerify", agents_res["text"])
+        self.assertIn("ConcPlanVerify", readme_res["text"])
 
         prompts = self.server.handle_message({"jsonrpc": "2.0", "id": 7, "method": "prompts/list"})["result"]["prompts"]
         self.assertEqual(
