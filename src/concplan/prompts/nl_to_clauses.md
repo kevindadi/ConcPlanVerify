@@ -29,7 +29,9 @@ Split compound requirements into atomic clauses numbered `R1`, `R2`, ..., `Rn` i
 
 ## 3. Exact Output Schema (Example from a Macro Chinese Prompt)
 
-Given a brief macro requirement such as `"实现一个内存配置缓存功能：支持并发读取当前配置快照，同时支持写入新配置并归档待生效变更，保证读写过程线程安全且不会死锁。"`, output:
+- **Step 0.1 Goal**: Given a brief English macro requirement (without naming low-level threads, locks, or state bounds), extract grounded `entities` and atomic `R1..Rn` clauses.
+
+Given a brief macro requirement such as `"Implement an in-memory configuration cache supporting concurrent reads of the current configuration snapshot alongside atomic updates that write and archive pending changes safely without deadlock."`, output:
 
 ```json
 {
