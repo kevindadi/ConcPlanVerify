@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -16,6 +17,7 @@ from .holes import (
     RUSTC_ERROR_SPAN_RE,
     attribute_span_to_hole,
     augment_codegen_map_with_hole_ranges,
+    fn_hole_meta_index,
     hole_meta_index,
     type_hole_meta_index,
 )
@@ -109,6 +111,8 @@ class SpnMirRefinementPlugin:
         client: ConcirClient,
         hole_ranges: dict[str, dict[str, Any]],
         hole_meta: dict[str, dict[str, Any]],
+        fn_hole_ranges: dict[str, dict[str, Any]],
+        fn_hole_meta: dict[str, dict[str, Any]],
         type_hole_ranges: dict[str, dict[str, Any]],
         type_hole_meta: dict[str, dict[str, Any]],
         work_dir: Path,
@@ -188,6 +192,8 @@ class SpnMirRefinementPlugin:
                         rust_span,
                         hole_ranges,
                         hole_meta,
+                        fn_hole_ranges=fn_hole_ranges,
+                        fn_hole_meta=fn_hole_meta,
                         type_hole_ranges=type_hole_ranges,
                         type_hole_meta=type_hole_meta,
                     )
@@ -255,6 +261,14 @@ class SpnMirRefinementPlugin:
         }
         if focus_module is not None:
             ref_kwargs["module"] = focus_module
+        try:
+            sig = inspect.signature(client.verify_refinement)
+            if "project_dir" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                ref_kwargs["project_dir"] = filled
+        except (TypeError, ValueError):
+            pass
         ref_res = client.verify_refinement(spec, impl_net_path, **ref_kwargs)
 
         if ref_res.kind != "semantic":
@@ -320,6 +334,8 @@ class SpnMirRefinementPlugin:
                     str(rust_span),
                     hole_ranges,
                     hole_meta,
+                    fn_hole_ranges=fn_hole_ranges,
+                    fn_hole_meta=fn_hole_meta,
                     type_hole_ranges=type_hole_ranges,
                     type_hole_meta=type_hole_meta,
                 )
@@ -330,7 +346,12 @@ class SpnMirRefinementPlugin:
                 if not req_clauses and attr_reqs:
                     req_clauses = attr_reqs
             elif hole_id and (not sid or not req_clauses):
-                meta = hole_meta.get(str(hole_id)) or type_hole_meta.get(str(hole_id)) or {}
+                meta = (
+                    hole_meta.get(str(hole_id))
+                    or fn_hole_meta.get(str(hole_id))
+                    or type_hole_meta.get(str(hole_id))
+                    or {}
+                )
                 if not sid and meta.get("sid"):
                     sid = str(meta["sid"])
                 if not req_clauses and meta.get("req"):
@@ -421,8 +442,10 @@ class SpnMirRefinementPlugin:
                 cmap_path.write_text(json.dumps(cmap_data, indent=2) + "\n", encoding="utf-8")
 
         hole_ranges: dict[str, dict[str, Any]] = cmap_data.get("hole_ranges", {}) or {}
+        fn_hole_ranges: dict[str, dict[str, Any]] = cmap_data.get("fn_hole_ranges", {}) or {}
         type_hole_ranges: dict[str, dict[str, Any]] = cmap_data.get("type_hole_ranges", {}) or {}
         hole_meta = hole_meta_index(cmap_data)
+        fn_hole_meta = fn_hole_meta_index(cmap_data)
         type_hole_meta = type_hole_meta_index(cmap_data)
 
         spn_work = filled / ".spn-verify"
@@ -466,6 +489,8 @@ class SpnMirRefinementPlugin:
                 client=client,
                 hole_ranges=hole_ranges,
                 hole_meta=hole_meta,
+                fn_hole_ranges=fn_hole_ranges,
+                fn_hole_meta=fn_hole_meta,
                 type_hole_ranges=type_hole_ranges,
                 type_hole_meta=type_hole_meta,
                 work_dir=spn_work,
@@ -504,6 +529,8 @@ class SpnMirRefinementPlugin:
                 client=client,
                 hole_ranges=hole_ranges,
                 hole_meta=hole_meta,
+                fn_hole_ranges=fn_hole_ranges,
+                fn_hole_meta=fn_hole_meta,
                 type_hole_ranges=type_hole_ranges,
                 type_hole_meta=type_hole_meta,
                 work_dir=spn_work / f"mod-{mod_name}",

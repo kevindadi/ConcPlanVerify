@@ -281,6 +281,7 @@ class LiveSpnConcirE2ETests(unittest.TestCase):
             run_summarize=True,
             run_dynamic_conform=True,
             native_runs=3,
+            codegen_mode="mechanical",
         )
 
         self.assertEqual(res.status, "verified", f"expected verified, got {res.status}: {res.error} / {res.static_report}")
@@ -676,7 +677,7 @@ class LiveV5TemporalAndTypeHoleTests(unittest.TestCase):
             self.skipTest("concir-backend does not support module types / TypeHole")
         from concplan.code_verify.conformance import codegen as _codegen, type_holes_of
         skel = self.root / "probe_skel"
-        _codegen(self.root / "tp_lowered.json", skel, binary=self.backend)
+        _codegen(self.root / "tp_lowered.json", skel, mode="mechanical", binary=self.backend)
         if not type_holes_of(skel):
             self.skipTest("concir-backend codegen does not emit TypeHoles yet")
 
@@ -693,6 +694,7 @@ class LiveV5TemporalAndTypeHoleTests(unittest.TestCase):
             cir_provider=ScriptedProvider([{"text": json.dumps(program)}]),
             hole_provider=hole_provider,
             out_dir=self.root / "e2e_th",
+            codegen_mode="mechanical",
         )
         self.assertEqual(res.status, "verified", f"{res.error} / {res.static_report}")
         self.assertEqual(res.hole_rounds[1]["target_holes"], ["th1"])
@@ -744,6 +746,7 @@ class LiveV5TemporalAndTypeHoleTests(unittest.TestCase):
             run_dynamic_conform=True,
             native_runs=2,
             miri_seeds=0,
+            codegen_mode="mechanical",
         )
         self.assertEqual(res.status, "verified", f"{res.error} / {res.static_report}")
         self.assertTrue(res.ok)
@@ -884,6 +887,7 @@ class LiveV5TemporalAndTypeHoleTests(unittest.TestCase):
             out_dir=self.root / "e2e_cross_mod_shared",
             run_summarize=True,
             modular_refinement=True,
+            codegen_mode="mechanical",
         )
         self.assertEqual(res.status, "verified", f"{res.error} / {res.static_report}")
         self.assertTrue(res.ok)
@@ -895,6 +899,74 @@ class LiveV5TemporalAndTypeHoleTests(unittest.TestCase):
                 "pass",
                 f"modular report failed for {mod_name}: {res.modular_reports[mod_name]}",
             )
+
+    def test_live_anchor_e2e_safe_rust_pass_and_loop_b_o2_o3_repairs(self):
+        if self.spn is None:
+            self.skipTest("live spn binary not built")
+        requirements = (
+            "R1: Spawn two worker tasks w1 and w2 that both complete.\n"
+            "R2: Increment shared counter c once per worker so c <= 2.\n"
+            "R3: Protect c with mutex m without deadlocks.\n"
+        )
+        good_w1 = "{ let mut g = shared.r_main__m.lock().unwrap(); g.c += 1; }"
+        good_w2 = "{ let mut g = shared.r_main__m.lock().unwrap(); g.c += 1; }"
+
+        # 1. Clean default anchor mode pass (`#![forbid(unsafe_code)]` + Guarded_ + SPN + O3).
+        res_ok = run_e2e_pipeline(
+            requirements=requirements,
+            contract=CONTRACT,
+            client=self.client,
+            cir_provider=ScriptedProvider([{"text": json.dumps(SCIR_BOUNDED_COUNTER_V4)}]),
+            hole_provider=ScriptedProvider([{"text": json.dumps({"fn_main_w1": good_w1, "fn_main_w2": good_w2})}]),
+            out_dir=self.root / "e2e_anchor_ok",
+        )
+        self.assertEqual(res_ok.status, "verified", f"{res_ok.error} / {res_ok.static_report}")
+        filled_main = (Path(res_ok.filled_dir) / "src/main.rs").read_text(encoding="utf-8")
+        self.assertIn("#![forbid(unsafe_code)]", filled_main)
+        self.assertIn("Guarded_r_main__m", filled_main)
+        self.assertFalse((Path(res_ok.filled_dir) / "src/cir_trace.rs").exists())
+
+        # 2. O3_data_guard violation (`g.c -= 1` while holding lock) caught and repaired in Loop B!
+        bad_o3_w2 = "{ let mut g = shared.r_main__m.lock().unwrap(); g.c -= 1; }"
+        o3_hole_prov = ScriptedProvider([
+            {"text": json.dumps({"fn_main_w1": good_w1, "fn_main_w2": bad_o3_w2})},
+            {"text": json.dumps({"fn_main_w2": good_w2})},
+        ])
+        res_o3 = run_e2e_pipeline(
+            requirements=requirements,
+            contract=CONTRACT,
+            client=self.client,
+            cir_provider=ScriptedProvider([{"text": json.dumps(SCIR_BOUNDED_COUNTER_V4)}]),
+            hole_provider=o3_hole_prov,
+            out_dir=self.root / "e2e_anchor_o3",
+        )
+        self.assertEqual(res_o3.status, "verified", f"{res_o3.error} / {res_o3.static_report}")
+        self.assertEqual(len(res_o3.hole_rounds), 2)
+        self.assertEqual(res_o3.hole_rounds[1]["target_holes"], ["fn_main_w2"])
+        self.assertIn("O3_data_guard", o3_hole_prov.calls[1].feedback or "")
+
+        # 3. O2 weak simulation violation (skipped lock in w2) caught by SPN + verify-refinement and repaired in Loop B!
+        from concplan.code_verify.static_verify import AstHolePurityPlugin, CompositeStaticVerifier
+
+        bad_o2_w2 = "{ let _ = &shared; }"
+        o2_hole_prov = ScriptedProvider([
+            {"text": json.dumps({"fn_main_w1": good_w1, "fn_main_w2": bad_o2_w2})},
+            {"text": json.dumps({"fn_main_w2": good_w2})},
+        ])
+        res_o2 = run_e2e_pipeline(
+            requirements=requirements,
+            contract=CONTRACT,
+            client=self.client,
+            cir_provider=ScriptedProvider([{"text": json.dumps(SCIR_BOUNDED_COUNTER_V4)}]),
+            hole_provider=o2_hole_prov,
+            out_dir=self.root / "e2e_anchor_o2",
+            static_verifier=CompositeStaticVerifier([
+                AstHolePurityPlugin(),
+                SpnMirRefinementPlugin(client=self.client),
+            ]),
+        )
+        self.assertEqual(res_o2.status, "verified", f"{res_o2.error} / {res_o2.static_report}")
+        self.assertEqual(len(res_o2.hole_rounds), 2)
 
 
 if __name__ == "__main__":

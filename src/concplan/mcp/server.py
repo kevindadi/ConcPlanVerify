@@ -40,11 +40,18 @@ def _read_repo_doc(rel_path: str) -> str:
 def _register_resources(server: McpServer) -> None:
     resources = [
         ResourceSpec(
-            uri="concplan://docs/agents",
-            name="AGENTS.md",
-            description="ConcPlanVerify developer & agent workflow guide, invariants, and quick reference.",
+            uri="concplan://docs/readme",
+            name="README.md",
+            description="ConcPlanVerify overview, pipeline stages, repository layout, and CLI/MCP quickstart.",
             mime_type="text/markdown",
-            reader=lambda: _read_repo_doc("AGENTS.md"),
+            reader=lambda: _read_repo_doc("README.md"),
+        ),
+        ResourceSpec(
+            uri="concplan://docs/todolist",
+            name="todolist.md",
+            description="ConcPlanVerify open architectural limitations and prioritized improvement roadmap.",
+            mime_type="text/markdown",
+            reader=lambda: _read_repo_doc("todolist.md"),
         ),
         ResourceSpec(
             uri="concplan://docs/architecture",

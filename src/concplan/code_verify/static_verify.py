@@ -14,7 +14,10 @@ from .holes import (
     augment_codegen_map_with_hole_ranges,
     fill_holes_marked,
     fill_type_holes_marked,
+    fn_hole_meta_index,
+    fn_holes_of,
     list_src_rs_files,
+    o3_obligations_of,
 )
 from .lockbud import (
     LOCKBUD_BUG_KIND_RE,
@@ -23,6 +26,7 @@ from .lockbud import (
     LockbudPlugin,
     classify_lockbud,
 )
+from .o3_data_guard import O3DataGuardPlugin
 from .rust_lexer import strip_rust_comments_and_literals
 from .spn_mir import SpnMirRefinementPlugin
 from .verifier import (
@@ -41,6 +45,7 @@ __all__ = [
     "LOCKBUD_DEADLOCK_KINDS",
     "LOCKBUD_TOOLCHAIN",
     "LockbudPlugin",
+    "O3DataGuardPlugin",
     "RUSTC_ERROR_SPAN_RE",
     "SID_ANNOTATION_RE",
     "SPAN_FILE_LINE_RE",
@@ -56,7 +61,10 @@ __all__ = [
     "classify_lockbud",
     "fill_holes_marked",
     "fill_type_holes_marked",
+    "fn_hole_meta_index",
+    "fn_holes_of",
     "list_src_rs_files",
+    "o3_obligations_of",
     "scan_filled_crate",
     "strip_rust_comments_and_literals",
 ]

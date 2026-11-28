@@ -10,7 +10,9 @@ from ..code_verify.conformance import (
     collect_traces,
     conform_all,
     fill_prompt,
+    fn_holes_of,
     holes_of,
+    o3_obligations_of,
     type_holes_of,
 )
 from ..code_verify.holes import list_src_rs_files
@@ -18,6 +20,7 @@ from ..code_verify.static_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
     LockbudPlugin,
+    O3DataGuardPlugin,
     SpnMirRefinementPlugin,
     fill_holes_marked,
 )
@@ -39,16 +42,22 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             skel_dir = call_dir / "skeleton"
 
         binary = ws.resolve_concir_binary()
-        cg_map = codegen(prog_path, skel_dir, binary=binary)
+        mode = str(args.get("mode") or "anchor")
+        cg_map = codegen(prog_path, skel_dir, mode=mode, binary=binary)
         holes = holes_of(skel_dir)
+        fn_holes = fn_holes_of(skel_dir)
         type_holes = type_holes_of(skel_dir)
+        o3_obligations = o3_obligations_of(skel_dir)
         files = list_src_rs_files(skel_dir)
         out: dict[str, Any] = {
+            "mode": cg_map.get("mode", mode),
             "program_path": str(prog_path),
             "skeleton_dir": str(skel_dir),
             "files": files,
             "holes": holes,
+            "fn_holes": fn_holes,
             "type_holes": type_holes,
+            "o3_obligations": o3_obligations,
             "codegen_map": cg_map,
         }
         if args.get("requirements"):
@@ -115,7 +124,7 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
         if focus_modules is not None:
             focus_modules = [str(m) for m in focus_modules]
 
-        plugins: list[Any] = [AstHolePurityPlugin()]
+        plugins: list[Any] = [AstHolePurityPlugin(), O3DataGuardPlugin()]
         if not ast_only:
             if spec_path is None:
                 raise ValueError("'program' (verified CIR/SCIR spec) is required unless 'ast_only' is true")
@@ -171,6 +180,7 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
                     "program": JSON_OR_PATH_SCHEMA,
                     "out_dir": {"type": "string", "description": "Optional destination directory for the generated Cargo project."},
                     "requirements": {"type": "string", "description": "Optional requirements text to include a formatted fill_prompt."},
+                    "mode": {"type": "string", "enum": ["anchor", "mechanical"], "default": "anchor"},
                 },
                 "required": ["program"],
                 "additionalProperties": False,

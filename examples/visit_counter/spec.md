@@ -1,1 +1,1 @@
-实现一个并发访问统计功能：支持多路并发请求同时记录访问次数并生成对应的访问摘要信息，保证统计结果准确且不会发生死锁。
+Implement a concurrent visit statistics tracker supporting concurrent request handlers that record visit counts and generate corresponding visit summaries, guaranteeing accurate counts and deadlock freedom.

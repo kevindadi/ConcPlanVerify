@@ -1,14 +1,15 @@
-# ConcPlanVerify v5 Architecture
+# ConcPlanVerify v6 Architecture
 
 ConcPlanVerify is organized into clearly separated formal backends (`backends/`,
 Rust) unified onto **`UniPN`** (`backends/unipn/`) and a PEP 621 `src/`-layout
 Python orchestration package (`src/concplan/`). All formal semantics—lowering,
-validation, Petri-net exploration, CTL/LTL temporal model checking with
-non-vacuity detection, compositional lock-order summaries, deterministic repair,
-MIR-clean multi-file codegen (`SeqHole` + `TypeHole` + `RwLock`), and stuttering
-refinement—live in Rust; Python owns Stage 0 autoformalization, LLM prompting,
-workflow control loops (Loops A/B/C), static verifier composition, and
-traceability reporting.
+validation, Petri-net exploration with Partial-Order Reduction, CTL/LTL temporal
+model checking with non-vacuity detection, `StateGluingRule` extension
+refinement, compositional lock-order summaries, deterministic repair, Safe Rust
+`Anchor` codegen (`#![forbid(unsafe_code)]`, `Guarded_<lock>`, `TypeHole`, `@fn_begin`),
+and `O2`/`O3` verification—live in Rust; Python owns Stage 0 autoformalization,
+LLM prompting, triage & workflow control loops (Loops A/B/C), static verifier
+composition, and traceability reporting.
 
 See [`docs/REFINEMENT_SPEC.md`](REFINEMENT_SPEC.md) for exact JSON schemas and
 CLI exit codes.
@@ -30,7 +31,13 @@ Shared formal foundation used by both `concir` and `spn`:
 - **`unipn::analysis::obligations`:** Pure CTL / Fair-LTL (`Compassion`)
   logic-driven bug obligation checkers over finite reachability graphs:
   `Deadlock`, `PartialDeadlock`, `LostWakeup`, `WakeStarvation`,
-  `AcquireStarvation`, `ResourceLeak`, `DoubleLock`, and `DataRace`.
+  `AcquireStarvation`, `ResourceLeak`, `DoubleLock`, `DataRace`, and
+  `WeakOrderingHazard` (identifying missing `Release`/`Acquire` synchronization
+  on relaxed atomic communication).
+- **`unipn::analysis::por`:** Ample-set Partial-Order Reduction (`PorActionSig`,
+  `select_ample_indices`, C0-C3 cycle proviso, `explore_por`), automatically
+  preserving deadlocks, visible observations, and `LTL-X` / CTL properties
+  unless LTL `Next` (`X`) is present or POR is explicitly disabled.
 - **`unipn::analysis::temporal`** (`src/analysis/temporal/{mod,ast,graph,vacuity,explain,ctl,ltl,gba}.rs`): Modular finite-state CTL (15 operators) and
   LTL (12 operators + `Justice`/`Compassion` fairness) model checkers with
   implicit stutter self-loops on sink states, lasso counterexample extraction,
@@ -53,23 +60,26 @@ The `concir-backend` CLI is organized as a **7-crate acyclic Cargo workspace** u
 concir-ir -> concir-sem -> concir-codegen / concir-engine -> concir-verify -> concir-repair -> concir-cli
 ```
 
-It implements the ConcIR v5 formal engine and the 3-tier
+It implements the ConcIR v6 formal engine and the 3-tier
 refinement pipeline $N_{\text{req}} \sqsubseteq_{\text{ext}} N_{\text{code}} \sqsubseteq_{\text{sync}} N_{\text{mir}}$:
 
-- **Unified Colored Petri Engine (`concir_engine::hln` & `concir_engine::graph::explore_system`):**
-  Single-subnet-per-function `HlnNet` execution engine and unified BFS state-space explorer integrated with
-  `unipn::analysis::obligations`.
+- **Unified Colored Petri Engine (`concir_engine::hln`, `concir_engine::por`, & `concir_engine::graph::explore_system`):**
+  Single-subnet-per-function `HlnNet` execution engine integrated with
+  Ample-set Partial-Order Reduction (`--no-por` escape hatch) and
+  `unipn::analysis::obligations` (including `MemoryOrdering` semantics and
+  `WeakOrderingHazard`).
 - **Stage 0 Requirement Net IR (`concir_ir::req_ir` / `concir_verify::req_check`, `check-req`):** Abstract,
   sync-free requirement net (`concir-req-ir/1`: roles, bounded `state_vars`,
-  `milestones`, `steps`) lowered to `unipn::hln::HlnNet` and checked for
-  non-terminal deadlock freedom, zero dead milestones, and requirement-level
-  temporal properties (`concir-req-check/1`).
+  `milestones`, `steps`, `gluing`) lowered to `unipn::hln::HlnNet` and checked
+  for non-terminal deadlock freedom, zero dead milestones, temporal properties,
+  and ProB-inspired **`witness_animations`** (`concir-req-check/1`).
 - **Stage 0–2 Design Extension Refinement (`design_refinement`, `verify-design`):**
   Projects SCIR/CIR transitions onto milestone anchors (`milestone` on `Stmt` /
   `StructuredStmt`), verifies weak stuttering simulation against $N_{\text{req}}$
   ($\pi_{\Sigma_{\text{req}}}(N_{\text{code}}) \preceq_{\text{stutter}} N_{\text{req}}$),
-  milestone capability preservation, and `BugKind::default_suite()` health
-  obligations (`concir-design-refinement/1`).
+  **`StateGluingRule`** (`gluing`) invariant coupling between `ReqProgram` and
+  `SemProgram` state variables, milestone capability preservation, and
+  `BugKind::default_suite()` health obligations (`concir-design-refinement/1`).
 - **Structured Surface IR (`SCIR` v4/v5, `concir-backend lower`):** Lowers
   structured control-flow constructs (`lock_guard`, `rwlock_read_guard`,
   `rwlock_write_guard`, `if_else`, `while_loop`, `while_wait`, `stmt`) into
@@ -97,22 +107,28 @@ refinement pipeline $N_{\text{req}} \sqsubseteq_{\text{ext}} N_{\text{code}} \sq
     report.
   - `summarize`: compositional module summaries (`concir-module-summary/1`) with
     cross-module lock-cycle detection.
-- **MIR-Clean Multi-File `codegen`:**
-  - Feature-gated runtime tracing (`cir_trace`), real `AtomicI64`/`AtomicBool`,
-    lock-free `SyncVar<T>` for `Var`, and payload-typed `Mutex<Payload>` /
-    `Arc<std::sync::RwLock<Payload>>` (keeping payload-typed guard bindings
-    `_g_*`, `_rg_*`, `_wg_*` under `not(feature = "cir_trace")` alongside OS
-    sync guards so `SeqHole` payload method/field calls compile identically).
-  - Emits `src/domain.rs` with `/* TYPE_HOLE(th1) type: Name */` placeholders
-    and compile-time `Send + Sync + Clone + Default + 'static` assertions.
+- **Safe Rust `Anchor` & Mechanical `codegen`:**
+  - **Default `Anchor` mode (`--mode anchor`, `concir_codegen::emit_anchor`):**
+    Emits `#![forbid(unsafe_code)]`, cohesive `Guarded_<lock>` payload structs
+    directly inside `std::sync::Mutex`/`std::sync::RwLock` fields on `Shared`,
+    `MpscChannel<T>` (`std::sync::mpsc::SyncSender`/`Receiver`),
+    `CountingSemaphore`, `TypeHole`s in `src/domain.rs`, and `/* @fn_begin(fn_...) */`
+    anchors annotated with `// @concir-protocol: ...`, plus structured
+    `o3_obligations` (`O3Obligation`) inside `codegen.json`.
+  - **Optional `Mechanical` mode (`--mode mechanical`):** Retained for dynamic
+    `cir_trace` conformance and ablation experiments (using feature-gated
+    `cir_trace`, `SyncVar<T>`, and `_g_*` / `_rg_*` / `_wg_*` guards).
   - Multi-module programs emit non-entry modules to `src/<mod>.rs`, recording
-    `file` on `holes` and `type_holes` in `codegen.json`.
-- **Whole-Program & Modular Stuttering Refinement (`verify-refinement [--module <M>]`):**
+    `file` on `fn_holes`, `holes`, and `type_holes` in `codegen.json`.
+- **Whole-Program & Modular Stuttering + O3 Verification (`verify-refinement [--module <M>] [--project-dir <DIR>]`):**
   Delegates core weak simulation & lock-divergence checking to
-  `unipn::analysis::refinement`, supports `RwLock` ops (`rwlock_read_lock`,
-  `rwlock_read_unlock`, `rwlock_write_lock`, `rwlock_write_unlock`), and
-  supports `--module <M>` symmetric module-ownership + module-origin projection
+  `unipn::analysis::refinement`, supports `RwLock` / `MpscChannel` /
+  `CountingSemaphore` / `MemoryOrdering` ops, checks `O3_data_guard`
+  (`check_o3_obligations`) in `anchor` mode when `--project-dir` is supplied,
+  and supports `--module <M>` symmetric module-ownership + module-origin projection
   combined with lock-order cycle freedom.
+  `explore` diagnostics also include `TraceMap`-folded `causal_trace` entries
+  and `triage_category` classification.
 
 ### 1.3 `backends/spn/` (`spn`)
 
@@ -120,10 +136,16 @@ A `rustc_driver`-based MIR analyzer built on `UniPN` `main` and invoked via
 `RUSTC_WRAPPER=spn` with `--no-default-features`:
 
 - `SPN_FLAGS="--export-concir-net <impl_net.json> --codegen-map <codegen_filled.json> [--focus-module <M>]"`
-  exports `concir-impl-net/1` including `RwLock` transitions.
-- Attributes synchronization/thread/atomic/unsafe/loop MIR violations inside
-  BOTH `hole_ranges` (`src/main.rs`, `src/<mod>.rs`) AND `type_hole_ranges`
-  (`src/domain.rs`) directly to the offending `hole_id` / `th*` ID.
+  exports `concir-impl-net/1` including `RwLock`, `MpscChannel`
+  (`std::sync::mpsc`), `CountingSemaphore`, and `Atomic` transitions.
+- Context-sensitive k-CFA pointer analysis (`alias_engine` / `pta/analysis.rs`)
+  ignores synthetic `Context::empty()` root frames when call-site contexts
+  exist so worker threads sharing `Arc<Shared>` merge onto canonical `Mutex_N` /
+  `RwLock_N` places accurately.
+- Separates strict `hole_for_span` (`holes` + `type_holes` purity) from
+  `fn_hole_for_span` (`fn_holes` anchors in `src/main.rs` / `src/<mod>.rs`),
+  catching `unsafe`/unmodeled ops inside `fn_hole_ranges` while attributing
+  synchronization transitions cleanly to each `fn_*` anchor.
 - `--focus-module <M>` projects external transitions to `tau` for fast
   per-module MIR refinement.
 
@@ -153,6 +175,9 @@ Dual-entry formalization layer preventing specification-model collusion:
 - **Entry B (`formalize_from_structured`):** Accepts existing `REQUIREMENTS.md`
   or `requirements.json` (plus optional `contract.json`), synthesizing a
   contract via Step 0.2 when omitted.
+- **Step 0.2.5 (`clauses_to_req_ir`):** Optional/automatic `ReqIR`
+  synthesis driven by `concir-backend check-req` self-repair and
+  `witness_animations` feedback.
 - **Step 0.3 (`backend_contract.py`: `explain_contract_data`, `validate_contract_sanity`):**
   Delegates contract sanity validation, implication non-vacuity normalization, and
   deterministic NL back-translation directly to `concir-backend validate-contract`
@@ -175,35 +200,37 @@ Low-level infrastructure shared across all workflows:
 
 ### 2.3 `concplan.model_verify`
 
-Model-level verification, normalization, and iterative revision (`normalize.py`,
-`runner.py` shared `verify_model_candidate`, and `revision_workflow.py`).
+Model-level verification, normalization, triage, and iterative revision (`normalize.py`,
+`runner.py` shared `verify_model_candidate`, `triage.py` deterministic `repair`
+pre-pass + obligation-guided local SCIR prompt builder, and `revision_workflow.py`).
 
 ### 2.4 `concplan.code_verify`
 
 Modular post-codegen static and dynamic Rust verification (with `conformance.py` and `static_verify.py` compatibility facades):
 
 - `rust_lexer.py` — Line/column-preserving comment and literal stripping.
-- `holes.py` — Single source of `SeqHole`/`TypeHole` discovery, skeleton alignment, marked filling (`fill_holes_marked`, `fill_type_holes_marked`), and `augment_codegen_map_with_hole_ranges`.
+- `holes.py` — Single source of `FnHole` (`@fn_begin`) / `SeqHole` / `TypeHole` discovery, `o3_obligations` extraction, skeleton alignment, marked filling (`fill_holes_marked`, `fill_type_holes_marked`), and `augment_codegen_map_with_hole_ranges`.
 - `verifier.py` — `StaticViolation`, `StaticVerificationReport`, `StaticVerifierPlugin`, and `CompositeStaticVerifier`.
-- `ast_purity.py` — Multi-file skeleton integrity (`src/*.rs`) and comment/string-safe `O1` purity (`AstHolePurityPlugin`, `lint_filled`).
-- `spn_mir.py` — `SpnMirRefinementPlugin` supporting whole-program and modular refinement (`concir-backend summarize` + per-module `spn --focus-module <m>` + `verify-refinement --module <m>`).
+- `ast_purity.py` — Multi-file skeleton integrity (`src/*.rs`), `#![forbid(unsafe_code)]` / `anchor`-mode safety rules (`O1`), and `SeqHole`/`TypeHole` purity (`AstHolePurityPlugin`, `lint_filled`).
+- `o3_data_guard.py` — `O3DataGuardPlugin` (`O3_data_guard`) checking cohesive `Guarded_<lock>` payload mutations and polarity inside `@fn_begin` anchors when `mode == "anchor"`.
+- `spn_mir.py` — `SpnMirRefinementPlugin` supporting whole-program and modular refinement (`concir-backend summarize` + per-module `spn --focus-module <m>` + `verify-refinement --project-dir ... --module <m>`).
 - `lockbud.py` — Optional static deadlock detector (`LockbudPlugin`).
-- `dynamic.py` — `codegen`, `collect_traces` (native & Miri), `conform_all`, and `run_conformance_smoke`.
+- `dynamic.py` — `codegen` (`mode="anchor"` default or `"mechanical"`), `collect_traces` (native & Miri for `mechanical`), `conform_all`, and `run_conformance_smoke`.
 
 ### 2.5 `concplan.pipeline`, `concplan.cli`, & `concplan.mcp`
 
 - `pipeline/e2e.py`, `manifest.py`, `fill_prompts.py` — `run_e2e_pipeline` integrates Stage 0 (optional
-  `nl_spec`, auto-formalization when `contract` is omitted, and optional
-  `req_ir` + `check-req`) $\to$ Stage 1/2 (Loop A with `verify_model_candidate`, vacuity & `verify-design`
-  $N_{\text{req}} \sqsubseteq_{\text{ext}} N_{\text{code}}$ feedback)
-  $\to$ Stage 3 (`codegen` + `SeqHole` & `TypeHole` filling) $\to$ Stage 4
-  (`CompositeStaticVerifier` with optional `modular_refinement=True` + Loop B
-  offending-hole/type-hole repair + Loop C cross-layer escalation + optional
-  dynamic `conform`). Emits upgraded `traceability_manifest.json`
+  `nl_spec`, auto-formalization when `contract` is omitted, and automatic/optional
+  `clauses_to_req_ir` + `check-req`) $\to$ Stage 1/2 (Loop A with `verify_model_candidate`, `triage.py` deterministic lock repair, vacuity & `verify-design`
+  $N_{\text{req}} \sqsubseteq_{\text{ext}} N_{\text{code}}$ with `StateGluingRule` feedback)
+  $\to$ Stage 3 (`codegen --mode anchor` default + `@fn_begin` / `TypeHole` synthesis via `anchor_rust_synthesis.md`) $\to$ Stage 4
+  (`AstHolePurityPlugin` + `O3DataGuardPlugin` + `SpnMirRefinementPlugin` with optional `modular_refinement=True` + Loop B
+  offending-anchor/hole repair + Loop C cross-layer escalation + optional
+  dynamic `conform` when `codegen_mode="mechanical"`). Emits upgraded `traceability_manifest.json`
   (`formalization`, `nl_explanations`, `vacuity_status`, `type_holes`,
   `modular_reports`, `req_net_check`, `design_refinement`).
 - `examples.py` — Stage 0-first example discovery and loaders.
-- `cli/` (`parser.py`, `commands.py`) & `mcp/` (`workspace.py`, `handlers_model.py`, `handlers_code.py`, `tools.py`) — Unified CLI and stdio MCP server (14 tools including `concplan_check_req` and `concplan_verify_design`).
+- `cli/` (`parser.py`, `commands.py`) & `mcp/` (`workspace.py`, `handlers_model.py`, `handlers_code.py`, `tools.py`) — Unified CLI (`--codegen-mode`, `--no-por`, `--project-dir`) and stdio MCP server (14 tools including `concplan_check_req` and `concplan_verify_design`).
 
 ---
 
@@ -211,10 +238,11 @@ Modular post-codegen static and dynamic Rust verification (with `conformance.py`
 
 1. `nl_to_clauses.md` — Stage 0.1 atomic clause decomposition & entity/domain-type grounding.
 2. `clauses_to_contract.md` — Stage 0.2 isolated CTL/LTL contract synthesis.
-3. `scir_generation.md` — SCIR v5.0 generation (`lock_guard`, `while_wait`, `seq_hole`, `TypeHole`, `RwLock`, multi-module, `req`).
-4. `hole_repair.md` — Pure `SeqHole` & `TypeHole` filling, Loop B repair, and Loop C escalation.
-5. `cir_patch.md` — Constrained single-patch repair candidate format.
-6. `cir_local_revision.md` — Function-scoped local CIR revision format.
+3. `clauses_to_req_ir.md` — Stage 0.2.5 abstract `concir-req-ir/1` Requirement Net synthesis.
+4. `scir_generation.md` — SCIR v5/v6 generation (`lock_guard`, `while_wait`, `MemoryOrdering`, `seq_hole`, `TypeHole`, `RwLock`, multi-module, `req`).
+5. `cir_local_revision.md` — Function-scoped local SCIR/CIR revision guided by `triage.py` & `causal_trace`.
+6. `anchor_rust_synthesis.md` — Default `Anchor` Safe Rust (`@fn_begin`, `Guarded_<lock>`, `O3_data_guard`) & `TypeHole` synthesis/repair.
+7. `hole_repair.md` — `Mechanical`-mode pure `SeqHole` & `TypeHole` filling, Loop B repair, and Loop C escalation.
 
 ---
 

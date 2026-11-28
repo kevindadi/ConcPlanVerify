@@ -9,7 +9,7 @@ from .dynamic import (
     render_conformance_md,
     run_conformance_smoke,
 )
-from .holes import PLACEHOLDER_RE, HoleFill, fill_holes, fill_prompt, holes_of, parse_fill, type_holes_of
+from .holes import PLACEHOLDER_RE, HoleFill, fill_holes, fill_prompt, fn_holes_of, holes_of, o3_obligations_of, parse_fill, type_holes_of
 
 __all__ = [
     "HoleFill",
@@ -20,8 +20,10 @@ __all__ = [
     "conform_all",
     "fill_holes",
     "fill_prompt",
+    "fn_holes_of",
     "holes_of",
     "lint_filled",
+    "o3_obligations_of",
     "parse_fill",
     "render_conformance_md",
     "run_conformance_smoke",

@@ -12,6 +12,7 @@ from ..code_verify.conformance import run_conformance_smoke
 from ..code_verify.static_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
+    O3DataGuardPlugin,
     SpnMirRefinementPlugin,
 )
 from ..core.concir_client import ConcirClient
@@ -207,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "support":
             return _emit(client.support(args.program))
         if args.command == "explore":
-            return _emit(client.explore(args.program, args.contract, args.engine))
+            return _emit(client.explore(args.program, args.contract, args.engine, no_por=args.no_por))
         if args.command == "lower":
             return _emit(client.lower(args.program, out_path=args.output, trace_map_path=args.trace_map))
         if args.command == "summarize":
@@ -223,6 +224,7 @@ def main(argv: list[str] | None = None) -> int:
                 contract_path=args.contract,
                 codegen_map_path=args.codegen_map,
                 module=args.module,
+                project_dir=args.project_dir,
                 out_path=args.output,
             ))
         if args.command == "validate-contract":
@@ -266,6 +268,7 @@ def main(argv: list[str] | None = None) -> int:
                     out_dir=args.out,
                     title=args.title,
                     req_ir=args.req_ir,
+                    synthesize_req_ir=args.synthesize_req_ir,
                 )
             else:
                 structured_src: Any = None
@@ -386,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
                 user_prompt_builder=hole_user_prompt_builder,
             )
 
-            plugins = [AstHolePurityPlugin()]
+            plugins = [AstHolePurityPlugin(), O3DataGuardPlugin()]
             if not args.ast_only:
                 plugins.append(
                     SpnMirRefinementPlugin(
@@ -422,6 +425,9 @@ def main(argv: list[str] | None = None) -> int:
                 modular_refinement=args.modular_refinement,
                 focus_modules=args.focus_module,
                 req_ir=req_ir_arg,
+                synthesize_req_ir=args.synthesize_req_ir,
+                codegen_mode=args.codegen_mode,
+                no_por=args.no_por,
             )
             payload = result.as_dict()
             if args.report:

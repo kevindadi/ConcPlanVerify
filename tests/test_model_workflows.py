@@ -14,6 +14,8 @@ from concplan.model_verify.revision_workflow import (
     WholeArtifactRevisionWorkflow,
     _merge_local,
 )
+from concplan.model_verify.runner import verify_model_candidate
+from concplan.model_verify.triage import triage_verification_failure, try_deterministic_lock_repair
 from tests._helpers import REPO, broken_program, real_binary
 
 
@@ -186,6 +188,52 @@ class RevisionWorkflowOfflineTests(unittest.TestCase):
         feedback = provider.calls[0].feedback or ""
         self.assertIn("FAIL", feedback)
         self.assertNotIn("diagnostics", feedback)
+
+    def test_triage_and_deterministic_lock_repair_solves_abba_with_zero_llm_calls(self):
+        client = ConcirClient(self.binary, workdir=self.root / "triage-calls", timeout=30.0)
+        buggy = json.loads(ABBA_BUGGY.read_text(encoding="utf-8"))
+        cpath = self.root / "triage_contract.json"
+        cpath.write_text(json.dumps(self.contract), encoding="utf-8")
+
+        ver = verify_model_candidate(
+            client=client,
+            program_dict=buggy,
+            program_path=ABBA_BUGGY,
+            contract_path=cpath,
+            attempt_dir=self.root / "triage-ver",
+            engine="petri",
+        )
+        self.assertFalse(ver.accepted)
+        triage = triage_verification_failure(ver)
+        self.assertEqual(triage.triage_category, "lock_order_deadlock")
+        self.assertTrue(triage.can_deterministic_repair)
+        self.assertTrue(len(triage.causal_trace) > 0)
+
+        rep_res, rep_ver = try_deterministic_lock_repair(
+            client,
+            ABBA_BUGGY,
+            cpath,
+            self.root / "triage-det",
+            engine="petri",
+        )
+        self.assertEqual(rep_res.status, "repaired")
+        self.assertIsNotNone(rep_ver)
+        assert rep_ver is not None
+        self.assertTrue(rep_ver.accepted)
+
+        # Workflow with enable_deterministic_repair=True solves ABBA_BUGGY with 0 LLM calls.
+        provider = ScriptedProvider([])
+        workflow = WholeArtifactRevisionWorkflow(
+            client,
+            provider,
+            out_dir=self.root / "det-wf-out",
+            max_rounds=2,
+            enable_deterministic_repair=True,
+        )
+        res = workflow.run("two tasks take two locks in opposite order", self.contract, task_id="abba_det", initial_program=ABBA_BUGGY)
+        self.assertEqual(res.status, "accepted", res.error)
+        self.assertEqual(res.repair_mode, "deterministic_repair")
+        self.assertEqual(len(provider.calls), 0)
 
 
 if __name__ == "__main__":

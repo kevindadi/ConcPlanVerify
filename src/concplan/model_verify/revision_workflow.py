@@ -33,6 +33,7 @@ from ..core.prompts import build_explore_feedback, render_feedback
 from ..core.providers import CandidateProvider, CandidateRequest
 from .normalize import normalize as normalize_program
 from .runner import verify_model_candidate
+from .triage import triage_verification_failure, try_deterministic_lock_repair
 
 SUCCESS_STATUSES = {"accepted"}
 
@@ -112,6 +113,7 @@ class WholeArtifactRevisionWorkflow:
         fidelity_checker: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         reply_format: str = "whole",
         tolerate_invalid: bool = False,
+        enable_deterministic_repair: bool = False,
     ) -> None:
         self.client = client
         self.provider = provider
@@ -127,6 +129,7 @@ class WholeArtifactRevisionWorkflow:
         # fed back as feedback instead of ending the loop (repair keeps the
         # default terminal behaviour).
         self.tolerate_invalid = tolerate_invalid
+        self.enable_deterministic_repair = enable_deterministic_repair
 
     def run(self, requirements: str, contract: dict[str, Any], *,
             task_id: str = "task", initial_program: Path | str | None = None) -> RevisionResult:
@@ -386,6 +389,36 @@ class WholeArtifactRevisionWorkflow:
                 return result
 
             record.decision = "explore_fail"
+            triage = triage_verification_failure(ver)
+            if self.enable_deterministic_repair and triage.can_deterministic_repair:
+                _rep_res, rep_ver = try_deterministic_lock_repair(
+                    self.client,
+                    program_path,
+                    contract_path,
+                    run_dir / f"verify-{version}",
+                    engine=self.engine,
+                )
+                if rep_ver is not None and rep_ver.accepted:
+                    det_rec = RevisionVersion(
+                        version=version + 1,
+                        source="deterministic_repair",
+                        program_sha256=sha256_file(rep_ver.active_cir_path),
+                        artifact_path=str(rep_ver.active_cir_path),
+                        check_status="valid",
+                        support_status="supported",
+                        explore_outcome=(rep_ver.explore_res.outcome if rep_ver.explore_res else "PASS"),
+                        explore_complete=(rep_ver.explore_res.complete if rep_ver.explore_res else True),
+                        accepted=True,
+                        decision="accepted",
+                    )
+                    result.versions.append(det_rec)
+                    result.repair_mode = "deterministic_repair"
+                    result.status = "accepted"
+                    result.accepted_version = det_rec.version
+                    result.consumption.first_correct_round = det_rec.version
+                    _write_result(run_dir, result)
+                    return result
+
             if ver.explore_res is not None:
                 feedback_dict = (
                     build_explore_feedback(ver.explore_res)
@@ -396,8 +429,11 @@ class WholeArtifactRevisionWorkflow:
                         "complete": ver.explore_res.complete,
                     }
                 )
+                if self.diagnostics:
+                    feedback_dict["triage"] = triage.as_dict()
             else:
                 feedback_dict = dict(ver.feedback)
+                feedback_dict["triage"] = triage.as_dict()
             record.feedback_sha256 = sha256_text(render_feedback(feedback_dict))
 
         result.status = "exhausted"

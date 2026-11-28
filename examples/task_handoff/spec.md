@@ -1,1 +1,1 @@
-实现一个任务生产与消费交接功能：上游生成待处理任务数据，下游在无任务时等待并在收到任务后计算校验结果，要求不丢任务、不死锁，所有提交的任务最终都能被处理完。
+Implement a producer-consumer task handoff pipeline where upstream producers submit pending task payloads and downstream consumers wait when idle and compute a checksum upon receiving a task, guaranteeing no lost tasks, deadlock freedom, and eventual processing of every submitted task.

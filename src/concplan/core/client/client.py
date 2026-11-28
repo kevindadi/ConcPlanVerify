@@ -91,19 +91,30 @@ class ConcirClient:
             call_dir=call_dir, input_path=program_path, contract_path=None,
         )
 
-    def explore(self, program: Path | str, contract: Path | str, engine: str = "petri") -> ConcirResult:
+    def explore(
+        self,
+        program: Path | str,
+        contract: Path | str,
+        engine: str = "petri",
+        *,
+        no_por: bool = False,
+    ) -> ConcirResult:
         if engine not in {"petri", "interp"}:
             raise ValueError(f"engine must be 'petri' or 'interp', got {engine!r}")
         call_dir = self._call_dir("explore")
         program_path = self._materialize(program, call_dir / "program.json")
         contract_path = self._materialize(contract, call_dir / "contract.json")
+        argv = ["explore", str(program_path), str(contract_path), engine]
+        if no_por:
+            argv.append("--no-por")
         return self._invoke(
             "explore",
-            ["explore", str(program_path), str(contract_path), engine],
+            argv,
             call_dir=call_dir,
             input_path=program_path,
             contract_path=contract_path,
             engine=engine,
+            config={"no_por": True} if no_por else None,
         )
 
     def repair(
@@ -254,6 +265,7 @@ class ConcirClient:
         contract_path: Path | str | None = None,
         codegen_map_path: Path | str | None = None,
         module: str | None = None,
+        project_dir: Path | str | None = None,
         out_path: Path | str | None = None,
     ) -> ConcirResult:
         call_dir = self._call_dir("verify-refinement")
@@ -271,6 +283,10 @@ class ConcirClient:
         if module is not None:
             argv += ["--module", str(module)]
             config["module"] = str(module)
+        if project_dir is not None:
+            proj = Path(project_dir).expanduser().resolve()
+            argv += ["--project-dir", str(proj)]
+            config["project_dir"] = str(proj)
         resolved_out = self._prepare_out_path(out_path)
         if resolved_out is not None:
             argv += ["--out", str(resolved_out)]

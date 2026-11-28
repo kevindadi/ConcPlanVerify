@@ -22,6 +22,7 @@ from concplan.core.providers import ScriptedProvider
 from concplan.formalize import (
     StructuredRequirements,
     clauses_to_contract,
+    clauses_to_req_ir,
     ensure_implication_non_vacuous,
     explain_contract_data,
     explain_ctl_formula,
@@ -35,7 +36,8 @@ from concplan.formalize import (
     parse_structured_markdown,
     validate_contract_sanity,
 )
-from tests._helpers import make_stub_binary
+from concplan.core.concir_client import ConcirClient
+from tests._helpers import make_stub_binary, real_binary
 
 
 SAMPLE_CLAUSES_JSON = {
@@ -166,7 +168,7 @@ class Stage0FormalizationTests(unittest.TestCase):
     def test_stage0_prompts_bundled_and_hashed(self):
         rec = prompt_asset_record(include_stage0=True)
         self.assertEqual(set(rec.keys()), set(ALL_PROMPT_ASSETS))
-        self.assertEqual(len(rec), 6)
+        self.assertEqual(len(rec), len(ALL_PROMPT_ASSETS))
         self.assertIn("domain_types", nl_to_clauses_system_prompt())
         self.assertIn("sequential_hole", nl_to_clauses_system_prompt())
         self.assertIn("non_vacuous", clauses_to_contract_system_prompt())
@@ -437,6 +439,98 @@ class Stage0FormalizationTests(unittest.TestCase):
                     ])
             self.assertEqual(rc3, 0)
             self.assertIn("unipn-cvn/1", buf3.getvalue())
+
+    def test_clauses_to_req_ir_with_witness_animation_repair_and_gluing(self):
+        binary = real_binary()
+        if binary is None:
+            self.skipTest("concir-backend binary not found")
+        # Round 1 has an unreached milestone (`guard: "items > 5"` with Int[0,4])
+        # so check-req fails with diagnostics + partial witness_animations;
+        # Round 2 fixes the guard and passes with gluing + witness_animations.
+        bad_req_ir = {
+            "schema": "concir-req-ir/1",
+            "name": "pc_req",
+            "roles": [
+                {"name": "producer", "instances": 1, "init_state": "idle", "states": ["idle", "done"], "terminal_states": ["done"], "req": ["R1"]},
+            ],
+            "state_vars": [
+                {"name": "items", "type": {"Int": [0, 4]}, "init": 0, "req": ["R1"]},
+            ],
+            "milestones": [
+                {"name": "item_produced", "description": "produced", "req": ["R1"]},
+            ],
+            "steps": [
+                {
+                    "id": "produce_step",
+                    "role": "producer",
+                    "from_state": "idle",
+                    "to_state": "done",
+                    "guard": "items > 5",
+                    "updates": [{"target": "items", "expr": "items + 1"}],
+                    "milestone": "item_produced",
+                    "req": ["R1"],
+                }
+            ],
+        }
+        good_req_ir = {
+            "schema": "concir-req-ir/1",
+            "name": "pc_req",
+            "roles": [
+                {"name": "producer", "instances": 1, "init_state": "idle", "states": ["idle", "done"], "terminal_states": ["done"], "req": ["R1"]},
+            ],
+            "state_vars": [
+                {"name": "items", "type": {"Int": [0, 4]}, "init": 0, "req": ["R1"]},
+            ],
+            "milestones": [
+                {"name": "item_produced", "description": "produced", "req": ["R1"]},
+            ],
+            "steps": [
+                {
+                    "id": "produce_step",
+                    "role": "producer",
+                    "from_state": "idle",
+                    "to_state": "done",
+                    "guard": "items < 4",
+                    "updates": [{"target": "items", "expr": "items + 1"}],
+                    "milestone": "item_produced",
+                    "req": ["R1"],
+                }
+            ],
+            "gluing": [
+                {"req_var": "items", "code_expr": "main::pending", "description": "bind abstract items"}
+            ],
+        }
+        structured = StructuredRequirements.from_dict({
+            "title": "order_req",
+            "entities": {"roles": ["producer"], "resources": ["pending"], "milestones": ["item_produced"]},
+            "clauses": [
+                {"id": "R1", "text": "Producer produces an item.", "category": "reachability", "verifiable": True},
+            ],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            client = ConcirClient(binary, workdir=Path(tmp) / "calls", timeout=30.0)
+            req_prov = ScriptedProvider([
+                {"text": json.dumps(bad_req_ir)},
+                {"text": json.dumps(good_req_ir)},
+            ])
+            req_ir_out, req_chk = clauses_to_req_ir(
+                structured,
+                req_prov,
+                contract={
+                    "name": "pc-contract",
+                    "properties": [{"kind": "deadlock_free", "id": "df", "req": ["R1"]}],
+                    "preserved": [
+                        {"kind": "reachable", "description": "ms", "goal": {"kind": "milestone_reached", "milestone": "item_produced"}, "req": ["R1"]}
+                    ],
+                },
+                client=client,
+                max_rounds=2,
+            )
+            self.assertEqual(len(req_prov.calls), 2)
+            self.assertIn("witness_animations", req_prov.calls[1].feedback or "")
+            self.assertEqual(req_chk["outcome"], "pass")
+            self.assertTrue(req_chk.get("witness_animations"))
+            self.assertEqual(req_ir_out["gluing"][0]["req_var"], "items")
 
 
 if __name__ == "__main__":

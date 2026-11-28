@@ -1,1 +1,1 @@
-实现一个内存配置缓存功能：支持并发读取当前配置快照，同时支持写入新配置并归档待生效变更，保证读写过程线程安全且不会死锁。
+Implement an in-memory configuration cache supporting concurrent reads of the current configuration snapshot alongside safe writes of new configurations and archiving of pending changes, guaranteeing thread safety and deadlock freedom.

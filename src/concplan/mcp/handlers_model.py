@@ -165,10 +165,11 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
         if "contract" not in args:
             raise ValueError("missing required parameter 'contract'")
         engine = str(args.get("engine") or "petri")
+        no_por = bool(args.get("no_por", False))
         call_dir = ws.new_call_dir("explore")
         prog_path = ws.materialize_json(args["program"], call_dir, "program.json", field_name="program")
         contract_path = ws.materialize_json(args["contract"], call_dir, "contract.json", field_name="contract")
-        res = ws.client().explore(prog_path, contract_path, engine=engine)
+        res = ws.client().explore(prog_path, contract_path, engine=engine, no_por=no_por)
         payload = res.payload or {}
         return {
             **result_meta(res),
@@ -342,6 +343,7 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
                     "program": JSON_OR_PATH_SCHEMA,
                     "contract": JSON_OR_PATH_SCHEMA,
                     "engine": {"type": "string", "enum": ["petri", "interp"], "default": "petri"},
+                    "no_por": {"type": "boolean", "default": False},
                 },
                 "required": ["program", "contract"],
                 "additionalProperties": False,

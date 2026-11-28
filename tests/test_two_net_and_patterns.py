@@ -363,6 +363,7 @@ class LiveTwoNetRefinementTests(unittest.TestCase):
             out_dir=self.root / "e2e",
             static_verifier=CompositeStaticVerifier([AstHolePurityPlugin()]),
             req_ir=_pc_req_ir(),
+            codegen_mode="mechanical",
         )
         # Note: attempt 1 fails milestone_reached contract resolve (`item_produced` present, not missing `item_consumed`, so health/preserved PASS on attempt 1 unless verify-design catches missing `item_consumed`!)
         self.assertEqual(res.status, "verified", res.error)

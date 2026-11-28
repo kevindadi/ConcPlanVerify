@@ -8,15 +8,18 @@ from typing import Any
 
 from .holes import (
     BOUNDED_LOOP_HINT_RE,
+    FN_HOLE_MARKER_RE,
     HOLE_MARKER_RE,
     PLACEHOLDER_RE,
     SID_ANNOTATION_RE,
     TYPE_HOLE_MARKER_RE,
     TYPE_HOLE_PLACEHOLDER_RE,
+    align_filled_to_fn_hole_skeleton,
     align_filled_to_skeleton,
     align_filled_to_type_hole_skeleton,
     augment_codegen_map_with_hole_ranges,
     first_diff_line,
+    fn_hole_meta_index,
     hole_meta_index,
     list_src_rs_files,
     offset_to_line_range,
@@ -96,6 +99,14 @@ _TYPE_HOLE_FORBIDDEN_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     ),
 )
 
+_ANCHOR_FORBIDDEN_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    (
+        "unsafe_in_fn_anchor",
+        "forbidden unsafe/FFI/trace/process construct inside Safe Rust anchor",
+        re.compile(r"\b(?:unsafe|extern|cir_trace|transmute)\b|std::process::exit\b|\bstatic\s+mut\b"),
+    ),
+)
+
 
 def _is_explicitly_bounded_loop(raw_inner: str, rel_line: int) -> bool:
     lines = raw_inner.splitlines()
@@ -111,12 +122,14 @@ def scan_filled_crate(
     *,
     fills: dict[str, str] | None = None,
     hole_meta: dict[str, dict[str, Any]] | None = None,
+    fn_hole_meta: dict[str, dict[str, Any]] | None = None,
     type_hole_meta: dict[str, dict[str, Any]] | None = None,
     plugin_name: str = "ast_hole_purity",
     check_sid_on_all_files: bool = False,
 ) -> tuple[bool, bool, list[StaticViolation], list[str], list[str], list[str]]:
     """Pure multi-file integrity and O1 purity scanner (no disk writes)."""
     hole_meta = hole_meta or {}
+    fn_hole_meta = fn_hole_meta or {}
     type_hole_meta = type_hole_meta or {}
     skel_files = list_src_rs_files(skeleton)
     fill_files = list_src_rs_files(filled)
@@ -181,6 +194,50 @@ def scan_filled_crate(
 
         has_seq_holes = bool(PLACEHOLDER_RE.search(skel_text))
         has_type_holes = bool(TYPE_HOLE_PLACEHOLDER_RE.search(skel_text))
+        has_fn_holes = bool(FN_HOLE_MARKER_RE.search(skel_text))
+
+        if has_fn_holes:
+            _fn_ok, extracted_fn, fn_errs = align_filled_to_fn_hole_skeleton(skel_text, fill_text)
+            for err in fn_errs:
+                skeleton_failed = True
+                violations.append(
+                    StaticViolation(
+                        plugin=plugin_name,
+                        obligation="O_skeleton_integrity",
+                        kind=err["kind"],
+                        message=f"{rel}: {err['message']}",
+                        rust_span=f"{rel}:{err['line']}:1",
+                    )
+                )
+            for item in extracted_fn:
+                fid = item["id"]
+                holes_checked.append(fid)
+                inner_body = item["inner_body"]
+                start_line = int(item["start_line"])
+                meta = fn_hole_meta.get(fid, {})
+                reqs = [str(r) for r in (meta.get("req") or [])]
+                stripped = strip_rust_comments_and_literals(inner_body)
+                for kind, desc, pattern in _ANCHOR_FORBIDDEN_RULES:
+                    for m in pattern.finditer(stripped):
+                        hole_failed = True
+                        rel_line = stripped.count("\n", 0, m.start())
+                        line_no = start_line + rel_line
+                        last_nl = stripped.rfind("\n", 0, m.start())
+                        col_no = (m.start() - last_nl) if last_nl >= 0 else (m.start() + 1)
+                        token = m.group(0).strip()
+                        violations.append(
+                            StaticViolation(
+                                plugin=plugin_name,
+                                obligation="O1_purity",
+                                kind=kind,
+                                message=f"{desc}: found `{token}` in anchor '{fid}' ({rel})",
+                                hole_id=fid,
+                                req_clauses=reqs,
+                                rust_span=f"{rel}:{line_no}:{col_no}",
+                                witness_trace=[{"inner_body": inner_body.strip()}],
+                            )
+                        )
+            continue
 
         if has_type_holes:
             _th_ok, extracted_th, th_errs = align_filled_to_type_hole_skeleton(
@@ -453,8 +510,10 @@ class AstHolePurityPlugin:
             skeleton, filled, fills, out_path=out_map
         )
         hole_ranges: dict[str, dict[str, Any]] = augmented.get("hole_ranges", {}) or {}
+        fn_hole_ranges: dict[str, dict[str, Any]] = augmented.get("fn_hole_ranges", {}) or {}
         type_hole_ranges: dict[str, dict[str, Any]] = augmented.get("type_hole_ranges", {}) or {}
         hole_meta = hole_meta_index(augmented)
+        fn_hole_meta = fn_hole_meta_index(augmented)
         type_hole_meta = type_hole_meta_index(augmented)
 
         skeleton_failed, hole_failed, violations, holes_checked, type_holes_checked, skel_files = (
@@ -463,6 +522,7 @@ class AstHolePurityPlugin:
                 filled,
                 fills=fills,
                 hole_meta=hole_meta,
+                fn_hole_meta=fn_hole_meta,
                 type_hole_meta=type_hole_meta,
                 plugin_name=self.name,
                 check_sid_on_all_files=False,
@@ -491,6 +551,7 @@ class AstHolePurityPlugin:
             metadata={
                 "codegen_filled_path": str(out_map),
                 "hole_ranges": hole_ranges,
+                "fn_hole_ranges": fn_hole_ranges,
                 "type_hole_ranges": type_hole_ranges,
                 "holes_checked": holes_checked,
                 "type_holes_checked": type_holes_checked,

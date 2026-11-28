@@ -703,7 +703,17 @@ class SpnMirRefinementAndLockbudPluginTests(unittest.TestCase):
                     payload={"schema": "concir-module-summary/1", "cross_module_lock_cycle": False},
                 )
 
-            def verify_refinement(self, spec, impl_net, *, contract_path=None, codegen_map_path=None, module=None, out_path=None):
+            def verify_refinement(
+                self,
+                spec,
+                impl_net,
+                *,
+                contract_path=None,
+                codegen_map_path=None,
+                module=None,
+                project_dir=None,
+                out_path=None,
+            ):
                 calls_seen.append(["verify-refinement", str(module)])
                 return mock.MagicMock(
                     kind="semantic",
@@ -748,6 +758,91 @@ class SpnMirRefinementAndLockbudPluginTests(unittest.TestCase):
         self.assertIn(["summarize"], calls_seen)
         self.assertIn(["verify-refinement", "main"], calls_seen)
         self.assertIn(["verify-refinement", "worker"], calls_seen)
+
+    def test_o3_data_guard_and_anchor_fn_hole_ast_purity(self):
+        from concplan.code_verify.holes import fill_holes_marked
+        from concplan.code_verify.o3_data_guard import O3DataGuardPlugin
+
+        skel_main = (
+            "#![forbid(unsafe_code)]\n"
+            "use std::sync::Arc;\n"
+            "pub(crate) struct Guarded_r_main__m { pub cnt: i64 }\n"
+            "pub(crate) struct Shared { pub(crate) r_main__m: Arc<std::sync::Mutex<Guarded_r_main__m>> }\n"
+            "/* @fn_begin(fn_main_worker) */\n"
+            "pub(crate) fn cf_worker(shared: Arc<Shared>) {\n"
+            "    // @concir-protocol: s1: mutex_lock(main::m)\n"
+            "    let _ = &shared;\n"
+            "}\n"
+            "/* @fn_end(fn_main_worker) */\n"
+        )
+        cg = {
+            "mode": "anchor",
+            "program": "demo",
+            "resources": [{"fqn": "main::m", "field": "r_main__m", "kind": "Mutex"}],
+            "holes": [],
+            "fn_holes": [{
+                "id": "fn_main_worker",
+                "module": "main",
+                "function": "worker",
+                "fqn": "main::worker",
+                "file": "src/main.rs",
+                "start_line": 6,
+                "end_line": 9,
+                "signature": "pub(crate) fn cf_worker(shared: Arc<Shared>)",
+                "req": ["R1"],
+            }],
+            "type_holes": [],
+            "o3_obligations": [{
+                "id": "o3_1",
+                "anchor_id": "fn_main_worker",
+                "module": "main",
+                "function": "worker",
+                "sid": "s2",
+                "target_resource": "main::cnt",
+                "target_field": "cnt",
+                "expr": "(cnt + 1i64)",
+                "req": ["R1"],
+            }],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skel = root / "skel"
+            (skel / "src").mkdir(parents=True)
+            (skel / "src/main.rs").write_text(skel_main, encoding="utf-8")
+            (skel / "codegen.json").write_text(json.dumps(cg), encoding="utf-8")
+
+            purity = AstHolePurityPlugin()
+            o3 = O3DataGuardPlugin()
+
+            # 1. Valid Safe Rust fill passes both AstHolePurityPlugin and O3DataGuardPlugin.
+            ok_dir = root / "ok"
+            fill_holes_marked(
+                skel,
+                ok_dir,
+                {"fn_main_worker": "{ let mut g = shared.r_main__m.lock().unwrap(); g.cnt += 1; }"},
+            )
+            self.assertEqual(purity.verify(skeleton_dir=skel, filled_dir=ok_dir).status, "pass")
+            self.assertEqual(o3.verify(skeleton_dir=skel, filled_dir=ok_dir).status, "pass")
+
+            # 2. Opposite polarity (`g.cnt -= 1`) passes AST purity but fails O3DataGuardPlugin.
+            bad_o3 = root / "bad_o3"
+            fill_holes_marked(
+                skel,
+                bad_o3,
+                {"fn_main_worker": "{ let mut g = shared.r_main__m.lock().unwrap(); g.cnt -= 1; }"},
+            )
+            o3_rep = o3.verify(skeleton_dir=skel, filled_dir=bad_o3)
+            self.assertEqual(o3_rep.status, "fail_refinement")
+            self.assertEqual(o3_rep.offending_holes, ["fn_main_worker"])
+
+            # 3. `unsafe` inside fn_* fails AstHolePurityPlugin.
+            bad_unsafe = root / "bad_unsafe"
+            fill_holes_marked(
+                skel,
+                bad_unsafe,
+                {"fn_main_worker": "{ unsafe { } }"},
+            )
+            self.assertEqual(purity.verify(skeleton_dir=skel, filled_dir=bad_unsafe).status, "fail_hole")
 
 
 if __name__ == "__main__":
