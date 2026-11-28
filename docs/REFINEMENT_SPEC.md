@@ -319,6 +319,7 @@ Output schema (`concir-design-refinement/1`):
     "req_valid": true,
     "design_valid": true,
     "weak_simulation": true,
+    "state_gluing": true,
     "deadlock_free": true,
     "lock_divergence_free": true,
     "milestone_preservation": true,
@@ -334,3 +335,25 @@ Output schema (`concir-design-refinement/1`):
 }
 ```
 Truncated exploration (`complete == false`) MUST report `unknown` (exit `3`) when no counterexample is found, never `pass` (`0`).
+
+---
+
+## 6. v6 Extensions (Safe Rust `Anchor` Codegen, `O3_data_guard`, POR, `MemoryOrdering`, `StateGluingRule`, & Causal Diagnostics)
+
+### 6.1 `codegen --mode anchor | mechanical` & `codegen.json`
+`concir-backend codegen <program.json> --out <dir> [--mode anchor|mechanical]` (`concplan e2e --codegen-mode anchor|mechanical`, defaulting to `"anchor"` in Python):
+- `anchor` emits `#![forbid(unsafe_code)]`, cohesive `Guarded_<lock>` structs directly inside `Shared` fields (`std::sync::Mutex`, `std::sync::RwLock`), `MpscChannel<T>`, `CountingSemaphore`, `TypeHole`s, and `/* @fn_begin(fn_...) */ ... /* @fn_end(fn_...) */` anchors with `// @concir-protocol: ...` lines (no `cir_trace.rs` or `UnsafeCell`).
+- `CodegenMap` adds `"mode": "anchor" | "mechanical"`, `fn_holes` (`id`, `module`, `function`, `fqn`, `file`, `start_line`, `end_line`, `signature`, `protocol_steps`, `req`), `fn_hole_ranges`, and `o3_obligations` (`id`, `anchor_id`, `module`, `function`, `sid`, `target_resource`, `target_field`, `expr`, `req`).
+
+### 6.2 `O3_data_guard` Verification (`verify-refinement --project-dir <DIR>`)
+- When `codegen_map.mode == "anchor"` and `--project-dir <DIR>` is provided, `concir-backend verify-refinement` (alongside Python `O3DataGuardPlugin`) checks each `O3Obligation` inside its `fn_*` anchor span for cohesive `Guarded_<lock>` field mutation matching polarity and protecting lock discipline.
+- `concir-refinement-report/1` includes `checks.data_guards: bool` and emits `"obligation": "O3_data_guard"` violations (`kind: "data_guard_violation"`) targeting `hole_id` for Loop B repair.
+
+### 6.3 Ample-Set POR (`explore --no-por`)
+- `concir-backend explore <program.json> <contract.json> [--no-por]` enables Ample-set Partial-Order Reduction by default whenever no LTL `Next` (`X`) operator appears, recording `por_enabled` and `por_pruned_edges` on exploration reports.
+
+### 6.4 `StateGluingRule`, `witness_animations`, `MemoryOrdering`, & `DiagnosticRecord`
+- **`ReqProgram.gluing` (`StateGluingRule`)**: `{ "req_var": "items", "code_expr": "m_items", "description": "..." }`, checked initially and after matched milestones (`checks.state_gluing`, `"gluing_mismatch"`).
+- **`concir-req-check/1` `witness_animations`**: `{ "milestone": "...", "steps": [...], "narrative": "..." }` extracted for every reachable milestone.
+- **`MemoryOrdering`**: Atomic ops (`atomic_load`, `atomic_store`, `atomic_cas`) accept `"ordering": "Relaxed" | "Acquire" | "Release" | "AcqRel" | "SeqCst"`, checked by `BugKind::WeakOrderingHazard` (`weak_ordering_hazard`).
+- **`DiagnosticRecord.{causal_trace, triage_category}`**: Each failure in `explore` carries `TraceMap`-folded `causal_trace` entries (`thread`, `function`, `sid`, `structured_id`, `milestone`, `op`, `summary`, `req`) and a `triage_category` (`lock_order_deadlock`, `weak_ordering_hazard`, `vacuous_property`, `liveness_cycle`, `assertion_failure`, etc.) consumed by `concplan.model_verify.triage`.
