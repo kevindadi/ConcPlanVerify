@@ -197,6 +197,119 @@ def clauses_to_contract(
     raise ValueError(last_error)
 
 
+def format_req_check_feedback(payload: dict[str, Any] | None) -> dict[str, Any]:
+    """Extract concise diagnostics and ProB-style witness animations from `check-req`."""
+    data = payload if isinstance(payload, dict) else {}
+    animations = []
+    for w in data.get("witness_animations") or []:
+        if not isinstance(w, dict):
+            continue
+        animations.append({
+            "milestone": w.get("milestone"),
+            "narrative": w.get("narrative"),
+            "steps": w.get("steps") or [],
+        })
+    return {
+        "stage": "check_req",
+        "outcome": data.get("outcome"),
+        "diagnostics": list(data.get("diagnostics") or []),
+        "witness_animations": animations,
+    }
+
+
+def build_clauses_to_req_ir_prompt(
+    structured: StructuredRequirements,
+    contract: dict[str, Any] | None = None,
+    *,
+    feedback: str | None = None,
+) -> str:
+    """Build the Stage 0.4 prompt synthesizing `concir-req-ir/1` from clauses + contract."""
+    parts = [
+        "Synthesize a Requirement Net IR JSON (`\"schema\": \"concir-req-ir/1\"`) from the structured requirements, grounded entities, and contract below.",
+        "Use `type` (`Bool` or `{\"Int\": [lo, hi]}`) in `state_vars`, define `roles`, `milestones`, `steps`, and add `gluing` rules (`req_var`, `code_expr`) when shared state invariants apply.",
+        "",
+        "<grounded_entities>",
+        json.dumps(structured.entities.as_dict(), ensure_ascii=False, indent=2),
+        "</grounded_entities>",
+        "",
+        "<structured_requirements>",
+        structured.to_markdown().strip(),
+        "</structured_requirements>",
+    ]
+    if contract is not None:
+        parts += [
+            "",
+            "<contract>",
+            json.dumps(contract, ensure_ascii=False, indent=2),
+            "</contract>",
+        ]
+    if feedback:
+        parts += ["", "<check_req_feedback>", feedback, "</check_req_feedback>"]
+    parts += ["", "Output ONLY the concir-req-ir/1 JSON object."]
+    return "\n".join(parts)
+
+
+def clauses_to_req_ir(
+    structured: StructuredRequirements,
+    req_ir_provider: CandidateProvider,
+    *,
+    contract: dict[str, Any] | None = None,
+    client: ConcirClient | None = None,
+    max_rounds: int = 2,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Step 0.4: Synthesize and check-req validate a `concir-req-ir/1` Requirement Net with witness animation feedback."""
+    feedback: str | None = None
+    prev_text: str | None = None
+    last_req_ir: dict[str, Any] | None = None
+    last_check: dict[str, Any] | None = None
+    last_error = "req_ir_provider produced no valid concir-req-ir/1 JSON"
+
+    for attempt in range(1, max(1, max_rounds) + 1):
+        prompt = build_clauses_to_req_ir_prompt(structured, contract, feedback=feedback)
+        req = CandidateRequest(
+            requirements=prompt,
+            contract=contract or {},
+            feedback=feedback,
+            attempt=attempt,
+            previous_candidate=prev_text,
+            current_program=None,
+        )
+        resp = req_ir_provider.propose(req)
+        if resp.error:
+            last_error = f"req_ir provider error: {resp.error}"
+            feedback = last_error
+            continue
+        prev_text = resp.text
+        try:
+            raw = json.loads(extract_json(resp.text))
+        except json.JSONDecodeError as exc:
+            last_error = f"req_ir provider returned invalid JSON: {exc}"
+            feedback = last_error
+            continue
+        if not isinstance(raw, dict):
+            last_error = "req_ir provider output must be a JSON object"
+            feedback = last_error
+            continue
+        raw.setdefault("schema", "concir-req-ir/1")
+        raw.setdefault(
+            "name",
+            re.sub(r"[^A-Za-z0-9_-]+", "-", structured.title.lower()).strip("-") or "req-net",
+        )
+        last_req_ir = raw
+        if client is None:
+            return raw, None
+
+        chk = client.check_req(raw, contract=contract)
+        last_check = chk.payload if isinstance(chk.payload, dict) else {"status": chk.status, "error": chk.error}
+        if chk.is_semantic and chk.status == "pass":
+            return raw, last_check
+        feedback = json.dumps(format_req_check_feedback(last_check), ensure_ascii=False, indent=2)
+
+    if last_req_ir is not None:
+        return last_req_ir, last_check
+    raise ValueError(last_error)
+
+
 def _write_stage0_artifacts(
     out_dir: Path | str | None,
     structured: StructuredRequirements,
@@ -204,6 +317,7 @@ def _write_stage0_artifacts(
     contract: dict[str, Any],
     explanation: ContractExplanation,
     req_ir: dict[str, Any] | None = None,
+    req_check: dict[str, Any] | None = None,
 ) -> dict[str, str | None]:
     if out_dir is None:
         return {
@@ -230,6 +344,8 @@ def _write_stage0_artifacts(
         req_ir_path = root / "req_ir.json"
         write_json(req_ir_path, req_ir)
         req_ir_path_str = str(req_ir_path)
+    if req_check is not None:
+        write_json(root / "req_check.json", req_check)
     return {
         "out_dir": str(root),
         "requirements_md_path": str(req_md_path),
@@ -246,6 +362,8 @@ def _check_optional_req_ir(
     contract: dict[str, Any],
     client: ConcirClient | None,
     sanity: SanityCheckReport,
+    *,
+    precomputed_check: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     req_ir_data: dict[str, Any] | None = None
     if req_ir_input is not None:
@@ -259,8 +377,22 @@ def _check_optional_req_ir(
     if req_ir_data is None:
         return None, None
 
-    req_check_payload: dict[str, Any] | None = None
-    if client is not None:
+    req_check_payload: dict[str, Any] | None = precomputed_check
+    if precomputed_check is not None:
+        outcome = str(precomputed_check.get("outcome") or "").lower()
+        if outcome in ("fail", "invalid", "unsupported") or precomputed_check.get("error"):
+            msg = str(
+                precomputed_check.get("error")
+                or "; ".join(d.get("message", "") for d in precomputed_check.get("diagnostics") or [])
+                or f"req_ir check-req returned {outcome}"
+            )
+            sanity.issues.append(SanityIssue("error", f"req_ir_{outcome or 'fail'}", msg))
+            sanity.ok = False
+        elif outcome == "unknown":
+            sanity.issues.append(
+                SanityIssue("warning", "req_ir_unknown", "req_ir check-req was truncated (unknown)")
+            )
+    elif client is not None:
         res = client.check_req(req_ir_data, contract=contract)
         req_check_payload = res.payload if isinstance(res.payload, dict) else {"status": res.status, "error": res.error}
         if not res.is_semantic or res.status in ("fail", "invalid", "unsupported"):
@@ -281,17 +413,20 @@ def formalize_from_nl(
     *,
     clause_provider: CandidateProvider,
     contract_provider: CandidateProvider | None = None,
+    req_ir_provider: CandidateProvider | None = None,
     client: ConcirClient | None = None,
     out_dir: Path | str | None = None,
     title: str = "requirements",
     req_ir: dict[str, Any] | Path | str | None = None,
+    synthesize_req_ir: bool = False,
     max_clause_rounds: int = 2,
     max_contract_rounds: int = 2,
+    max_req_ir_rounds: int = 2,
     enforce_non_vacuous: bool = True,
     strict_entities: bool = True,
     prefer_backend_explain: bool = True,
 ) -> FormalizationResult:
-    """Entry A: Raw NL -> Step 0.1 (`nl_to_clauses`) -> Step 0.2 (`clauses_to_contract`) -> Step 0.3."""
+    """Entry A: Raw NL -> Step 0.1 (`nl_to_clauses`) -> Step 0.2 (`clauses_to_contract`) -> Step 0.3 / 0.4."""
     structured = nl_to_clauses(
         nl_text,
         clause_provider,
@@ -308,9 +443,24 @@ def formalize_from_nl(
         strict_entities=strict_entities,
         client=client,
     )
-    req_ir_data, req_check = _check_optional_req_ir(req_ir, structured, contract, client, sanity)
+    pre_check: dict[str, Any] | None = None
+    active_req_ir_input = req_ir
+    if active_req_ir_input is None and structured.req_ir is None and synthesize_req_ir:
+        r_prov = req_ir_provider or c_prov
+        active_req_ir_input, pre_check = clauses_to_req_ir(
+            structured,
+            r_prov,
+            contract=contract,
+            client=client,
+            max_rounds=max_req_ir_rounds,
+        )
+    req_ir_data, req_check = _check_optional_req_ir(
+        active_req_ir_input, structured, contract, client, sanity, precomputed_check=pre_check
+    )
     explanation = explain_contract_data(contract, client=client, prefer_backend=prefer_backend_explain)
-    paths = _write_stage0_artifacts(out_dir, structured, req_md, contract, explanation, req_ir=req_ir_data)
+    paths = _write_stage0_artifacts(
+        out_dir, structured, req_md, contract, explanation, req_ir=req_ir_data, req_check=req_check
+    )
     warnings = [i.message for i in sanity.warnings]
     return FormalizationResult(
         entry="nl",
@@ -331,10 +481,13 @@ def formalize_from_structured(
     *,
     contract: dict[str, Any] | Path | str | None = None,
     contract_provider: CandidateProvider | None = None,
+    req_ir_provider: CandidateProvider | None = None,
     client: ConcirClient | None = None,
     out_dir: Path | str | None = None,
     req_ir: dict[str, Any] | Path | str | None = None,
+    synthesize_req_ir: bool = False,
     max_contract_rounds: int = 2,
+    max_req_ir_rounds: int = 2,
     enforce_non_vacuous: bool = True,
     strict_entities: bool = True,
     prefer_backend_explain: bool = True,
@@ -369,9 +522,26 @@ def formalize_from_structured(
             client=client,
         )
 
-    req_ir_data, req_check = _check_optional_req_ir(req_ir, structured, contract_data, client, sanity)
+    pre_check: dict[str, Any] | None = None
+    active_req_ir_input = req_ir
+    if active_req_ir_input is None and structured.req_ir is None and synthesize_req_ir:
+        r_prov = req_ir_provider or contract_provider
+        if r_prov is None:
+            raise ValueError("synthesize_req_ir requires req_ir_provider or contract_provider")
+        active_req_ir_input, pre_check = clauses_to_req_ir(
+            structured,
+            r_prov,
+            contract=contract_data,
+            client=client,
+            max_rounds=max_req_ir_rounds,
+        )
+    req_ir_data, req_check = _check_optional_req_ir(
+        active_req_ir_input, structured, contract_data, client, sanity, precomputed_check=pre_check
+    )
     explanation = explain_contract_data(contract_data, client=client, prefer_backend=prefer_backend_explain)
-    paths = _write_stage0_artifacts(out_dir, structured, req_md, contract_data, explanation, req_ir=req_ir_data)
+    paths = _write_stage0_artifacts(
+        out_dir, structured, req_md, contract_data, explanation, req_ir=req_ir_data, req_check=req_check
+    )
     warnings = [i.message for i in sanity.warnings]
     return FormalizationResult(
         entry="structured",

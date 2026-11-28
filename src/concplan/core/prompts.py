@@ -1,11 +1,11 @@
 """Prompt assets and structured verification feedback builders.
 
-Active v4 prompt assets are bundled in the ``concplan.prompts`` package and
+Active prompt assets are bundled in the ``concplan.prompts`` package and
 loaded via ``importlib.resources.files("concplan.prompts")``:
-- ``scir_generation.md``      — SCIR v4.0 / CIR generation prompt
+- ``scir_generation.md``      — SCIR v6.0 / CIR generation prompt
 - ``hole_repair.md``          — sequential hole-filling, Loop B repair, and Loop C escalation
-- ``cir_patch.md``            — constrained single-patch repair prompt
-- ``cir_local_revision.md``   — function-scoped local CIR revision prompt
+- ``cir_local_revision.md``   — function-scoped local CIR/SCIR revision prompt
+- ``clauses_to_req_ir.md``    — Stage 0.4 clauses + contract -> Requirement Net IR (concir-req-ir/1)
 """
 
 from __future__ import annotations
@@ -18,21 +18,21 @@ from .json_utils import sha256_bytes
 
 SCIR_GENERATION_ASSET = "scir_generation.md"
 HOLE_REPAIR_ASSET = "hole_repair.md"
-PATCH_ASSET = "cir_patch.md"
 LOCAL_REVISION_ASSET = "cir_local_revision.md"
 NL_TO_CLAUSES_ASSET = "nl_to_clauses.md"
 CLAUSES_TO_CONTRACT_ASSET = "clauses_to_contract.md"
+CLAUSES_TO_REQ_IR_ASSET = "clauses_to_req_ir.md"
 
 ACTIVE_PROMPT_ASSETS = (
     SCIR_GENERATION_ASSET,
     HOLE_REPAIR_ASSET,
-    PATCH_ASSET,
     LOCAL_REVISION_ASSET,
 )
 
 STAGE0_PROMPT_ASSETS = (
     NL_TO_CLAUSES_ASSET,
     CLAUSES_TO_CONTRACT_ASSET,
+    CLAUSES_TO_REQ_IR_ASSET,
 )
 
 ALL_PROMPT_ASSETS = ACTIVE_PROMPT_ASSETS + STAGE0_PROMPT_ASSETS
@@ -67,13 +67,8 @@ def hole_repair_system_prompt() -> str:
     return _read(HOLE_REPAIR_ASSET)
 
 
-def patch_system_prompt() -> str:
-    """Constrained single-patch repair prompt."""
-    return _read(PATCH_ASSET)
-
-
 def local_revision_system_prompt() -> str:
-    """Function-scoped local CIR revision prompt."""
+    """Function-scoped local CIR/SCIR revision prompt."""
     return _read(LOCAL_REVISION_ASSET)
 
 
@@ -87,74 +82,13 @@ def clauses_to_contract_system_prompt() -> str:
     return _read(CLAUSES_TO_CONTRACT_ASSET)
 
 
+def clauses_to_req_ir_system_prompt() -> str:
+    """Stage 0.4 prompt: atomic clauses + contract -> concir-req-ir/1 Requirement Net."""
+    return _read(CLAUSES_TO_REQ_IR_ASSET)
+
+
 # Clean aliases for convenience
 generation_system_prompt = scir_generation_system_prompt
-
-
-def patch_user_prompt(
-    context: dict[str, Any],
-    *,
-    feedback: str | None = None,
-    previous_candidate: str | None = None,
-) -> str:
-    sections = [
-        "Propose exactly one constrained patch for the frozen model below.",
-        "The repair context (fingerprints, allowed scope, root verification and "
-        "diagnostics, functions with lock sids and original hashes) is authoritative.",
-        "<repair_context>",
-        json.dumps(context, ensure_ascii=False),
-        "</repair_context>",
-    ]
-    if previous_candidate is not None:
-        sections += [
-            "<previous_candidate>",
-            previous_candidate,
-            "</previous_candidate>",
-        ]
-    if feedback is not None:
-        sections += [
-            "<rejection_feedback>",
-            feedback,
-            "</rejection_feedback>",
-            "Propose a different single adjacent mutex_lock swap that fixes the "
-            "full contract without changing the contract or the program structure.",
-        ]
-    sections.append("Output only the JSON object.")
-    return "\n".join(sections)
-
-
-def render_patch_feedback(payload: dict[str, Any]) -> str:
-    """Compact, structured feedback from an evaluate-patch artifact."""
-    verification = payload.get("verification") or {}
-    properties = verification.get("properties") or []
-    failed = [
-        {"id": p.get("id"), "outcome": p.get("outcome")}
-        for p in properties
-        if p.get("outcome") not in (None, "PASS")
-    ]
-    diagnostics = []
-    for d in verification.get("diagnostics") or []:
-        diagnostics.append({
-            "property": d.get("property"),
-            "outcome": d.get("outcome"),
-            "message": d.get("message"),
-            "blocked": d.get("blocked"),
-            "counterexample": d.get("counterexample"),
-        })
-    return json.dumps({
-        "stage": "evaluate-patch",
-        "status": payload.get("status"),
-        "reject": payload.get("reject_reason"),
-        "static_valid": payload.get("static_valid"),
-        "supported": payload.get("supported"),
-        "verification_outcome": verification.get("outcome"),
-        "verification_complete": verification.get("complete"),
-        "failed_properties": failed,
-        "preserved_unmet": [
-            f for f in failed if str(f.get("id", "")).startswith("preserved:")
-        ],
-        "diagnostics": diagnostics,
-    }, ensure_ascii=False)
 
 
 def generation_user_prompt(requirements: str, contract: dict[str, Any]) -> str:
@@ -269,10 +203,12 @@ def build_explore_feedback(
         diagnostics.append({
             "property": d.get("property"),
             "outcome": d.get("outcome"),
+            "triage_category": d.get("triage_category"),
             "message": d.get("message"),
             "complete": d.get("complete"),
             "counterexample_names": d.get("counterexample_names"),
             "counterexample": d.get("counterexample"),
+            "causal_trace": d.get("causal_trace"),
             "cir_statements": _named_cir_statements(d.get("cir_statements")),
             "blocked": _named_blocked(d.get("blocked")),
             "doom_state": d.get("doom_state"),

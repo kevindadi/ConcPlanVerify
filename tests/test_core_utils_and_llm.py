@@ -17,9 +17,9 @@ from concplan.core.llm import DeepSeekClient, QwenClient, _resolve_api_key, crea
 from concplan.core.models import Consumption, ModelConfig, normalize_token_usage
 from concplan.core.prompts import (
     ACTIVE_PROMPT_ASSETS,
+    clauses_to_req_ir_system_prompt,
     hole_repair_system_prompt,
     local_revision_system_prompt,
-    patch_system_prompt,
     prompt_asset_record,
     scir_generation_system_prompt,
 )
@@ -77,18 +77,18 @@ class JsonAndHashUtilsTests(unittest.TestCase):
 
 
 class PromptAssetTests(unittest.TestCase):
-    def test_all_four_active_prompts_load_and_hash(self):
+    def test_all_active_prompts_load_and_hash(self):
         record = prompt_asset_record()
         self.assertEqual(set(record.keys()), set(ACTIVE_PROMPT_ASSETS))
-        self.assertEqual(len(record), 4)
+        self.assertEqual(len(record), len(ACTIVE_PROMPT_ASSETS))
         for sha in record.values():
             self.assertEqual(len(sha), 64)
 
         self.assertIn("lock_guard", scir_generation_system_prompt())
         self.assertIn("seq_hole", scir_generation_system_prompt())
         self.assertIn("escalate", hole_repair_system_prompt())
-        self.assertIn("swap_statements", patch_system_prompt())
         self.assertIn("new_resources", local_revision_system_prompt())
+        self.assertIn("concir-req-ir/1", clauses_to_req_ir_system_prompt())
 
 
 class _FakeChatCompletions:
