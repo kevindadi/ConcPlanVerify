@@ -13,7 +13,7 @@ from typing import Any, Callable
 from ..core.json_utils import sha256_bytes, sha256_text
 from ..core.toolchain import find_concir_backend, resolve_binary_path, resolve_exe_in_dir
 from .ast_purity import lint_filled
-from .holes import holes_of, type_holes_of
+from .holes import fn_holes_of, holes_of, type_holes_of
 
 
 def _binary(explicit: Path | str | None = None) -> Path:
@@ -62,11 +62,14 @@ def codegen(
     program: Path | str,
     out_dir: Path | str,
     *,
+    mode: str = "anchor",
     binary: Path | str | None = None,
 ) -> dict[str, Any]:
+    if mode not in {"anchor", "mechanical"}:
+        raise ValueError(f"codegen mode must be 'anchor' or 'mechanical', got {mode!r}")
     out = Path(out_dir).expanduser().resolve()
     result = _run(
-        [str(_binary(binary)), "codegen", str(Path(program).resolve()), "--out", str(out)],
+        [str(_binary(binary)), "codegen", str(Path(program).resolve()), "--out", str(out), "--mode", mode],
         timeout=120.0,
     )
     if result.returncode != 0:
@@ -292,12 +295,14 @@ def run_conformance_smoke(
             "git_rev": git_rev,
         }
         try:
-            codegen(program, skeleton, binary=binary)
+            codegen(program, skeleton, mode="mechanical", binary=binary)
             holes = holes_of(skeleton)
             type_holes = type_holes_of(skeleton)
+            fn_holes = fn_holes_of(skeleton)
             record["holes"] = [h["id"] for h in holes]
             record["type_holes"] = [th["id"] for th in type_holes]
-            if holes or type_holes:
+            record["fn_holes"] = [fh["id"] for fh in fn_holes]
+            if holes or type_holes or fn_holes:
                 record["status"] = "needs_fill"
                 records.append(record)
                 continue

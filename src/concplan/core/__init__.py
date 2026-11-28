@@ -8,6 +8,7 @@ from .models import Consumption, ModelConfig, normalize_token_usage
 from .prompts import (
     ACTIVE_PROMPT_ASSETS,
     ALL_PROMPT_ASSETS,
+    ANCHOR_SYNTHESIS_ASSET,
     CLAUSES_TO_CONTRACT_ASSET,
     CLAUSES_TO_REQ_IR_ASSET,
     HOLE_REPAIR_ASSET,
@@ -15,6 +16,7 @@ from .prompts import (
     NL_TO_CLAUSES_ASSET,
     SCIR_GENERATION_ASSET,
     STAGE0_PROMPT_ASSETS,
+    anchor_synthesis_system_prompt,
     build_check_feedback,
     build_explore_feedback,
     clauses_to_contract_system_prompt,
@@ -47,6 +49,7 @@ from .toolchain import (
 __all__ = [
     "ACTIVE_PROMPT_ASSETS",
     "ALL_PROMPT_ASSETS",
+    "ANCHOR_SYNTHESIS_ASSET",
     "CLAUSES_TO_CONTRACT_ASSET",
     "CLAUSES_TO_REQ_IR_ASSET",
     "CandidateProvider",
@@ -70,6 +73,7 @@ __all__ = [
     "ScriptedProvider",
     "ToolchainConfig",
     "ToolchainError",
+    "anchor_synthesis_system_prompt",
     "build_check_feedback",
     "build_explore_feedback",
     "clauses_to_contract_system_prompt",

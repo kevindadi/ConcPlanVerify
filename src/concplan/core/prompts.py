@@ -18,6 +18,7 @@ from .json_utils import sha256_bytes
 
 SCIR_GENERATION_ASSET = "scir_generation.md"
 HOLE_REPAIR_ASSET = "hole_repair.md"
+ANCHOR_SYNTHESIS_ASSET = "anchor_rust_synthesis.md"
 LOCAL_REVISION_ASSET = "cir_local_revision.md"
 NL_TO_CLAUSES_ASSET = "nl_to_clauses.md"
 CLAUSES_TO_CONTRACT_ASSET = "clauses_to_contract.md"
@@ -26,6 +27,7 @@ CLAUSES_TO_REQ_IR_ASSET = "clauses_to_req_ir.md"
 ACTIVE_PROMPT_ASSETS = (
     SCIR_GENERATION_ASSET,
     HOLE_REPAIR_ASSET,
+    ANCHOR_SYNTHESIS_ASSET,
     LOCAL_REVISION_ASSET,
 )
 
@@ -65,6 +67,11 @@ def scir_generation_system_prompt() -> str:
 def hole_repair_system_prompt() -> str:
     """Hole-filling (SeqHole + TypeHole), Loop B hole-local repair, and Loop C escalation prompt."""
     return _read(HOLE_REPAIR_ASSET)
+
+
+def anchor_synthesis_system_prompt() -> str:
+    """Default Anchor Safe Rust synthesis prompt for `@fn_begin` functions and `Guarded_*` data guards."""
+    return _read(ANCHOR_SYNTHESIS_ASSET)
 
 
 def local_revision_system_prompt() -> str:

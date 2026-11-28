@@ -432,7 +432,7 @@ class McpLiveWorkflowTests(unittest.TestCase):
         _, cg = _call_tool(
             self.server,
             "concplan_codegen_skeleton",
-            {"program": low["lowered_program"], "requirements": "R1: lock m. R2: increment c."},
+            {"program": low["lowered_program"], "requirements": "R1: lock m. R2: increment c.", "mode": "mechanical"},
         )
         self.assertEqual({h["id"] for h in cg["holes"]}, {"h1", "h2"})
         self.assertIn("fill_prompt", cg)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..code_verify.conformance import holes_of, type_holes_of
+from ..code_verify.conformance import fn_holes_of, holes_of, o3_obligations_of, type_holes_of
 from ..code_verify.static_verify import StaticViolation
 from ..core.json_utils import extract_json
 
@@ -81,7 +81,9 @@ def build_hole_fill_prompt(
 ) -> str:
     """Build a prompt to fill all (or selected) SeqHoles and TypeHoles, with escalation protocol."""
     all_holes = holes_of(skeleton_dir)
+    all_fn_holes = fn_holes_of(skeleton_dir)
     all_type_holes = type_holes_of(skeleton_dir)
+    all_o3 = o3_obligations_of(skeleton_dir)
     selected_set = set(hole_ids) if hole_ids is not None else None
 
     selected_holes = (
@@ -89,11 +91,72 @@ def build_hole_fill_prompt(
         if selected_set is not None
         else all_holes
     )
+    selected_fn_holes = (
+        [fh for fh in all_fn_holes if fh.get("id") in selected_set]
+        if selected_set is not None
+        else all_fn_holes
+    )
     selected_type_holes = (
         [th for th in all_type_holes if th.get("id") in selected_set]
         if selected_set is not None
         else all_type_holes
     )
+
+    if selected_fn_holes or (all_fn_holes and not all_holes):
+        main_rs = (skeleton_dir / "src/main.rs").read_text(encoding="utf-8") if (skeleton_dir / "src/main.rs").is_file() else ""
+        struct_ctx = []
+        for ln in main_rs.splitlines():
+            if ln.startswith(("pub(crate) struct ", "    pub", "}", "    #[doc")):
+                struct_ctx.append(ln)
+        o3_by_anchor: dict[str, list[dict]] = {}
+        for ob in all_o3:
+            o3_by_anchor.setdefault(str(ob.get("anchor_id") or ""), []).append(ob)
+
+        parts = [
+            "Implement ONLY the specified Anchor Safe Rust `@fn_begin(fn_...)` function(s) and/or `TYPE_HOLE` struct(s) under `#![forbid(unsafe_code)]`.",
+            "Rules:",
+            "- Adhere strictly to every `// @concir-protocol:` step on `Shared` fields (exact lock acquisition/release/condvar/channel/semaphore/atomic order).",
+            "- Satisfy every listed `o3_obligations` data-guard update on `Guarded_<lock>` fields while holding its protecting lock.",
+            "- NEVER use `unsafe`, `extern`, `cir_trace`, `transmute`, `static mut`, or `std::process::exit`.",
+            "- Return a JSON object mapping each target anchor/hole ID (`fn_*` / `th*`) to valid Rust code (full `pub(crate) fn ...` or `{ ... }`), OR return:",
+            '  {"escalate": {"reason": "<why CIR/SCIR must change>", "module": "<module_name>"}}',
+            "",
+            "<requirements>",
+            requirements.strip(),
+            "</requirements>",
+            "",
+            "<shared_definitions>",
+            "\n".join(struct_ctx[:120]),
+            "</shared_definitions>",
+            "",
+        ]
+        _render_hole_snippets(
+            parts,
+            skeleton_dir,
+            selected_type_holes,
+            marker_prefix="TYPE_HOLE",
+            default_rel="src/domain.rs",
+            context_lines=context_lines,
+            header_fn=lambda th, rel: (
+                f"### type_hole `{th['id']}` (type `{th.get('type_name', '')}`, file `{rel}`, "
+                f"desc `{th.get('description', '')}`, req `{th.get('req', [])}`)"
+            ),
+        )
+        _render_hole_snippets(
+            parts,
+            skeleton_dir,
+            selected_fn_holes,
+            marker_prefix="@fn_begin",
+            default_rel="src/main.rs",
+            context_lines=max(context_lines, 14),
+            header_fn=lambda fh, rel: (
+                f"### fn_hole `{fh['id']}` (`{fh.get('fqn', '')}`, file `{rel}`, "
+                f"sig `{fh.get('signature', '')}`, req `{fh.get('req', [])}`, "
+                f"o3_obligations `{json.dumps(o3_by_anchor.get(fh['id'], []))}`)"
+            ),
+        )
+        parts.append("Reply with ONLY the JSON object.")
+        return "\n".join(parts)
 
     parts = [
         "Fill ONLY the specified hole(s) (SeqHole in src/main.rs / src/<mod>.rs and/or TypeHole in src/domain.rs) in the generated Rust skeleton.",

@@ -53,6 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("program")
     p.add_argument("contract")
     p.add_argument("--engine", default="petri", choices=["petri", "interp"])
+    p.add_argument("--no-por", action="store_true", help="disable Ample-set Partial-Order Reduction")
 
     p = sub.add_parser("lower", help="lower SCIR structured_body to flat CIR + TraceMap")
     p.add_argument("program")
@@ -81,6 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--contract", help="optional contract JSON")
     p.add_argument("--codegen-map", help="optional codegen.json / codegen_filled.json")
     p.add_argument("--module", help="optional single module name for modular refinement")
+    p.add_argument("--project-dir", help="optional filled Rust crate directory for O3 data-guard checks")
     p.add_argument("--output", help="write concir-refinement-report/1 JSON here")
 
     p = sub.add_parser("validate-contract", help="validate contract schema, grounding, clauses, and vacuity (Rust SSoT)")
@@ -112,6 +114,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--title", default="requirements", help="title for generated REQUIREMENTS.md")
     add_provider_args(p)
     p.add_argument("--contract-script", help="optional separate scripted JSON for Step 0.2 contract synthesis")
+    p.add_argument("--synthesize-req-ir", action="store_true", help="synthesize & check-req validate Requirement Net IR via LLM")
     p.add_argument("--report", help="write FormalizationResult JSON here")
 
     p = sub.add_parser("repair", help="run deterministic backend repair search")
@@ -146,6 +149,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-hole-rounds", type=int, default=3)
     p.add_argument("--max-escalations", type=int, default=2)
     p.add_argument("--engine", default="petri", choices=["petri", "interp"])
+    p.add_argument("--codegen-mode", default="anchor", choices=["anchor", "mechanical"], help="Rust skeleton codegen mode (default: anchor)")
+    p.add_argument("--no-por", action="store_true", help="disable Partial-Order Reduction during exploration")
+    p.add_argument("--synthesize-req-ir", action="store_true", help="auto-synthesize Requirement Net IR in Stage 0 if --req-ir omitted")
     p.add_argument("--run-summarize", action="store_true", help="enable modular lock-cycle summary check")
     p.add_argument("--modular-refinement", action="store_true", help="enable per-module SPN + verify-refinement --module")
     p.add_argument("--focus-module", action="append", help="explicit module(s) for modular refinement")

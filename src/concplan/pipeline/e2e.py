@@ -11,12 +11,14 @@ from ..code_verify.conformance import (
     codegen as default_codegen,
     collect_traces,
     conform_all,
+    fn_holes_of,
     holes_of,
     type_holes_of,
 )
 from ..code_verify.static_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
+    O3DataGuardPlugin,
     SpnMirRefinementPlugin,
     StaticVerificationReport,
     augment_codegen_map_with_hole_ranges,
@@ -67,6 +69,8 @@ def run_e2e_pipeline(
     synthesize_req_ir: bool = False,
     req_ir_provider: CandidateProvider | None = None,
     enable_deterministic_repair: bool = True,
+    codegen_mode: str = "anchor",
+    no_por: bool = False,
 ) -> E2EResult:
     """Run the complete traceable bi-level verification pipeline (Stage 0 + Loops A, B, and C)."""
     run_dir = exclusive_run_dir(out_dir, prefix="e2e")
@@ -205,6 +209,7 @@ def run_e2e_pipeline(
     hole_prov = hole_provider or cir_provider
     verifier = static_verifier or CompositeStaticVerifier([
         AstHolePurityPlugin(),
+        O3DataGuardPlugin(),
         SpnMirRefinementPlugin(
             client=client,
             modular=modular_refinement,
@@ -215,7 +220,7 @@ def run_e2e_pipeline(
     def _run_codegen(prog: Path, skel: Path) -> dict[str, Any]:
         if codegen_fn is not None:
             return codegen_fn(prog, skel)
-        return default_codegen(prog, skel, binary=client.binary)
+        return default_codegen(prog, skel, mode=codegen_mode, binary=client.binary)
 
     escalation_feedback: dict[str, Any] | None = None
     last_verified_program_dict: dict[str, Any] | None = None
@@ -331,6 +336,7 @@ def run_e2e_pipeline(
                 engine=engine,
                 run_summarize=run_summarize,
                 req_ir_path=req_ir_path,
+                no_por=no_por,
             )
             if ver.lower_res is not None:
                 round_rec["lower_status"] = ver.lower_res.status
@@ -442,8 +448,9 @@ def run_e2e_pipeline(
         result.filled_dir = str(filled_dir)
 
         holes = holes_of(skeleton_dir)
+        fn_holes = fn_holes_of(skeleton_dir)
         type_holes = type_holes_of(skeleton_dir)
-        all_hole_entries = list(type_holes) + list(holes)
+        all_hole_entries = list(type_holes) + list(holes) + list(fn_holes)
         current_fills: dict[str, str] = {}
         escalate_now: EscalationEvent | None = None
 
@@ -627,20 +634,28 @@ def run_e2e_pipeline(
 
         if escalate_now is None and static_report.status == "pass":
             if run_dynamic_conform:
-                traces = collect_traces(
-                    filled_dir,
-                    native_runs=native_runs,
-                    miri_seeds=miri_seeds,
-                    run_miri=miri_seeds > 0,
-                    calls_dir=epoch_dir / "dynamic-traces",
-                )
-                dyn = conform_all(verified_cir_path, traces, binary=client.binary)
-                result.dynamic_report = dyn
-                if dyn.get("violation", 0) > 0:
-                    return _finalize(
-                        "failed",
-                        f"dynamic conformance reported {dyn['violation']} violation(s)",
+                effective_mode = (last_codegen_filled or {}).get("mode") or codegen_mode
+                if effective_mode == "anchor":
+                    result.dynamic_report = {
+                        "skipped": True,
+                        "mode": "anchor",
+                        "reason": "Anchor Safe Rust emits zero-instrumentation std::sync primitives without cir_trace",
+                    }
+                else:
+                    traces = collect_traces(
+                        filled_dir,
+                        native_runs=native_runs,
+                        miri_seeds=miri_seeds,
+                        run_miri=miri_seeds > 0,
+                        calls_dir=epoch_dir / "dynamic-traces",
                     )
+                    dyn = conform_all(verified_cir_path, traces, binary=client.binary)
+                    result.dynamic_report = dyn
+                    if dyn.get("violation", 0) > 0:
+                        return _finalize(
+                            "failed",
+                            f"dynamic conformance reported {dyn['violation']} violation(s)",
+                        )
             return _finalize("verified")
 
         if escalate_now is None and static_report.status == "unknown":

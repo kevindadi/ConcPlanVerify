@@ -20,6 +20,12 @@ HOLE_MARKER_RE = re.compile(
     r"/\* (?:@hole_end|HOLE_END)\((?P=id)\) \*/",
     re.DOTALL,
 )
+FN_HOLE_MARKER_RE = re.compile(
+    r"/\* @fn_begin\((?P<id>[A-Za-z0-9_]+)\) \*/"
+    r"(?P<body>.*?)"
+    r"/\* @fn_end\((?P=id)\) \*/",
+    re.DOTALL,
+)
 TYPE_HOLE_PLACEHOLDER_RE = re.compile(
     r"/\* TYPE_HOLE\((?P<id>[A-Za-z0-9_]+)\)(?P<meta>.*?) \*/"
     r"\s*(?:#\[[^\]]*\]\s*)*"
@@ -60,6 +66,22 @@ def type_holes_of(skeleton_dir: Path | str) -> list[dict[str, Any]]:
         return []
     data = json.loads(map_path.read_text(encoding="utf-8"))
     return list(data.get("type_holes", []))
+
+
+def fn_holes_of(skeleton_dir: Path | str) -> list[dict[str, Any]]:
+    map_path = Path(skeleton_dir) / "codegen.json"
+    if not map_path.is_file():
+        return []
+    data = json.loads(map_path.read_text(encoding="utf-8"))
+    return list(data.get("fn_holes", []))
+
+
+def o3_obligations_of(skeleton_dir: Path | str) -> list[dict[str, Any]]:
+    map_path = Path(skeleton_dir) / "codegen.json"
+    if not map_path.is_file():
+        return []
+    data = json.loads(map_path.read_text(encoding="utf-8"))
+    return list(data.get("o3_obligations", []))
 
 
 def fill_prompt(skeleton_dir: Path | str, requirements: str, *, context_lines: int = 8) -> str:
@@ -260,8 +282,86 @@ def _apply_type_hole_fills_in_place(
     return applied, missing
 
 
+def _normalize_fn_hole_body(raw_code: str, fh: dict[str, Any], orig_inner: str) -> str:
+    code = raw_code.strip("\r\n")
+    m_wrapped = FN_HOLE_MARKER_RE.fullmatch(code.strip())
+    if m_wrapped:
+        code = m_wrapped.group("body").strip("\r\n")
+
+    sig = str(fh.get("signature") or "").strip()
+    fn_short = str(fh.get("function") or "").strip()
+    expected_fn_name = f"cf_{''.join(c if c.isalnum() else '_' for c in fn_short)}" if fn_short else ""
+    indent = ""
+    for ln in orig_inner.splitlines():
+        if "fn " in ln:
+            indent = ln[: len(ln) - len(ln.lstrip())]
+            break
+
+    stripped = code.lstrip()
+    has_fn_decl = bool(
+        re.match(r"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+[A-Za-z_][A-Za-z0-9_]*\s*\(", stripped)
+    )
+    if has_fn_decl:
+        return "\n" + code + "\n" + indent
+
+    if not sig:
+        return "\n" + code + "\n" + indent
+
+    # Extract original @concir-protocol header comments so line context stays helpful.
+    proto_lines = [ln for ln in orig_inner.splitlines() if "@concir-protocol:" in ln]
+    proto_block = ("\n".join(proto_lines) + "\n") if proto_lines else ""
+
+    if stripped.startswith("{") and code.rstrip().endswith("}"):
+        body_inner = stripped[1:-1].strip("\r\n")
+        return f"\n{indent}{sig} {{\n{proto_block}{body_inner}\n{indent}}}\n{indent}"
+
+    return f"\n{indent}{sig} {{\n{proto_block}{code}\n{indent}}}\n{indent}"
+
+
+def _apply_fn_hole_fills_in_place(
+    skeleton: Path,
+    filled: Path,
+    fills: dict[str, str],
+) -> tuple[list[str], list[str]]:
+    applied: list[str] = []
+    missing: list[str] = []
+    rs_files = list_src_rs_files(filled)
+
+    for fh in fn_holes_of(skeleton):
+        fid = str(fh.get("id") or "")
+        if not fid:
+            continue
+        if fid not in fills:
+            missing.append(fid)
+            continue
+        preferred = str(fh.get("file") or "src/main.rs")
+        candidate_files = [preferred] + [f for f in rs_files if f != preferred]
+        pattern = re.compile(
+            rf"/\* @fn_begin\({re.escape(fid)}\) \*/(?P<body>.*?)/\* @fn_end\({re.escape(fid)}\) \*/",
+            re.DOTALL,
+        )
+        matched = False
+        for rel in candidate_files:
+            fpath = filled / rel
+            if not fpath.is_file():
+                continue
+            text = fpath.read_text(encoding="utf-8")
+            m = pattern.search(text)
+            if m:
+                inner_body = _normalize_fn_hole_body(fills[fid], fh, m.group("body"))
+                replacement = f"/* @fn_begin({fid}) */{inner_body}/* @fn_end({fid}) */"
+                new_text = text[: m.start()] + replacement + text[m.end() :]
+                fpath.write_text(new_text, encoding="utf-8")
+                applied.append(fid)
+                matched = True
+                break
+        if not matched:
+            missing.append(fid)
+    return applied, missing
+
+
 def fill_holes(skeleton_dir: Path | str, filled_dir: Path | str, fills: dict[str, str]) -> dict[str, Any]:
-    """Substitute SeqHole and TypeHole code into a copy of the skeleton without markers."""
+    """Substitute SeqHole, TypeHole, and Anchor FnHole code into a copy of the skeleton."""
     skeleton = Path(skeleton_dir).expanduser().resolve()
     filled = Path(filled_dir).expanduser().resolve()
     if filled.exists():
@@ -270,11 +370,14 @@ def fill_holes(skeleton_dir: Path | str, filled_dir: Path | str, fills: dict[str
 
     applied, missing = _apply_seq_hole_fills_in_place(skeleton, filled, fills, marked=False)
     applied_th, missing_th = _apply_type_hole_fills_in_place(skeleton, filled, fills, marked=False)
+    applied_fn, missing_fn = _apply_fn_hole_fills_in_place(skeleton, filled, fills)
     return {
         "applied": applied,
         "missing": missing,
         "applied_type_holes": applied_th,
         "missing_type_holes": missing_th,
+        "applied_fn_holes": applied_fn,
+        "missing_fn_holes": missing_fn,
     }
 
 
@@ -334,6 +437,7 @@ def fill_holes_marked(
     applied_th, missing_th = _apply_type_hole_fills_in_place(
         skeleton, filled, combined_type_fills, marked=True
     )
+    applied_fn, missing_fn = _apply_fn_hole_fills_in_place(skeleton, filled, fills)
 
     out_map_path = filled / "codegen_filled.json"
     all_fills = dict(fills)
@@ -346,10 +450,30 @@ def fill_holes_marked(
         "missing": missing,
         "applied_type_holes": applied_th,
         "missing_type_holes": missing_th,
+        "applied_fn_holes": applied_fn,
+        "missing_fn_holes": missing_fn,
         "hole_ranges": augmented.get("hole_ranges", {}),
+        "fn_hole_ranges": augmented.get("fn_hole_ranges", {}),
         "type_hole_ranges": augmented.get("type_hole_ranges", {}),
         "codegen_filled_path": str(out_map_path),
     }
+
+
+def split_skeleton_by_fn_holes(skeleton_source: str) -> tuple[list[str], list[dict[str, Any]]]:
+    segments: list[str] = []
+    holes: list[dict[str, Any]] = []
+    cursor = 0
+    for m in FN_HOLE_MARKER_RE.finditer(skeleton_source):
+        segments.append(skeleton_source[cursor:m.start()])
+        holes.append({
+            "id": m.group("id"),
+            "placeholder": m.group(0),
+            "start": m.start(),
+            "end": m.end(),
+        })
+        cursor = m.end()
+    segments.append(skeleton_source[cursor:])
+    return segments, holes
 
 
 def split_skeleton_by_holes(skeleton_source: str) -> tuple[list[str], list[dict[str, Any]]]:
@@ -588,6 +712,75 @@ def _unwrap_markers(
     return body
 
 
+def align_filled_to_fn_hole_skeleton(
+    skeleton_source: str,
+    filled_source: str,
+) -> tuple[bool, list[dict[str, Any]], list[dict[str, Any]]]:
+    segments, skel_holes = split_skeleton_by_fn_holes(skeleton_source)
+    if not skel_holes:
+        if filled_source == skeleton_source:
+            return True, [], []
+        diff_line = first_diff_line(skeleton_source, filled_source)
+        return False, [], [{
+            "kind": "changed_outside_hole",
+            "line": diff_line,
+            "message": f"source modified outside fn anchors near line {diff_line}",
+        }]
+
+    if not filled_source.startswith(segments[0]):
+        diff_line = first_diff_line(segments[0], filled_source)
+        return False, [], [{
+            "kind": "changed_outside_hole",
+            "line": diff_line,
+            "message": f"code before first fn anchor ({skel_holes[0]['id']}) was modified near line {diff_line}",
+        }]
+
+    pos = len(segments[0])
+    extracted: list[dict[str, Any]] = []
+    for idx, hole in enumerate(skel_holes):
+        fid = hole["id"]
+        next_seg = segments[idx + 1]
+        is_last = idx == len(skel_holes) - 1
+        begin_tok = f"/* @fn_begin({fid}) */"
+        end_tok = f"/* @fn_end({fid}) */"
+        if not filled_source.startswith(begin_tok, pos):
+            line_no = filled_source.count("\n", 0, pos) + 1
+            return False, extracted, [{
+                "kind": "changed_outside_hole",
+                "line": line_no,
+                "message": f"expected `{begin_tok}` for fn anchor '{fid}' near line {line_no}",
+            }]
+        end_pos = filled_source.find(end_tok, pos + len(begin_tok))
+        if end_pos == -1:
+            line_no = filled_source.count("\n", 0, pos) + 1
+            return False, extracted, [{
+                "kind": "changed_outside_hole",
+                "line": line_no,
+                "message": f"missing `{end_tok}` for fn anchor '{fid}' near line {line_no}",
+            }]
+        next_pos = end_pos + len(end_tok)
+        ok_after = filled_source[next_pos:] == next_seg if is_last else filled_source.startswith(next_seg, next_pos)
+        if not ok_after:
+            line_no = filled_source.count("\n", 0, next_pos) + 1
+            return False, extracted, [{
+                "kind": "changed_outside_hole",
+                "line": line_no,
+                "message": f"skeleton segment after fn anchor '{fid}' was modified near line {line_no}",
+            }]
+        s_line, e_line = offset_to_line_range(filled_source, pos, next_pos)
+        extracted.append({
+            "id": fid,
+            "body": filled_source[pos:next_pos],
+            "inner_body": filled_source[pos + len(begin_tok) : end_pos],
+            "start": pos,
+            "end": next_pos,
+            "start_line": s_line,
+            "end_line": e_line,
+        })
+        pos = next_pos + len(next_seg)
+    return True, extracted, []
+
+
 def unwrap_hole_markers(hid: str, body: str) -> str:
     return _unwrap_markers(
         hid,
@@ -649,6 +842,7 @@ def augment_codegen_map_with_hole_ranges(
         filled_files["src/main.rs"] = str(filled_source)
 
     hole_ranges: dict[str, dict[str, Any]] = {}
+    fn_hole_ranges: dict[str, dict[str, Any]] = {}
     type_hole_ranges: dict[str, dict[str, Any]] = {}
     fills = fills or {}
 
@@ -657,6 +851,11 @@ def augment_codegen_map_with_hole_ranges(
             hid = m.group("id")
             s, e = offset_to_line_range(text, m.start(), m.end())
             hole_ranges[hid] = {"file": rel, "start_line": s, "end_line": e}
+
+        for m in FN_HOLE_MARKER_RE.finditer(text):
+            fid = m.group("id")
+            s, e = offset_to_line_range(text, m.start(), m.end())
+            fn_hole_ranges[fid] = {"file": rel, "start_line": s, "end_line": e}
 
         for m in TYPE_HOLE_MARKER_RE.finditer(text):
             th_id = m.group("id")
@@ -721,6 +920,8 @@ def augment_codegen_map_with_hole_ranges(
 
     augmented = dict(data)
     augmented["hole_ranges"] = hole_ranges
+    if fn_hole_ranges or data.get("fn_holes"):
+        augmented["fn_hole_ranges"] = fn_hole_ranges
     if type_hole_ranges or data.get("type_holes"):
         augmented["type_hole_ranges"] = type_hole_ranges
 
@@ -750,6 +951,10 @@ def hole_meta_index(codegen_data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return _index_by_id(codegen_data.get("holes"))
 
 
+def fn_hole_meta_index(codegen_data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return _index_by_id(codegen_data.get("fn_holes"))
+
+
 def type_hole_meta_index(codegen_data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return _index_by_id(codegen_data.get("type_holes"))
 
@@ -767,10 +972,12 @@ def attribute_span_to_hole(
     hole_ranges: dict[str, dict[str, Any]],
     hole_meta: dict[str, dict[str, Any]],
     *,
+    fn_hole_ranges: dict[str, dict[str, Any]] | None = None,
+    fn_hole_meta: dict[str, dict[str, Any]] | None = None,
     type_hole_ranges: dict[str, dict[str, Any]] | None = None,
     type_hole_meta: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[str | None, str | None, list[str]]:
-    """Map a Rust source span to ``(hole_id, sid, req_clauses)`` across SeqHoles and TypeHoles."""
+    """Map a Rust source span to ``(hole_id, sid, req_clauses)`` across SeqHoles, FnHoles, and TypeHoles."""
     if not rust_span:
         return None, None, []
     span_file: str | None = None
@@ -793,6 +1000,16 @@ def attribute_span_to_hole(
         e = int(rng.get("end_line", -1))
         if s <= line_no <= e:
             meta = (type_hole_meta or {}).get(hid, {})
+            reqs = [str(r) for r in (meta.get("req") or [])]
+            return hid, None, reqs
+
+    for hid, rng in (fn_hole_ranges or {}).items():
+        if not _span_file_matches(span_file, rng.get("file")):
+            continue
+        s = int(rng.get("start_line", -1))
+        e = int(rng.get("end_line", -1))
+        if s <= line_no <= e:
+            meta = (fn_hole_meta or {}).get(hid, {})
             reqs = [str(r) for r in (meta.get("req") or [])]
             return hid, None, reqs
 

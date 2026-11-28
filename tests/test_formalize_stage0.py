@@ -168,7 +168,7 @@ class Stage0FormalizationTests(unittest.TestCase):
     def test_stage0_prompts_bundled_and_hashed(self):
         rec = prompt_asset_record(include_stage0=True)
         self.assertEqual(set(rec.keys()), set(ALL_PROMPT_ASSETS))
-        self.assertEqual(len(rec), 6)
+        self.assertEqual(len(rec), len(ALL_PROMPT_ASSETS))
         self.assertIn("domain_types", nl_to_clauses_system_prompt())
         self.assertIn("sequential_hole", nl_to_clauses_system_prompt())
         self.assertIn("non_vacuous", clauses_to_contract_system_prompt())

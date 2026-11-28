@@ -254,6 +254,7 @@ class UnifiedCliTests(unittest.TestCase):
                     "--out", str(root / "out"),
                     "e2e",
                     "--example", "visit_counter",
+                    "--codegen-mode", "mechanical",
                     "--provider", "scripted",
                     "--script", str(script_path),
                     "--hole-script", str(hole_script_path),
