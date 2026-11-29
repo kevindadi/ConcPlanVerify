@@ -60,5 +60,5 @@ Emitted by `LlmTraceRecorder` in both Plan directories (`<plan_dir>/llm_trace/`)
   - Discovery & Validation: `concplan_toolchain_status`, `concplan_list_examples`, `concplan_validate_contract`
   - Model Verification: `concplan_lower_scir`, `concplan_check_model`, `concplan_summarize_modules`, `concplan_explore_model`, `concplan_check_req`, `concplan_verify_design`, `concplan_repair_model`, `concplan_export_cvn`
   - Codegen & Static/MIR Verification: `concplan_codegen_skeleton`, `concplan_fill_holes`, `concplan_verify_code`
-- **Resources (10):** `concplan://docs/{readme,todolist,architecture,refinement-spec}`, `concplan://prompts/{plan-intent-contract,scir-generation,plan-scir-repair,plan-blueprint-md,anchor-rust-synthesis,hole-repair}`
+- **Resources (9):** `concplan://docs/{readme,architecture,refinement-spec}`, `concplan://prompts/{plan-intent-contract,scir-generation,plan-scir-repair,plan-blueprint-md,anchor-rust-synthesis,hole-repair}`
 - **Prompts (3):** `plan_concurrent_rust`, `revise_plan_with_feedback`, `repair_hole_violations`

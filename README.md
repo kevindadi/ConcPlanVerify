@@ -90,7 +90,6 @@ flowchart LR
 ```text
 ConcPlanVerify/
 ├── pyproject.toml                  # PEP 621 package (`concplan`, `concplan-mcp`, `src/` layout)
-├── todolist.md                     # Completed v6/v7 milestones and open roadmap
 ├── scripts/
 │   └── verify_all.ps1              # Cross-repo verification script (`unipn`, `concir`, `spn`, `tests/`)
 ├── backends/
@@ -106,7 +105,7 @@ ConcPlanVerify/
 │   ├── code_verify/                # `AstHolePurityPlugin` (O1), `O3DataGuardPlugin` (O3), `SpnMirRefinementPlugin` (O2)
 │   ├── pipeline/                   # `build_approved_plan`, `run_e2e_pipeline`, NL-only example loader, traceability manifest
 │   ├── cli/                        # `concplan` CLI (`plan`, `revise`, `build`, `e2e`, backend pass-throughs, `mcp`)
-│   ├── mcp/                        # Zero-dependency stdio MCP server (`concplan-mcp`, 17 tools, 10 resources, 3 prompts)
+│   ├── mcp/                        # Zero-dependency stdio MCP server (`concplan-mcp`, 17 tools, 9 resources, 3 prompts)
 │   └── prompts/                    # Bundled v7 prompt assets loaded via `importlib.resources`
 ├── examples/                       # NL-only concurrency benchmarks (each directory contains ONLY `spec.md`)
 ├── docs/
@@ -189,7 +188,7 @@ python -m concplan verify-refinement --spec program.json --impl-net impl_net.jso
 
 ### MCP Server (`concplan-mcp`)
 
-ConcPlanVerify exposes **17** MCP tools (`concplan_plan`, `concplan_revise_plan`, `concplan_build_plan`, `concplan_validate_contract`, `concplan_lower_scir`, `concplan_check_model`, `concplan_summarize_modules`, `concplan_explore_model`, `concplan_check_req`, `concplan_verify_design`, `concplan_repair_model`, `concplan_export_cvn`, `concplan_codegen_skeleton`, `concplan_fill_holes`, `concplan_verify_code`, `concplan_list_examples`, `concplan_toolchain_status`), **10** documentation/prompt resources, and **3** guided prompts (`plan_concurrent_rust`, `revise_plan_with_feedback`, `repair_hole_violations`):
+ConcPlanVerify exposes **17** MCP tools (`concplan_plan`, `concplan_revise_plan`, `concplan_build_plan`, `concplan_validate_contract`, `concplan_lower_scir`, `concplan_check_model`, `concplan_summarize_modules`, `concplan_explore_model`, `concplan_check_req`, `concplan_verify_design`, `concplan_repair_model`, `concplan_export_cvn`, `concplan_codegen_skeleton`, `concplan_fill_holes`, `concplan_verify_code`, `concplan_list_examples`, `concplan_toolchain_status`), **9** documentation/prompt resources, and **3** guided prompts (`plan_concurrent_rust`, `revise_plan_with_feedback`, `repair_hole_violations`):
 
 ```powershell
 python -m concplan mcp --list-tools
@@ -217,4 +216,3 @@ python -m unittest discover -s tests -t . -v
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Layer-by-layer architecture across `UniPN`, `ConcIR`, `SPN`, and Python Verified Plan Mode.
 - [`docs/REFINEMENT_SPEC.md`](docs/REFINEMENT_SPEC.md) — Schemas, CLI exit codes, and MCP wire contracts.
-- [`todolist.md`](todolist.md) — Completed architectural milestones and remaining roadmap items.

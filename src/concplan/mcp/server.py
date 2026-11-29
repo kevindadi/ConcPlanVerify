@@ -48,13 +48,6 @@ def _register_resources(server: McpServer) -> None:
             reader=lambda: _read_repo_doc("README.md"),
         ),
         ResourceSpec(
-            uri="concplan://docs/todolist",
-            name="todolist.md",
-            description="ConcPlanVerify open architectural limitations and prioritized improvement roadmap.",
-            mime_type="text/markdown",
-            reader=lambda: _read_repo_doc("todolist.md"),
-        ),
-        ResourceSpec(
             uri="concplan://docs/architecture",
             name="ARCHITECTURE.md",
             description="ConcPlanVerify architecture across UniPN, ConcIR, SPN, and Python Verified Plan Mode.",

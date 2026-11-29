@@ -85,7 +85,7 @@ class McpProtocolTests(unittest.TestCase):
         resources = self.server.handle_message({"jsonrpc": "2.0", "id": 5, "method": "resources/list"})["result"]["resources"]
         uris = {r["uri"] for r in resources}
         self.assertIn("concplan://docs/readme", uris)
-        self.assertIn("concplan://docs/todolist", uris)
+        self.assertNotIn("concplan://docs/todolist", uris)
         self.assertIn("concplan://prompts/plan-intent-contract", uris)
         self.assertIn("concplan://prompts/scir-generation", uris)
         self.assertIn("concplan://prompts/plan-scir-repair", uris)
