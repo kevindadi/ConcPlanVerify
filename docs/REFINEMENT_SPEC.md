@@ -1,6 +1,6 @@
-# ConcPlanVerify v7 Wire Schemas & CLI/MCP Specification
+# ConcPlanVerify v8 Wire Schemas & CLI/MCP Specification
 
-This reference documents the active Python orchestration schemas, exit codes, and CLI/MCP interfaces used by **v7 NL-Only Verified Plan Mode** alongside `concir-backend`.
+This reference documents the active Python orchestration schemas, exit codes, and CLI/MCP interfaces used by **v8 Task-Decomposed Verified Plan Mode & Stepwise Refinement** alongside `concir-backend`.
 
 ## 1. JSON Schemas Emitted by Python Orchestration
 
@@ -12,9 +12,17 @@ Emitted by Plan Step 1 (`plan_intent_contract.md` -> `IntentContract`):
 - `summary` (`string`): Concise architectural summary.
 - `goals` (`list[GoalItem]`): `{id: "G1", category: "safety|liveness|reachability|sequential_scope", verifiable: bool, description: string}`.
 - `assumptions` (`list[AssumptionItem]`): `{id: "A1", dimension: string, assumption: string, rationale: string, override_hint: string}`.
+- `subtasks` (`list[SubtaskSpec]`): `{id: "T1", name: string, kind: "domain_types|concurrent_role|coordinator", title: string, module: string, target_types: [string], target_functions: [string], reads_resources: [string], writes_resources: [string], intra_task_logic: string, inter_task_protocol: string, goals: [string]}`.
 - `scope` (`ScopeSpec`): `{verified_concurrency: [string], deferred_sequential: [{name, kind, description}]}`.
 - `entities` (`GroundedEntities`): `{roles: [string], resources: [string], resource_specs: [...], domain_types: [...]}`.
 - `contract` (`dict`): Validated CTL/LTL/safety/health ConcIR contract JSON.
+
+### `concplan-e2e-result/1` (`e2e_result.json`) & `concir-traceability-manifest/1`
+
+Emitted by `build_approved_plan` and `run_e2e_pipeline`:
+
+- `E2EResult.subtask_reports` / `manifest.subtask_refinement` (`list[dict]`): Per-subtask stepwise refinement outcomes (`{subtask_id, title, kind, hole_ids, status, rounds_used, checks}`), alongside global `static_report`, `hole_rounds`, and `escalations`.
+- Stepwise mode (`taskwise=True`) is enabled by default whenever an LLM provider handles hole synthesis (disable via CLI `--monolithic-fill` or `taskwise=False`).
 
 ### `concplan-plan-bundle/1` (`plan_bundle.json`)
 

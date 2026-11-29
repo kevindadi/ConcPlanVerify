@@ -1,22 +1,22 @@
-# ConcPlanVerify (v7)
+# ConcPlanVerify (v8)
 
-End-to-end, traceable verification framework for LLM-driven design and implementation of concurrent Rust programs — from **free-form natural language** through a **formally verified Plan Mode** (`plan.md`) to `#![forbid(unsafe_code)]`, MIR-refined Safe Rust code.
+End-to-end, traceable verification framework for LLM-driven design and implementation of concurrent Rust programs — from **free-form natural language** through an **Event-B-inspired Verified Plan Mode** (`plan.md` with subtask decomposition `T1..Tm` and intra/inter-task formal proofs) to **per-subtask stepwise Rust code refinement** (`#![forbid(unsafe_code)]`, intra-task gates + MIR-refined Safe Rust).
 
-ConcPlanVerify centers on a **two-phase human-in-the-loop workflow** inspired by formal specification-before-code synthesis:
+ConcPlanVerify centers on a **two-phase human-in-the-loop workflow** inspired by Event-B refinement:
 
 1. **Verified Plan Mode (`concplan plan` / `concplan revise` — `concplan.planning`):**
-   - Accepts **free-form natural language only** (all legacy `R1..Rn` and pre-baked contract/SCIR interfaces have been retired).
-   - **Step 1 (`plan_intent_contract.md`):** Because ~95% of user prompts omit queue bounds, lock flavors, worker counts, and contention rules, the LLM emits an `IntentContract` (`G1..Gn` verifiable goals + sequential scope, **explicit engineering assumptions `A1..Ak`** with defaults, rationales, and override hints, grounded `entities`, and a CTL/LTL `contract` validated by Rust SSoT `concir-backend validate-contract` + `explain-contract`).
-   - **Step 2 (`scir_generation.md` & `plan_scir_repair.md`):** Directly synthesizes a Structured ConcIR (`SCIR`) model grounded in the `IntentContract` (eliminating intermediate `StructuredRequirements` and `ReqIR` distortion hops), lowers it via `concir-backend lower` (`TraceMap`), and exhaustively model-checks it on `UniPN` (`concir-backend explore` with Partial-Order Reduction, CTL/LTL non-vacuity checks, `WeakOrderingHazard`, and `TraceMap`-folded `causal_trace` repair).
-   - **Step 3 (`plan_blueprint_md.md`):** Synthesizes a pure GitHub-Flavored Markdown + Mermaid visual design blueprint **`plan.md`** presenting the summary, scope boundary, explicit assumption table, Mermaid concurrency diagrams, sequential `SeqHole`/`TypeHole` inventory, and UniPN proof metrics, persisted together with `plan_bundle.json` (hash-bound via `plan_hash`).
-2. **Safe Rust Build & Static Refinement (`concplan build` — `build_approved_plan`):**
+   - Accepts **free-form natural language only** across **6** built-in benchmarks (`examples/`: `account_transfer`, `batch_barrier`, `config_cache`, `connection_pool`, `task_handoff`, `visit_counter`). All legacy `R1..Rn` and pre-baked contract/SCIR interfaces have been retired.
+   - **Step 1 (`plan_intent_contract.md`):** Because ~95% of user prompts omit queue bounds, lock flavors, worker counts, and contention rules, the LLM emits an `IntentContract`: `G1..Gn` verifiable goals + sequential scope, **explicit engineering assumptions `A1..Ak`**, **ordered subtasks `T1..Tm` (`SubtaskSpec`: `domain_types` + `concurrent_role`/`coordinator`)** declaring `intra_task_logic` and `inter_task_protocol`, grounded `entities`, and a CTL/LTL `contract` validated by Rust SSoT `concir-backend validate-contract` + `explain-contract`.
+   - **Step 2 (`scir_generation.md` & `plan_scir_repair.md` + Contract Backtracking):** Directly synthesizes a Structured ConcIR (`SCIR`) model implementing `T1..Tm`, lowers it via `concir-backend lower` (`TraceMap`), and exhaustively model-checks both intra-task state updates and inter-task synchronization on `UniPN` (`concir-backend explore` with Partial-Order Reduction, CTL/LTL non-vacuity checks, `WeakOrderingHazard`, and `TraceMap`-folded `causal_trace` repair). If Step 2 determines the assumptions/goals are unrealizable or exhausts SCIR repair rounds, Plan Mode automatically **backtracks to Step 1** with `<contract_backtrack_feedback>`.
+   - **Step 3 (`plan_blueprint_md.md`):** Synthesizes a pure GitHub-Flavored Markdown + Mermaid visual design blueprint **`plan.md`** (including the **Subtask Decomposition & Stepwise Refinement Plan** table) persisted together with `plan_bundle.json` (hash-bound via `plan_hash`).
+2. **Per-Subtask Stepwise Safe Rust Build (`concplan build` — `build_approved_plan`):**
    - Refuses codegen until `plan.md` is reviewed and explicitly approved (`--approve` / `approve_plan`) with an intact `plan_hash`.
    - Emits `#![forbid(unsafe_code)]` **Anchor Safe Rust** (`std::sync::{Mutex,RwLock}`, cohesive `Guarded_<lock>` structs, `MpscChannel<T>`, `CountingSemaphore`, `TypeHole`s in `src/domain.rs`, and `@fn_begin` anchors) via `concir-backend codegen --mode anchor`.
-   - Fills holes with an LLM (`anchor_rust_synthesis.md` / `hole_repair.md`) and verifies **`O1`** purity (`AstHolePurityPlugin`), **`O3_data_guard`** (`O3DataGuardPlugin`), and **`O2`** MIR stuttering refinement (`SpnMirRefinementPlugin` over `backends/spn`), repairing offending holes in Loop B or signaling `needs_plan_reapproval` (`exit 3`) if architectural escalation back to Plan Mode is required.
+   - Executes **per-subtask stepwise code refinement** (`concplan.pipeline.subtask_refiner`): refines `T1` (`src/domain.rs` `TypeHole`s) first, verifies it through an **intra-task gate** (`AstHolePurityPlugin` `O1` + scoped `O3DataGuardPlugin` + fast `cargo check` with two-pass span/symbol attribution back to `th*`/`fn_*`) and subtask-local Loop B repair, injects the verified `src/domain.rs` into downstream role subtasks `T2..Tm`, and then runs the **global inter-task gate** (`AstHolePurityPlugin` + full `O3DataGuardPlugin` + `SpnMirRefinementPlugin` `O2` stuttering refinement). Pass `--monolithic-fill` on CLI (or `taskwise=False`) to opt out to single-shot fill.
 3. **Full LLM Interaction Persistence (`llm_trace/`):**
    - Every Plan, Revise, and Build LLM call records prompts, model reasoning, raw outputs, token usage, wall latency, and verifier feedback into `<out_dir>/llm_trace/call_NNN_*.{json,md}` and `trace_summary.json` for reproducible debugging (default provider: **DeepSeek**, configured via `.env`).
 
-## Verified Plan -> Review -> Build Workflow
+## Verified Plan -> Review -> Stepwise Build Workflow
 
 ```mermaid
 sequenceDiagram
@@ -24,13 +24,16 @@ sequenceDiagram
     participant CLI as concplan CLI / MCP
     participant Plan as concplan.planning (LLM + ConcIR/UniPN)
     participant Trace as llm_trace/
-    participant Build as build_approved_plan (Stage 3-4 + SPN)
+    participant Build as build_approved_plan (Stepwise + SPN)
 
     User->>CLI: Free-form NL request (or examples/<name>/spec.md)
     CLI->>Plan: create_plan(nl_spec)
-    Plan->>Plan: Step 1: IntentContract + Explicit Assumptions (A1..Ak) + Rust validate-contract
-    Plan->>Plan: Step 2: SCIR synthesis + UniPN explore/POR + causal repair
-    Plan->>Plan: Step 3: Render visual plan.md (Markdown + Mermaid) + plan_bundle.json
+    loop Contract realization (max_replan_rounds)
+        Plan->>Plan: Step 1: IntentContract + Assumptions A1..Ak + Subtasks T1..Tm
+        Plan->>Plan: Step 2: SCIR synthesis + UniPN intra/inter-task explore/POR + causal repair
+        Note over Plan: Step 2 unrealizable / exhausted -> backtrack to Step 1
+    end
+    Plan->>Plan: Step 3: Render visual plan.md (GFM + Mermaid + T1..Tm) + plan_bundle.json
     Plan-->>Trace: Persist call_NNN_*.{json,md} & trace_summary.json
     Plan-->>User: Deliver plan.md (approved=false)
 
@@ -42,8 +45,13 @@ sequenceDiagram
 
     User->>CLI: build --plan <plan_dir> --approve
     CLI->>Build: Verify approved=true & plan_hash integrity
-    Build->>Build: codegen (--mode anchor) -> LLM hole fill -> O1 + O3 + O2 (SPN MIR)
-    Build-->>Trace: Persist hole fill/repair calls
+    Build->>Build: codegen (--mode anchor) -> Partition into T1 (domain) .. Tm (roles)
+    Build->>Build: Stepwise T1 domain fill -> intra-task O1 + cargo check + Loop B
+    loop For each role subtask T2..Tm (with verified domain.rs context)
+        Build->>Build: Fill role anchor -> intra-task O1 + scoped O3 + cargo check + Loop B
+    end
+    Build->>Build: Global inter-task verification: O1 + full O3 + SpnMirRefinement (O2)
+    Build-->>Trace: Persist per-subtask fill/repair calls
     alt Static verification PASS
         Build-->>User: Verified Cargo crate + traceability_manifest.json (exit 0)
     else Architectural escalation (Loop C)
@@ -98,15 +106,15 @@ ConcPlanVerify/
 │   ├── spn/                        # Rust `rustc_driver` MIR Petri-net extractor
 │   └── third_party/                # Third-party analyzer submodules (`lockbud/`, `miri/`)
 ├── src/concplan/
-│   ├── planning/                   # v7 Verified Plan Mode (`create_plan`, `revise_plan`, `approve_plan`, validator)
+│   ├── planning/                   # v8 Verified Plan Mode (`SubtaskSpec T1..Tm`, `create_plan`, `revise_plan`, backtracking)
 │   ├── formalize/                  # Grounded entity schema + Rust SSoT contract validation & NL explanation
 │   ├── core/                       # Toolchain discovery, `ConcirClient`, LLM clients (DeepSeek/Qwen), `llm_trace.py`, prompts
 │   ├── model_verify/               # SCIR normalization, `verify_model_candidate`, `triage.py`, deterministic repair
-│   ├── code_verify/                # `AstHolePurityPlugin` (O1), `O3DataGuardPlugin` (O3), `SpnMirRefinementPlugin` (O2)
-│   ├── pipeline/                   # `build_approved_plan`, `run_e2e_pipeline`, NL-only example loader, traceability manifest
-│   ├── cli/                        # `concplan` CLI (`plan`, `revise`, `build`, `e2e`, backend pass-throughs, `mcp`)
+│   ├── code_verify/                # `AstHolePurityPlugin` (O1), `O3DataGuardPlugin` (O3), `SpnMirRefinementPlugin` (O2 + symbol attribution)
+│   ├── pipeline/                   # `subtask_refiner.py`, `build_approved_plan`, `run_e2e_pipeline`, 6 NL-only examples, manifest
+│   ├── cli/                        # `concplan` CLI (`plan`, `revise`, `build [--monolithic-fill]`, `e2e`, `mcp`)
 │   ├── mcp/                        # Zero-dependency stdio MCP server (`concplan-mcp`, 17 tools, 9 resources, 3 prompts)
-│   └── prompts/                    # Bundled v7 prompt assets loaded via `importlib.resources`
+│   └── prompts/                    # Bundled prompt assets loaded via `importlib.resources`
 ├── examples/                       # NL-only concurrency benchmarks (each directory contains ONLY `spec.md`)
 ├── docs/
 │   ├── ARCHITECTURE.md             # Layer-by-layer v7 architecture
@@ -165,7 +173,7 @@ python -m concplan --out out/account_transfer plan --example account_transfer
 # Optional Phase 1b: Revise from natural-language user feedback and re-verify
 python -m concplan revise --from out/account_transfer --feedback "Keep 2 transfer workers and require explicit receipt uniqueness"
 
-# Phase 2: Approve plan.md and synthesize + verify Safe Rust (O1 + O3 + O2 via SPN)
+# Phase 2: Approve plan.md and synthesize + verify Safe Rust stepwise (pass --monolithic-fill to opt out)
 python -m concplan build --plan out/account_transfer --approve --codegen-mode anchor
 
 # One-shot NL end-to-end run (auto-approves generated plan)
@@ -210,7 +218,7 @@ $env:PYTHONPATH = "src;."
 python -m unittest discover -s tests -t . -v
 ```
 
-`tests/test_live_deepseek_plan.py` runs an end-to-end live DeepSeek + `concir-backend` + `spn` Plan/Revise/Build workflow when `DEEPSEEK_API_KEY` or `DEEPSEEK_APIKEY` is configured in `.env`.
+`tests/test_live_deepseek_plan.py` runs end-to-end live DeepSeek + `concir-backend` + `spn` Plan/Revise/Stepwise-Build verification across all 6 NL benchmarks when `DEEPSEEK_API_KEY` or `DEEPSEEK_APIKEY` is configured in `.env`.
 
 ## Further Reading
 

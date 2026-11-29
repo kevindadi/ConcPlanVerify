@@ -1,6 +1,6 @@
-# ConcPlanVerify v7 Architecture
+# ConcPlanVerify v8 Architecture
 
-ConcPlanVerify separates **natural-language concurrency planning**, **formal model checking**, and **idiomatic Safe Rust code generation** across Rust formal backends (`backends/`, unified onto **`UniPN`**) and a PEP 621 Python orchestration layer (`src/concplan/`).
+ConcPlanVerify separates **natural-language concurrency planning**, **formal model checking**, and **per-subtask stepwise Safe Rust refinement** across Rust formal backends (`backends/`, unified onto **`UniPN`**) and a PEP 621 Python orchestration layer (`src/concplan/`).
 
 All formal semantics — SCIR lowering, static validation, Petri-net exploration with Partial-Order Reduction, CTL/LTL temporal model checking with non-vacuity enforcement, compositional lock-order summaries, deterministic deadlock repair, Safe Rust `Anchor` codegen (`#![forbid(unsafe_code)]`, `Guarded_<lock>`, `TypeHole`, `@fn_begin`), and `O2`/`O3` refinement verification — live in Rust as the Single Source of Truth (SSoT). Python orchestrates **NL-Only Verified Plan Mode**, persistent `llm_trace/` logging, triage & repair loops, static verifier composition, CLI/MCP entrypoints, and traceability manifests.
 
@@ -48,13 +48,13 @@ concir-ir -> concir-sem -> concir-codegen / concir-engine -> concir-verify -> co
 
 ## 2. Python Orchestration Layer (`src/concplan/`)
 
-### 2.1 `concplan.planning` (v7 NL-Only Verified Plan Mode)
+### 2.1 `concplan.planning` (v8 Task-Decomposed Verified Plan Mode)
 
-Replaces the multi-hop `NL -> R1..Rn -> ReqIR -> SCIR` chain with a compressed **3-step Verified Plan Mode** (`NL -> IntentContract -> Verified SCIR -> plan.md`):
+Replaces the multi-hop `NL -> R1..Rn -> ReqIR -> SCIR` chain with an Event-B-inspired **3-step Verified Plan Mode with Contract Backtracking** (`NL -> IntentContract (SubtaskSpec T1..Tm) <-> Verified SCIR -> plan.md`):
 
-- **Step 1 — Intent, Explicit Assumptions & Contract:** Calls LLM with `plan_intent_contract.md` to extract goals (`G1..Gn`, distinguishing verifiable concurrency goals from `sequential_scope`), **explicit defaults (`A1..Ak`)** resolving unstated queue capacities/lock flavors/bounds/ordering, scope boundaries, grounded `main` entities, and a formal `contract`. Enforces `ensure_implication_non_vacuous`, `validate_contract_sanity`, and `explain_contract_data` inside the retry loop.
-- **Step 2 — Direct SCIR Synthesis + UniPN Verification + Causal Repair:** Calls LLM with `scir_generation.md` directly from `IntentContract`, runs `verify_model_candidate` (`lower` -> `check` -> `support` -> `summarize` -> `explore`), applies zero-token deterministic lock repair when applicable (`triage.py`), and routes remaining failures with `TraceMap`-folded `causal_trace` to `plan_scir_repair.md`.
-- **Step 3 — Visual Blueprint (`plan.md`) & Integrity Binding:** Calls LLM with `plan_blueprint_md.md` (with `validate_plan_markdown` checking pure Markdown + valid Mermaid syntax and `render_fallback_plan_markdown` as deterministic fallback) and saves `plan_bundle.json` bound by canonical SHA-256 `plan_hash` (`contract` + `scir`), initially marked `approved: false`.
+- **Step 1 — Intent, Explicit Assumptions, Subtasks (`T1..Tm`) & Contract:** Calls LLM with `plan_intent_contract.md` to extract goals (`G1..Gn`, distinguishing verifiable concurrency goals from `sequential_scope`), **explicit defaults (`A1..Ak`)** resolving unstated capacities/lock flavors/bounds/ordering, **ordered subtasks (`T1..Tm` via `SubtaskSpec`)** specifying `intra_task_logic` and `inter_task_protocol`, scope boundaries, grounded `main` entities, and a formal `contract`. Enforces `ensure_implication_non_vacuous`, `validate_contract_sanity`, and `explain_contract_data` inside the retry loop.
+- **Step 2 — Direct SCIR Synthesis + UniPN Intra/Inter-Task Verification + Backtracking:** Calls LLM with `scir_generation.md` directly from `IntentContract` and `SubtaskSpec` (`T1..Tm`), normalizes tolerated LLM aliases in `model_verify/normalize.py`, runs `verify_model_candidate` (`lower` -> `check` -> `support` -> `summarize` -> `explore`), applies zero-token deterministic lock repair when applicable (`triage.py`), and routes remaining failures with `TraceMap`-folded `causal_trace` to `plan_scir_repair.md`. When Step 2 reports `unrealizable` or exhausts `max_scir_rounds`, `create_plan` (`max_replan_rounds`) backtracks to Step 1 with `<contract_backtrack_feedback>`.
+- **Step 3 — Visual Blueprint (`plan.md`) & Integrity Binding:** Calls LLM with `plan_blueprint_md.md` (with `validate_plan_markdown` checking pure Markdown + valid Mermaid syntax and `render_fallback_plan_markdown` including the `Subtask Decomposition & Stepwise Refinement Plan` table) and saves `plan_bundle.json` bound by canonical SHA-256 `plan_hash` (`contract` + `scir`), initially marked `approved: false`.
 - **Revision & Approval:** `revise_plan(...)` threads natural-language feedback into a full Plan Mode re-synthesis and UniPN re-verification cycle (`approved` resets to `false`), while `approve_plan(...)` persists user confirmation prior to Rust build.
 
 ### 2.2 `concplan.formalize`
@@ -72,14 +72,15 @@ Slimmed support module retaining:
 ### 2.4 `concplan.model_verify` & `concplan.code_verify`
 
 - `model_verify/` — SCIR normalization (`normalize.py`), unified verification runner (`runner.py`), failure triage & deterministic repair (`triage.py`), and `RevisionWorkflow`.
-- `code_verify/` — `AstHolePurityPlugin` (`O1`), `O3DataGuardPlugin` (`O3`), `SpnMirRefinementPlugin` (`O2`), `LockbudPlugin`, dynamic trace conformance (`dynamic.py`), and hole range utilities (`holes.py`).
+- `code_verify/` — `AstHolePurityPlugin` (`O1`), `O3DataGuardPlugin` (`O3`, supporting scoped `target_anchors` for intra-task verification), `SpnMirRefinementPlugin` (`O2` + shared two-pass `attribute_rustc_errors_to_holes` mapping line spans AND `assert_domain_bounds::<TypeName>` / `cf_<fn>` symbols to `th*`/`fn_*`), `LockbudPlugin`, dynamic trace conformance (`dynamic.py`), and hole range utilities (`holes.py`).
 
 ### 2.5 `concplan.pipeline`, `concplan.cli`, & `concplan.mcp`
 
-- `pipeline/e2e.py` — Exports `build_approved_plan` (enforces `approved == True` and `plan_hash == plan.compute_hash()`, runs Stage 3 `anchor`/`mechanical` codegen + traced hole synthesis/Loop B repair + Stage 4 static verification, returning `needs_plan_reapproval` on Loop C unless `auto_escalate_replan=True`) and `run_e2e_pipeline`.
-- `pipeline/examples.py` — Discovers NL-only benchmarks under `examples/<name>/spec.md`.
-- `cli/` — Default `--provider deepseek` supporting `plan`, `revise`, `build`, `e2e`, `list-examples`, `mcp`, and backend pass-throughs.
-- `mcp/` — Zero-dependency stdio MCP server exposing 17 tools (`concplan_plan`, `concplan_revise_plan`, `concplan_build_plan`, plus contract, model, and code tools), 10 documentation/prompt resources, and 3 workflow prompts.
+- `pipeline/subtask_refiner.py` — Partitions `TypeHole` + `FnHole`/`SeqHole` entries using `IntentContract.subtasks` (`T1` `domain_types` -> `T2..Tm` `concurrent_role`/`coordinator`), verifies each subtask incrementally with intra-task `O1` purity + scoped `O3` data guards + fast `cargo check` (`check_crate_compiles`) + subtask-local Loop B repair, and injects verified `src/domain.rs` into worker prompts (`fill_prompts.py`).
+- `pipeline/e2e.py` — Exports `build_approved_plan` (enforces `approved == True` and `plan_hash == plan.compute_hash()`, runs Stage 3 `anchor`/`mechanical` codegen, per-subtask stepwise synthesis when `taskwise=True` or default for `LlmCandidateProvider`, and global inter-task `O1` + full `O3` + `SpnMirRefinementPlugin` `O2` verification, returning `needs_plan_reapproval` on Loop C unless `auto_escalate_replan=True`) and `run_e2e_pipeline`.
+- `pipeline/examples.py` — Discovers 6 NL-only benchmarks under `examples/<name>/spec.md`.
+- `cli/` — Default `--provider deepseek` supporting `plan`, `revise`, `build [--monolithic-fill]`, `e2e [--monolithic-fill]`, `list-examples`, `mcp`, and backend pass-throughs.
+- `mcp/` — Zero-dependency stdio MCP server exposing 17 tools (`concplan_plan`, `concplan_revise_plan`, `concplan_build_plan`, plus contract, model, and code tools), 9 documentation/prompt resources, and 3 workflow prompts.
 
 ---
 
