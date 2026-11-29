@@ -10,7 +10,7 @@ from ..code_verify.static_verify import StaticVerificationReport
 from ..core.concir_client import ConcirClient
 from ..formalize import explain_contract_data
 
-CLAUSE_RE = re.compile(r"\b(R\d+)\b")
+CLAUSE_RE = re.compile(r"\b([GR]\d+)\b")
 
 
 @dataclass
@@ -37,13 +37,15 @@ class EscalationEvent:
 
 @dataclass
 class E2EResult:
-    status: str  # "verified" | "unknown" | "failed" | "tool_error"
+    status: str  # "verified" | "needs_plan_reapproval" | "unknown" | "failed" | "tool_error"
     out_dir: str
     verified_cir_path: str | None = None
     skeleton_dir: str | None = None
     filled_dir: str | None = None
     manifest_path: str | None = None
     trace_map_path: str | None = None
+    plan_dir: str | None = None
+    llm_trace_dir: str | None = None
     cir_rounds: list[dict[str, Any]] = field(default_factory=list)
     hole_rounds: list[dict[str, Any]] = field(default_factory=list)
     escalations: list[dict[str, Any]] = field(default_factory=list)
@@ -91,6 +93,10 @@ class E2EResult:
             out["req_net_check"] = self.req_net_check
         if self.design_refinement is not None:
             out["design_refinement"] = self.design_refinement
+        if self.plan_dir is not None:
+            out["plan_dir"] = self.plan_dir
+        if self.llm_trace_dir is not None:
+            out["llm_trace_dir"] = self.llm_trace_dir
         return out
 
 

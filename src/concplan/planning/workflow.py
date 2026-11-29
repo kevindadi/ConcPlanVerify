@@ -1,0 +1,700 @@
+"""Compressed Stage 0-2 Verified Plan Mode workflow (`NL -> IntentContract -> SCIR -> plan.md`)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from ..core.concir_client import ConcirClient
+from ..core.json_utils import extract_json
+from ..core.llm import LlmClient, create_llm_client, default_base_url
+from ..core.llm_trace import LlmTraceRecorder
+from ..core.models import ModelConfig
+from ..core.prompts import (
+    build_check_feedback,
+    build_explore_feedback,
+    plan_blueprint_md_system_prompt,
+    plan_intent_contract_system_prompt,
+    plan_scir_repair_system_prompt,
+    render_feedback,
+    scir_generation_system_prompt,
+)
+from ..core.providers import CandidateProvider, CandidateRequest, CandidateResponse, LlmCandidateProvider
+from ..formalize.backend_contract import (
+    ensure_implication_non_vacuous,
+    explain_contract_data,
+    validate_contract_sanity,
+)
+from ..model_verify.normalize import normalize as normalize_program
+from ..model_verify.runner import verify_model_candidate
+from ..model_verify.triage import triage_verification_failure, try_deterministic_lock_repair
+from .models import IntentContract, PlanBundle, ProofSummary, compute_plan_hash
+from .validator import render_fallback_plan_markdown, validate_plan_markdown
+
+
+def _strip_markdown_fences(text: str) -> str:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        return "\n".join(lines).strip()
+    return cleaned
+
+
+def _default_deepseek_model() -> ModelConfig:
+    return ModelConfig(
+        name="deepseek",
+        provider="deepseek",
+        model_id="deepseek-chat",
+        api_key_env="DEEPSEEK_API_KEY",
+        base_url=default_base_url("deepseek"),
+    )
+
+
+def _propose_traced(
+    provider: CandidateProvider,
+    request: CandidateRequest,
+    *,
+    recorder: LlmTraceRecorder,
+    stage: str,
+    system_prompt: str,
+) -> CandidateResponse:
+    if isinstance(provider, LlmCandidateProvider):
+        prev_rec = provider.recorder
+        prev_stage = provider.stage
+        provider.recorder = recorder
+        provider.stage = stage
+        try:
+            return provider.propose(request)
+        finally:
+            provider.recorder = prev_rec
+            provider.stage = prev_stage
+
+    t0 = time.monotonic()
+    resp = provider.propose(request)
+    wall_ms = int((time.monotonic() - t0) * 1000)
+    recorder.record(
+        provider=getattr(provider, "name", "provider"),
+        model_id=resp.model_id or getattr(provider, "name", "scripted"),
+        system_prompt=system_prompt,
+        user_prompt=request.requirements,
+        response_text=resp.text,
+        usage=resp.usage,
+        error=resp.error,
+        stage=stage,
+        attempt=request.attempt,
+        wall_ms=resp.wall_ms or wall_ms,
+    )
+    return resp
+
+
+def _build_intent_user_prompt(
+    nl_spec: str,
+    *,
+    feedback: str | None = None,
+    previous_intent: IntentContract | None = None,
+    user_revision: str | None = None,
+) -> str:
+    parts = [
+        "Synthesize the Intent, Explicit Assumptions (`A1..Ak`), Scope Boundaries, Entities (`main`), and Grounded Contract (`G1..Gn`) JSON from the specification below.",
+        "",
+        "<user_request>",
+        nl_spec.strip(),
+        "</user_request>",
+    ]
+    if previous_intent is not None:
+        parts += [
+            "",
+            "<previous_intent_contract>",
+            json.dumps(previous_intent.as_dict(), ensure_ascii=False, indent=2),
+            "</previous_intent_contract>",
+        ]
+    if user_revision:
+        parts += [
+            "",
+            "<user_revision_feedback>",
+            user_revision.strip(),
+            "</user_revision_feedback>",
+        ]
+    if feedback:
+        parts += ["", "<contract_validation_feedback>", feedback, "</contract_validation_feedback>"]
+    parts += ["", "Output ONLY ONE valid JSON object."]
+    return "\n".join(parts)
+
+
+def _build_scir_user_prompt(
+    nl_spec: str,
+    intent: IntentContract,
+    *,
+    previous_scir: dict[str, Any] | None = None,
+    user_revision: str | None = None,
+    feedback: dict[str, Any] | None = None,
+) -> str:
+    parts = [
+        "<user_request>",
+        nl_spec.strip(),
+        "</user_request>",
+        "",
+        "<intent_and_assumptions>",
+        intent.render_context_markdown().strip(),
+        "</intent_and_assumptions>",
+        "",
+        "<frozen_contract>",
+        json.dumps(intent.contract, ensure_ascii=False, indent=2),
+        "</frozen_contract>",
+    ]
+    if previous_scir is not None:
+        parts += [
+            "",
+            "<current_scir>",
+            json.dumps(previous_scir, ensure_ascii=False, indent=2),
+            "</current_scir>",
+        ]
+    if user_revision:
+        parts += [
+            "",
+            "<user_revision_feedback>",
+            user_revision.strip(),
+            "</user_revision_feedback>",
+        ]
+    if feedback is not None:
+        parts += [
+            "",
+            "<verification_feedback>",
+            render_feedback(feedback),
+            "</verification_feedback>",
+        ]
+    parts += ["", "Output ONLY ONE complete valid SCIR JSON object."]
+    return "\n".join(parts)
+
+
+def _build_blueprint_user_prompt(
+    *,
+    nl_spec: str,
+    intent: IntentContract,
+    scir: dict[str, Any],
+    proof: ProofSummary,
+    contract_explanation: dict[str, Any] | None,
+    revision_history: list[str],
+    out_dir: str,
+    feedback: str | None = None,
+) -> str:
+    parts = [
+        f"Target plan output directory: `{out_dir}`",
+        "",
+        "<user_request>",
+        nl_spec.strip(),
+        "</user_request>",
+    ]
+    if revision_history:
+        parts += [
+            "",
+            "<revision_history>",
+            json.dumps(revision_history, ensure_ascii=False, indent=2),
+            "</revision_history>",
+        ]
+    parts += [
+        "",
+        "<intent_and_assumptions>",
+        json.dumps(intent.as_dict(), ensure_ascii=False, indent=2),
+        "</intent_and_assumptions>",
+        "",
+        "<contract_explanation>",
+        json.dumps(contract_explanation or {}, ensure_ascii=False, indent=2),
+        "</contract_explanation>",
+        "",
+        "<verified_scir>",
+        json.dumps(scir, ensure_ascii=False, indent=2),
+        "</verified_scir>",
+        "",
+        "<verification_proof_summary>",
+        json.dumps(proof.as_dict(), ensure_ascii=False, indent=2),
+        "</verification_proof_summary>",
+    ]
+    if feedback:
+        parts += ["", "<markdown_validation_feedback>", feedback, "</markdown_validation_feedback>"]
+    parts += ["", "Output ONLY the raw Markdown text for plan.md (no wrapping code fence around the document)."]
+    return "\n".join(parts)
+
+
+def _make_provider(
+    *,
+    override: CandidateProvider | None,
+    llm_client: LlmClient,
+    model_config: ModelConfig,
+    system_prompt: str,
+    stage: str,
+    recorder: LlmTraceRecorder,
+) -> CandidateProvider:
+    if override is not None:
+        return override
+    return LlmCandidateProvider(
+        llm_client,
+        model_config,
+        system_prompt=system_prompt,
+        user_prompt_builder=lambda r: r.requirements,
+        recorder=recorder,
+        stage=stage,
+    )
+
+
+def _default_title(nl_spec: str) -> str:
+    words = re.findall(r"[A-Za-z0-9]+", nl_spec.lower())[:4]
+    return "_".join(words) if words else "concplan_design"
+
+
+def create_plan(
+    nl_spec: str,
+    *,
+    client: ConcirClient,
+    out_dir: Path | str,
+    llm_client: LlmClient | None = None,
+    model_config: ModelConfig | None = None,
+    intent_provider: CandidateProvider | None = None,
+    scir_provider: CandidateProvider | None = None,
+    repair_provider: CandidateProvider | None = None,
+    blueprint_provider: CandidateProvider | None = None,
+    max_intent_rounds: int = 3,
+    max_scir_rounds: int = 4,
+    no_por: bool = False,
+    enable_deterministic_repair: bool = True,
+    approve: bool = False,
+    _previous_intent: IntentContract | None = None,
+    _previous_scir: dict[str, Any] | None = None,
+    _user_revision: str | None = None,
+    _revision_history: list[str] | None = None,
+) -> PlanBundle:
+    """Run Stage 0-2 Verified Plan Mode (`NL -> IntentContract -> verified SCIR -> plan.md`)."""
+    root = Path(out_dir).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    trace_dir = root / "llm_trace"
+    recorder = LlmTraceRecorder(trace_dir)
+
+    cfg = model_config or _default_deepseek_model()
+    raw_llm = llm_client
+    if raw_llm is None and not all(
+        p is not None for p in (intent_provider, scir_provider, blueprint_provider)
+    ):
+        raw_llm = create_llm_client(cfg)
+
+    intent_sys = plan_intent_contract_system_prompt()
+    scir_sys = scir_generation_system_prompt()
+    repair_sys = plan_scir_repair_system_prompt()
+    blueprint_sys = plan_blueprint_md_system_prompt()
+
+    p_intent = (
+        intent_provider
+        if intent_provider is not None
+        else _make_provider(
+            override=None,
+            llm_client=raw_llm,  # type: ignore[arg-type]
+            model_config=cfg,
+            system_prompt=intent_sys,
+            stage="plan_intent_contract",
+            recorder=recorder,
+        )
+    )
+    p_scir = (
+        scir_provider
+        if scir_provider is not None
+        else _make_provider(
+            override=None,
+            llm_client=raw_llm,  # type: ignore[arg-type]
+            model_config=cfg,
+            system_prompt=scir_sys,
+            stage="plan_scir_design",
+            recorder=recorder,
+        )
+    )
+    p_repair = (
+        repair_provider
+        if repair_provider is not None
+        else (
+            scir_provider
+            if (scir_provider is not None and raw_llm is None)
+            else _make_provider(
+                override=None,
+                llm_client=raw_llm,  # type: ignore[arg-type]
+                model_config=cfg,
+                system_prompt=repair_sys,
+                stage="plan_scir_repair",
+                recorder=recorder,
+            )
+        )
+    )
+    p_blueprint = (
+        blueprint_provider
+        if blueprint_provider is not None
+        else _make_provider(
+            override=None,
+            llm_client=raw_llm,  # type: ignore[arg-type]
+            model_config=cfg,
+            system_prompt=blueprint_sys,
+            stage="plan_blueprint_md",
+            recorder=recorder,
+        )
+    )
+
+    # ---- Step 1: Intent + Explicit Assumptions + Grounded Contract ----
+    intent: IntentContract | None = None
+    explanation: dict[str, Any] = {}
+    intent_fb: str | None = None
+    last_intent_err = "intent_contract synthesis failed"
+    fallback_title = _default_title(nl_spec)
+
+    for attempt in range(1, max(1, max_intent_rounds) + 1):
+        prompt = _build_intent_user_prompt(
+            nl_spec,
+            feedback=intent_fb,
+            previous_intent=_previous_intent,
+            user_revision=_user_revision,
+        )
+        req = CandidateRequest(
+            requirements=prompt,
+            contract={},
+            feedback=intent_fb,
+            attempt=attempt,
+        )
+        resp = _propose_traced(
+            p_intent,
+            req,
+            recorder=recorder,
+            stage="plan_intent_contract",
+            system_prompt=intent_sys,
+        )
+        if resp.error:
+            last_intent_err = f"intent provider error: {resp.error}"
+            intent_fb = last_intent_err
+            recorder.attach_last_verifier_outcome(status="provider_error", feedback=intent_fb, stage="plan_intent_contract")
+            continue
+        try:
+            raw_obj = json.loads(extract_json(resp.text))
+            candidate = IntentContract.from_raw(raw_obj, source_nl=nl_spec, default_title=fallback_title)
+        except Exception as exc:  # noqa: BLE001
+            last_intent_err = f"invalid IntentContract JSON: {exc}"
+            intent_fb = last_intent_err
+            recorder.attach_last_verifier_outcome(status="parse_error", feedback=intent_fb, stage="plan_intent_contract")
+            continue
+
+        candidate.contract = ensure_implication_non_vacuous(candidate.contract, client=client)
+        sanity = validate_contract_sanity(
+            candidate.contract,
+            candidate.to_validation_context(),
+            strict_entities=True,
+            require_non_vacuous=True,
+            client=client,
+        )
+        if not sanity.ok:
+            last_intent_err = "; ".join(i.message for i in sanity.errors) or "contract sanity validation failed"
+            intent_fb = json.dumps(sanity.as_dict(), ensure_ascii=False, indent=2)
+            recorder.attach_last_verifier_outcome(status="fail", feedback=sanity.as_dict(), stage="plan_intent_contract")
+            continue
+        try:
+            explanation = explain_contract_data(candidate.contract, client=client).as_dict()
+        except Exception as exc:  # noqa: BLE001
+            last_intent_err = f"contract schema/parse error: {exc}"
+            intent_fb = last_intent_err
+            recorder.attach_last_verifier_outcome(status="parse_error", feedback=intent_fb, stage="plan_intent_contract")
+            continue
+
+        recorder.attach_last_verifier_outcome(status="pass", feedback=sanity.as_dict(), stage="plan_intent_contract")
+        intent = candidate
+        break
+
+    if intent is None:
+        raise RuntimeError(f"Plan Step 1 failed after {max_intent_rounds} attempts: {last_intent_err}")
+
+    contract_path = root / "contract.json"
+    contract_path.write_text(json.dumps(intent.contract, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    # ---- Step 2: SCIR Design + UniPN Model Verification + LLM Causal Repair ----
+    scir_dir = root / "scir_attempts"
+    scir_dir.mkdir(parents=True, exist_ok=True)
+    verified_scir: dict[str, Any] | None = None
+    verified_cir: dict[str, Any] | None = None
+    verified_tm: dict[str, Any] | None = None
+    verified_ver: Any = None
+    scir_fb: dict[str, Any] | None = None
+    last_scir: dict[str, Any] | None = _previous_scir
+    last_scir_err = "SCIR verification did not reach complete PASS"
+    repair_mode = "clean"
+    rounds_used = 0
+
+    for attempt in range(1, max(1, max_scir_rounds) + 1):
+        rounds_used = attempt
+        is_repair = attempt > 1
+        stage_name = "plan_scir_repair" if is_repair else "plan_scir_design"
+        active_prov = p_repair if is_repair else p_scir
+        active_sys = repair_sys if is_repair else scir_sys
+
+        prompt = _build_scir_user_prompt(
+            nl_spec,
+            intent,
+            previous_scir=last_scir,
+            user_revision=_user_revision if attempt == 1 else None,
+            feedback=scir_fb,
+        )
+        req = CandidateRequest(
+            requirements=prompt,
+            contract=intent.contract,
+            feedback=render_feedback(scir_fb) if scir_fb else None,
+            attempt=attempt,
+            previous_candidate=json.dumps(last_scir, ensure_ascii=False) if last_scir else None,
+        )
+        resp = _propose_traced(
+            active_prov,
+            req,
+            recorder=recorder,
+            stage=stage_name,
+            system_prompt=active_sys,
+        )
+        if resp.error:
+            last_scir_err = f"SCIR provider error: {resp.error}"
+            scir_fb = {"stage": "provider", "error": resp.error}
+            recorder.attach_last_verifier_outcome(status="provider_error", feedback=scir_fb, stage=stage_name)
+            continue
+
+        try:
+            raw_prog = json.loads(extract_json(resp.text))
+        except json.JSONDecodeError as exc:
+            last_scir_err = f"SCIR JSON parse error: {exc}"
+            scir_fb = {"stage": "parse", "error": last_scir_err}
+            recorder.attach_last_verifier_outcome(status="parse_error", feedback=scir_fb, stage=stage_name)
+            continue
+
+        if isinstance(raw_prog, dict) and isinstance(raw_prog.get("unrealizable"), dict):
+            unr = raw_prog["unrealizable"]
+            recorder.attach_last_verifier_outcome(status="unrealizable", feedback=unr, stage=stage_name)
+            raise RuntimeError(
+                f"LLM reported contract/assumptions unrealizable: {unr.get('reason') or json.dumps(unr)}"
+            )
+
+        if not isinstance(raw_prog, dict) or "modules" not in raw_prog:
+            last_scir_err = "SCIR candidate missing 'modules' list"
+            scir_fb = {"stage": "schema", "error": last_scir_err}
+            recorder.attach_last_verifier_outcome(status="schema_error", feedback=scir_fb, stage=stage_name)
+            continue
+
+        norm_prog, _, _ = normalize_program(raw_prog)
+        last_scir = norm_prog
+        attempt_dir = scir_dir / f"round-{attempt}"
+        attempt_dir.mkdir(parents=True, exist_ok=True)
+        cand_path = attempt_dir / "candidate.scir.json"
+        cand_path.write_text(json.dumps(norm_prog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        ver = verify_model_candidate(
+            client=client,
+            program_dict=norm_prog,
+            program_path=cand_path,
+            contract_path=contract_path,
+            attempt_dir=attempt_dir,
+            engine="petri",
+            run_summarize=True,
+            no_por=no_por,
+        )
+        if ver.accepted:
+            recorder.attach_last_verifier_outcome(
+                status="pass",
+                feedback={"decision": ver.decision, "states": (ver.explore_res.payload or {}).get("states_explored") if ver.explore_res else None},
+                stage=stage_name,
+            )
+            verified_scir = norm_prog
+            verified_cir = ver.active_program
+            verified_tm = ver.trace_map
+            verified_ver = ver
+            if is_repair:
+                repair_mode = "llm_repair"
+            break
+
+        triage = triage_verification_failure(ver)
+        if enable_deterministic_repair and triage.can_deterministic_repair:
+            _rep_res, det_ver = try_deterministic_lock_repair(
+                client,
+                ver.active_cir_path,
+                contract_path,
+                attempt_dir,
+                engine="petri",
+                run_summarize=True,
+            )
+            if det_ver is not None and det_ver.accepted:
+                recorder.attach_last_verifier_outcome(
+                    status="repaired_deterministic",
+                    feedback={"triage": triage.as_dict(), "repair": "concir-backend repair solved lock_order_deadlock"},
+                    stage=stage_name,
+                )
+                verified_scir = det_ver.active_program
+                verified_cir = det_ver.active_program
+                verified_tm = det_ver.trace_map
+                verified_ver = det_ver
+                repair_mode = "deterministic_repair"
+                break
+
+        if ver.check_res is not None and ver.check_res.status != "valid":
+            scir_fb = build_check_feedback(ver.check_res)
+            last_scir_err = f"check invalid: {scir_fb}"
+        elif ver.explore_res is not None:
+            scir_fb = build_explore_feedback(ver.explore_res)
+            scir_fb["triage"] = triage.as_dict()
+            last_scir_err = f"explore {ver.explore_res.outcome}: {triage.summary_note or ver.decision}"
+        else:
+            scir_fb = dict(ver.feedback or {"stage": ver.decision, "error": ver.error})
+            scir_fb["triage"] = triage.as_dict()
+            last_scir_err = str(ver.error or ver.decision)
+        recorder.attach_last_verifier_outcome(status=ver.decision, feedback=scir_fb, stage=stage_name)
+
+    if verified_scir is None or verified_ver is None:
+        raise RuntimeError(f"Plan Step 2 failed after {max_scir_rounds} SCIR rounds: {last_scir_err}")
+
+    exp_payload = (verified_ver.explore_res.payload or {}) if verified_ver.explore_res else {}
+    sum_payload = (verified_ver.summarize_res.payload or {}) if verified_ver.summarize_res else {}
+    lock_edges: list[dict[str, Any]] = []
+    for mod in sum_payload.get("modules") or []:
+        if isinstance(mod, dict):
+            lock_edges.extend(mod.get("lock_order_edges") or [])
+
+    proof = ProofSummary(
+        status=str(exp_payload.get("outcome") or "PASS"),
+        complete=bool(exp_payload.get("complete", False)),
+        states_explored=exp_payload.get("states_explored"),
+        transitions_explored=exp_payload.get("transitions_explored"),
+        por_enabled=exp_payload.get("por_enabled"),
+        por_pruned_edges=exp_payload.get("por_pruned_edges"),
+        properties=list(exp_payload.get("properties") or []),
+        lock_order_edges=lock_edges,
+        cross_module_lock_cycle=bool(sum_payload.get("cross_module_lock_cycle", False)),
+        scir_rounds=rounds_used,
+        repair_mode=repair_mode,
+    )
+
+    # ---- Step 3: Visual Markdown Blueprint (plan.md) ----
+    history = list(_revision_history or [])
+    md_text = ""
+    md_fb: str | None = None
+    for bp_attempt in (1, 2):
+        bp_prompt = _build_blueprint_user_prompt(
+            nl_spec=nl_spec,
+            intent=intent,
+            scir=verified_scir,
+            proof=proof,
+            contract_explanation=explanation,
+            revision_history=history,
+            out_dir=str(root),
+            feedback=md_fb,
+        )
+        bp_req = CandidateRequest(
+            requirements=bp_prompt,
+            contract=intent.contract,
+            feedback=md_fb,
+            attempt=bp_attempt,
+        )
+        bp_resp = _propose_traced(
+            p_blueprint,
+            bp_req,
+            recorder=recorder,
+            stage="plan_blueprint_md",
+            system_prompt=blueprint_sys,
+        )
+        if not bp_resp.error and bp_resp.text.strip():
+            cand_md = _strip_markdown_fences(bp_resp.text)
+            issues = validate_plan_markdown(cand_md)
+            if not issues:
+                recorder.attach_last_verifier_outcome(status="pass", feedback=None, stage="plan_blueprint_md")
+                md_text = cand_md + "\n"
+                break
+            md_fb = "; ".join(issues)
+            recorder.attach_last_verifier_outcome(status="invalid_markdown", feedback=issues, stage="plan_blueprint_md")
+        else:
+            md_fb = bp_resp.error or "empty blueprint response"
+            recorder.attach_last_verifier_outcome(status="error", feedback=md_fb, stage="plan_blueprint_md")
+
+    if not md_text:
+        md_text = render_fallback_plan_markdown(
+            nl_spec=nl_spec,
+            intent=intent,
+            scir=verified_scir,
+            proof=proof,
+            contract_explanation=explanation,
+            revision_history=history,
+            plan_dir=str(root),
+        )
+
+    bundle = PlanBundle(
+        title=intent.title,
+        nl_spec=nl_spec,
+        intent=intent,
+        contract=intent.contract,
+        scir=verified_scir,
+        lowered_cir=verified_cir or copy.deepcopy(verified_scir),
+        trace_map=verified_tm,
+        proof_summary=proof,
+        plan_md=md_text,
+        plan_hash=compute_plan_hash(intent.contract, verified_scir),
+        approved=bool(approve),
+        revision_history=history,
+        contract_explanation=explanation,
+        llm_trace_dir=str(trace_dir),
+    )
+    bundle.save(root)
+    return bundle
+
+
+def revise_plan(
+    plan: PlanBundle | Path | str,
+    user_feedback: str,
+    *,
+    client: ConcirClient,
+    out_dir: Path | str | None = None,
+    llm_client: LlmClient | None = None,
+    model_config: ModelConfig | None = None,
+    intent_provider: CandidateProvider | None = None,
+    scir_provider: CandidateProvider | None = None,
+    repair_provider: CandidateProvider | None = None,
+    blueprint_provider: CandidateProvider | None = None,
+    max_intent_rounds: int = 3,
+    max_scir_rounds: int = 4,
+    no_por: bool = False,
+    approve: bool = False,
+) -> PlanBundle:
+    """Apply natural-language revision feedback onto an existing PlanBundle and re-verify via UniPN."""
+    prev = plan if isinstance(plan, PlanBundle) else PlanBundle.load(plan)
+    target_dir = Path(out_dir).expanduser().resolve() if out_dir is not None else Path(prev.out_dir or ".").resolve()
+    history = [*prev.revision_history, user_feedback.strip()]
+    return create_plan(
+        prev.nl_spec,
+        client=client,
+        out_dir=target_dir,
+        llm_client=llm_client,
+        model_config=model_config,
+        intent_provider=intent_provider,
+        scir_provider=scir_provider,
+        repair_provider=repair_provider,
+        blueprint_provider=blueprint_provider,
+        max_intent_rounds=max_intent_rounds,
+        max_scir_rounds=max_scir_rounds,
+        no_por=no_por,
+        approve=approve,
+        _previous_intent=prev.intent,
+        _previous_scir=prev.scir,
+        _user_revision=user_feedback.strip(),
+        _revision_history=history,
+    )
+
+
+def approve_plan(plan: PlanBundle | Path | str) -> PlanBundle:
+    """Mark a PlanBundle as user-approved on disk before Safe Rust codegen."""
+    bundle = plan if isinstance(plan, PlanBundle) else PlanBundle.load(plan)
+    bundle.approved = True
+    target_dir = bundle.out_dir or (
+        str(Path(bundle.plan_bundle_path).parent) if bundle.plan_bundle_path else None
+    )
+    if target_dir is None:
+        raise ValueError("PlanBundle has no out_dir to persist approval")
+    bundle.save(target_dir)
+    return bundle

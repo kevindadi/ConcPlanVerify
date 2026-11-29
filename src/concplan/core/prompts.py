@@ -2,10 +2,12 @@
 
 Active prompt assets are bundled in the ``concplan.prompts`` package and
 loaded via ``importlib.resources.files("concplan.prompts")``:
-- ``scir_generation.md``      — SCIR v6.0 / CIR generation prompt
-- ``hole_repair.md``          — sequential hole-filling, Loop B repair, and Loop C escalation
-- ``cir_local_revision.md``   — function-scoped local CIR/SCIR revision prompt
-- ``clauses_to_req_ir.md``    — Stage 0.4 clauses + contract -> Requirement Net IR (concir-req-ir/1)
+- ``plan_intent_contract.md`` — NL -> Goals (G1..Gn), Explicit Assumptions (A1..Ak), Scope & Contract
+- ``scir_generation.md``      — SCIR v4.0 concurrency model generation prompt
+- ``plan_scir_repair.md``     — LLM causal counterexample diagnosis & SCIR repair prompt
+- ``plan_blueprint_md.md``    — Verified Plan visual Markdown + Mermaid blueprint synthesis
+- ``anchor_rust_synthesis.md``— Default Anchor Safe Rust synthesis prompt
+- ``hole_repair.md``          — Sequential hole-filling, Loop B repair, and Loop C escalation
 """
 
 from __future__ import annotations
@@ -16,28 +18,27 @@ from typing import Any
 
 from .json_utils import sha256_bytes
 
+PLAN_INTENT_CONTRACT_ASSET = "plan_intent_contract.md"
 SCIR_GENERATION_ASSET = "scir_generation.md"
-HOLE_REPAIR_ASSET = "hole_repair.md"
+PLAN_SCIR_REPAIR_ASSET = "plan_scir_repair.md"
+PLAN_BLUEPRINT_MD_ASSET = "plan_blueprint_md.md"
 ANCHOR_SYNTHESIS_ASSET = "anchor_rust_synthesis.md"
-LOCAL_REVISION_ASSET = "cir_local_revision.md"
-NL_TO_CLAUSES_ASSET = "nl_to_clauses.md"
-CLAUSES_TO_CONTRACT_ASSET = "clauses_to_contract.md"
-CLAUSES_TO_REQ_IR_ASSET = "clauses_to_req_ir.md"
+HOLE_REPAIR_ASSET = "hole_repair.md"
 
-ACTIVE_PROMPT_ASSETS = (
+PLAN_PROMPT_ASSETS = (
+    PLAN_INTENT_CONTRACT_ASSET,
     SCIR_GENERATION_ASSET,
-    HOLE_REPAIR_ASSET,
+    PLAN_SCIR_REPAIR_ASSET,
+    PLAN_BLUEPRINT_MD_ASSET,
+)
+
+BUILD_PROMPT_ASSETS = (
     ANCHOR_SYNTHESIS_ASSET,
-    LOCAL_REVISION_ASSET,
+    HOLE_REPAIR_ASSET,
 )
 
-STAGE0_PROMPT_ASSETS = (
-    NL_TO_CLAUSES_ASSET,
-    CLAUSES_TO_CONTRACT_ASSET,
-    CLAUSES_TO_REQ_IR_ASSET,
-)
-
-ALL_PROMPT_ASSETS = ACTIVE_PROMPT_ASSETS + STAGE0_PROMPT_ASSETS
+ACTIVE_PROMPT_ASSETS = PLAN_PROMPT_ASSETS + BUILD_PROMPT_ASSETS
+ALL_PROMPT_ASSETS = ACTIVE_PROMPT_ASSETS
 
 
 def _prompt_files():
@@ -50,18 +51,33 @@ def _read(name: str) -> str:
 
 def prompt_asset_record(*, include_stage0: bool = False) -> dict[str, str]:
     """Return ``{filename: sha256}`` for bundled prompt assets."""
+    del include_stage0
     files = _prompt_files()
-    names = ALL_PROMPT_ASSETS if include_stage0 else ACTIVE_PROMPT_ASSETS
     out: dict[str, str] = {}
-    for name in names:
+    for name in ACTIVE_PROMPT_ASSETS:
         data = files.joinpath(name).read_bytes()
         out[name] = sha256_bytes(data)
     return out
 
 
+def plan_intent_contract_system_prompt() -> str:
+    """Plan Step 1 prompt: NL -> goals, explicit assumptions, scope, entities, and Contract."""
+    return _read(PLAN_INTENT_CONTRACT_ASSET)
+
+
 def scir_generation_system_prompt() -> str:
-    """SCIR v5.0 generation prompt with lock_guard, while_wait, seq_hole, TypeHole, RwLock, and req tags."""
+    """Plan Step 2 prompt: Intent & Contract -> SCIR concurrency model."""
     return _read(SCIR_GENERATION_ASSET)
+
+
+def plan_scir_repair_system_prompt() -> str:
+    """Plan Step 2 repair prompt: LLM causal counterexample diagnosis & SCIR repair."""
+    return _read(PLAN_SCIR_REPAIR_ASSET)
+
+
+def plan_blueprint_md_system_prompt() -> str:
+    """Plan Step 3 prompt: verified Intent + SCIR + Proof -> visual Markdown/Mermaid plan.md."""
+    return _read(PLAN_BLUEPRINT_MD_ASSET)
 
 
 def hole_repair_system_prompt() -> str:
@@ -74,28 +90,9 @@ def anchor_synthesis_system_prompt() -> str:
     return _read(ANCHOR_SYNTHESIS_ASSET)
 
 
-def local_revision_system_prompt() -> str:
-    """Function-scoped local CIR/SCIR revision prompt."""
-    return _read(LOCAL_REVISION_ASSET)
-
-
-def nl_to_clauses_system_prompt() -> str:
-    """Stage 0.1 prompt: free-form NL -> grounded entities + atomic clauses R1..Rn."""
-    return _read(NL_TO_CLAUSES_ASSET)
-
-
-def clauses_to_contract_system_prompt() -> str:
-    """Stage 0.2 isolated prompt: atomic clauses -> CTL/LTL verification contract."""
-    return _read(CLAUSES_TO_CONTRACT_ASSET)
-
-
-def clauses_to_req_ir_system_prompt() -> str:
-    """Stage 0.4 prompt: atomic clauses + contract -> concir-req-ir/1 Requirement Net."""
-    return _read(CLAUSES_TO_REQ_IR_ASSET)
-
-
 # Clean aliases for convenience
 generation_system_prompt = scir_generation_system_prompt
+local_revision_system_prompt = plan_scir_repair_system_prompt
 
 
 def generation_user_prompt(requirements: str, contract: dict[str, Any]) -> str:

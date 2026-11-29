@@ -15,12 +15,12 @@ from concplan.core.toolchain import find_concir_backend
 from concplan.formalize import (
     ensure_implication_non_vacuous,
     explain_contract_data,
-    formalize_from_structured,
     validate_contract_sanity,
 )
-from concplan.formalize.models import GroundedEntities, RequirementClause, StructuredRequirements
+from concplan.formalize.models import GroundedEntities
 from concplan.mcp import create_server
 from concplan.pipeline.e2e_pipeline import run_e2e_pipeline
+from concplan.planning import GoalItem, IntentContract, ScopeSpec
 
 
 def _pc_req_ir() -> dict:
@@ -223,18 +223,6 @@ def _pc_contract() -> dict:
 
 class PatternAndMilestoneOfflineTests(unittest.TestCase):
     def test_patterns_health_and_milestone_sanity_and_explain(self):
-        structured = StructuredRequirements(
-            title="pc",
-            entities=GroundedEntities(
-                roles=["producer", "consumer"],
-                resources=["mtx", "cv", "items"],
-                milestones=["item_produced", "item_consumed"],
-            ),
-            clauses=[
-                RequirementClause(id="R1", text="Producer produces safely", category="safety", verifiable=True),
-                RequirementClause(id="R2", text="Consumer consumes after produce", category="liveness", verifiable=True),
-            ],
-        )
         contract = ensure_implication_non_vacuous({
             "name": "all-patterns",
             "properties": [
@@ -251,7 +239,18 @@ class PatternAndMilestoneOfflineTests(unittest.TestCase):
         self.assertTrue(contract["properties"][4]["non_vacuous"])
         self.assertTrue(contract["properties"][5]["non_vacuous"])
 
-        sanity = validate_contract_sanity(contract, structured)
+        vctx = {
+            "entities": {
+                "roles": ["producer", "consumer"],
+                "resources": ["mtx", "cv", "items"],
+                "milestones": ["item_produced", "item_consumed"],
+            },
+            "clauses": [
+                {"id": "R1", "verifiable": True},
+                {"id": "R2", "verifiable": True},
+            ],
+        }
+        sanity = validate_contract_sanity(contract, vctx)
         self.assertTrue(sanity.ok, sanity.as_dict())
 
         exp = explain_contract_data(contract)
@@ -272,7 +271,7 @@ class PatternAndMilestoneOfflineTests(unittest.TestCase):
                 }
             ],
         }
-        bad_sanity = validate_contract_sanity(bad_contract, structured)
+        bad_sanity = validate_contract_sanity(bad_contract, vctx)
         self.assertFalse(bad_sanity.ok)
         self.assertTrue(any(i.code == "ungrounded_milestone" for i in bad_sanity.errors))
 
@@ -312,29 +311,32 @@ class LiveTwoNetRefinementTests(unittest.TestCase):
         self.assertIn("item_consumed", (vd_miss.payload or {}).get("missing_milestones", []))
 
     def test_stage0_checks_req_ir_via_client(self):
-        structured = StructuredRequirements(
-            title="pc",
-            entities=GroundedEntities(
-                roles=["producer", "consumer"],
-                resources=["mtx", "cv", "items"],
-                milestones=["item_produced", "item_consumed"],
-            ),
-            clauses=[
-                RequirementClause(id="R1", text="Produce", category="safety", verifiable=True),
-                RequirementClause(id="R2", text="Consume", category="liveness", verifiable=True),
+        vctx = {
+            "entities": {
+                "roles": ["producer", "consumer"],
+                "resources": ["mtx", "cv", "items"],
+                "milestones": ["item_produced", "item_consumed"],
+            },
+            "clauses": [
+                {"id": "R1", "verifiable": True},
+                {"id": "R2", "verifiable": True},
             ],
-        )
-        fres = formalize_from_structured(
-            structured,
-            contract=_pc_contract(),
+        }
+        sanity = validate_contract_sanity(
+            _pc_contract(),
+            vctx,
             client=self.client,
-            out_dir=self.root / "stage0-ok",
-            req_ir=_pc_req_ir(),
         )
-        self.assertTrue(fres.ok, fres.sanity.as_dict())
-        self.assertIsNotNone(fres.req_check)
-        self.assertEqual(fres.req_check["outcome"], "pass")
-        self.assertTrue(Path(fres.req_ir_path).is_file())
+        self.assertTrue(sanity.ok, sanity.as_dict())
+        req_ir_path = self.root / "req_ir.json"
+        req_ir_path.write_text(json.dumps(_pc_req_ir()), encoding="utf-8")
+        req_res = self.client.check_req(
+            req_ir_path,
+            contract=None,
+            out_path=self.root / "req_check.json",
+        )
+        self.assertEqual((req_res.payload or {}).get("outcome"), "pass", req_res.payload)
+        self.assertTrue(req_ir_path.is_file())
 
     def test_e2e_loop_a_verify_design_feedback_and_manifest(self):
         cir_prov = ScriptedProvider([

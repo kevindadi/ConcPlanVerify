@@ -551,52 +551,63 @@ class E2EPipelineTests(unittest.TestCase):
         self.assertIn("hole_repair_exhausted", cir_prov.calls[1].feedback)
 
     def test_stage0_nl_spec_vacuity_loop_a_and_type_hole_loop_b_repair(self):
-        # Stage 0 Entry A: raw NL -> clauses -> contract -> Loop A (vacuous fail -> fixed)
-        # -> Stage 3 (TypeHole th1 + SeqHole h_inc) -> Loop B repairs ONLY th1 (h_inc stays frozen!)
-        clauses_reply = {
+        # v7 NL-only path: NL -> IntentContract -> SCIR vacuity repair -> TypeHole th1 Loop B repair (h_inc frozen!)
+        intent_reply = {
             "title": "counter_domain",
+            "summary": "Synchronized counter with pure domain CounterStats.",
+            "goals": [
+                {"id": "R1", "category": "safety", "verifiable": True, "description": "No deadlocks."},
+                {"id": "R2", "category": "liveness", "verifiable": True, "description": "Whenever c > 0, eventually w1 completes."},
+                {"id": "R3", "category": "sequential_scope", "verifiable": False, "description": "CounterStats holds pure statistics."},
+            ],
+            "assumptions": [
+                {"id": "A1", "dimension": "worker_count", "assumption": "1 worker w1", "rationale": "Minimal bounded model"},
+            ],
+            "scope": {
+                "verified_concurrency": ["Mutex m acquisition and counter c updates"],
+                "deferred_sequential": [{"name": "th1", "kind": "type_hole", "description": "CounterStats fields"}],
+            },
             "entities": {
                 "roles": ["w1"],
                 "resources": ["m", "c"],
                 "domain_types": [{"name": "CounterStats", "description": "Pure stats", "kind": "hole", "req": ["R3"]}],
             },
-            "clauses": [
-                {"id": "R1", "text": "No deadlocks.", "category": "safety", "verifiable": True},
-                {"id": "R2", "text": "Whenever c > 0, eventually w1 completes.", "category": "liveness", "verifiable": True},
-                {"id": "R3", "text": "CounterStats holds pure statistics.", "category": "sequential_hole", "verifiable": False},
-            ],
-        }
-        contract_reply = {
-            "name": "counter-domain",
-            "properties": [
-                {"kind": "deadlock_free", "id": "no-deadlock", "req": ["R1"]},
-                {
-                    "kind": "ctl",
-                    "id": "liveness-implication",
-                    "non_vacuous": True,
-                    "req": ["R2"],
-                    "formula": {
-                        "op": "ag",
-                        "arg": {
-                            "op": "implies",
-                            "lhs": {"op": "atom", "atom": {"kind": "var_cmp", "resource": "main::c", "op": ">", "value": 0}},
-                            "rhs": {"op": "af", "arg": {"op": "atom", "atom": {"kind": "function_completed", "function": "main::w1"}}},
+            "contract": {
+                "name": "counter-domain",
+                "properties": [
+                    {"kind": "deadlock_free", "id": "no-deadlock", "req": ["R1"]},
+                    {
+                        "kind": "ctl",
+                        "id": "liveness-implication",
+                        "non_vacuous": True,
+                        "req": ["R2"],
+                        "formula": {
+                            "op": "ag",
+                            "arg": {
+                                "op": "implies",
+                                "lhs": {"op": "atom", "atom": {"kind": "var_cmp", "resource": "main::c", "op": ">", "value": 0}},
+                                "rhs": {"op": "af", "arg": {"op": "atom", "atom": {"kind": "function_completed", "function": "main::w1"}}},
+                            },
                         },
                     },
-                },
-            ],
-            "preserved": [
-                {"kind": "reachable", "description": "w1 completes", "goal": {"kind": "function_completed", "function": "main::w1"}, "req": ["R2"]},
-            ],
+                ],
+                "preserved": [
+                    {"kind": "reachable", "description": "w1 completes", "goal": {"kind": "function_completed", "function": "main::w1"}, "req": ["R2"]},
+                ],
+            },
         }
+        plan_md_reply = (
+            "# counter_domain\n\n"
+            "## Summary & Scope\nSynchronized counter with pure CounterStats type hole.\n\n"
+            "## Explicit Engineering Assumptions\n- A1: 1 worker w1\n\n"
+            "## Architecture\n```mermaid\nflowchart LR\n  main --> w1\n```\n"
+        )
 
         vac_cir = dict(FLAT_CIR_LOWERED, program="vacuous_first")
-        clause_prov = ScriptedProvider([{"text": json.dumps(clauses_reply)}])
-        contract_prov = ScriptedProvider([{"text": json.dumps(contract_reply)}])
-        cir_prov = ScriptedProvider([
-            {"text": json.dumps(vac_cir)},
-            {"text": json.dumps(SCIR_PROGRAM)},
-        ])
+        intent_prov = ScriptedProvider([{"text": json.dumps(intent_reply)}])
+        scir_prov = ScriptedProvider([{"text": json.dumps(vac_cir)}])
+        repair_prov = ScriptedProvider([{"text": json.dumps(SCIR_PROGRAM)}])
+        bp_prov = ScriptedProvider([{"text": plan_md_reply}])
         hole_prov = ScriptedProvider([
             # Initial fill: h_inc is clean, th1 sneaks Mutex::new!
             {"text": json.dumps({
@@ -636,10 +647,11 @@ class E2EPipelineTests(unittest.TestCase):
         verifier = CompositeStaticVerifier([AstHolePurityPlugin(), _AlwaysPassPlugin()])
         res = run_e2e_pipeline(
             nl_spec="Protect counter c with mutex m, ensure w1 completes whenever c > 0, and store pure CounterStats.",
-            clause_provider=clause_prov,
-            contract_provider=contract_prov,
+            intent_provider=intent_prov,
+            scir_provider=scir_prov,
+            repair_provider=repair_prov,
+            blueprint_provider=bp_prov,
             client=self.client,
-            cir_provider=cir_prov,
             hole_provider=hole_prov,
             out_dir=self.root / "runs_v5",
             static_verifier=verifier,
@@ -647,16 +659,16 @@ class E2EPipelineTests(unittest.TestCase):
         )
 
         self.assertEqual(res.status, "verified", res.error)
-        # Loop A surfaced vacuity feedback on round 1 -> round 2 passed!
-        self.assertEqual(len(cir_prov.calls), 2)
-        self.assertIn("vacuous_properties", cir_prov.calls[1].feedback)
-        self.assertIn("VACUOUS FAIL", cir_prov.calls[1].feedback)
+        # Vacuity feedback surfaced in Plan SCIR repair call!
+        self.assertEqual(len(repair_prov.calls), 1)
+        self.assertIn("vacuous_properties", repair_prov.calls[0].feedback)
+        self.assertIn("VACUOUS FAIL", repair_prov.calls[0].feedback)
         # Loop B repaired ONLY th1 and kept h_inc frozen at "1 + 1"!
         self.assertEqual(len(res.hole_rounds), 2)
         self.assertEqual(res.hole_rounds[1]["target_holes"], ["th1"])
         self.assertEqual(res.fills["h_inc"], "1 + 1")
         self.assertIn("hits: i64", res.fills["th1"])
-        # Upgraded traceability_manifest.json contains all v5 sections!
+        # Upgraded traceability_manifest.json contains all v5/v7 sections!
         manifest = res.manifest
         self.assertIsNotNone(manifest["formalization"])
         self.assertIsNotNone(manifest["nl_explanations"])

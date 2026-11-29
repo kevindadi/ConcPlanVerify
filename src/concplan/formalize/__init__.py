@@ -1,4 +1,4 @@
-"""Stage 0 Autoformalization subpackage (NL / Structured -> Contract + Back-Translation)."""
+"""Thin Rust SSoT contract validation and explanation helpers."""
 
 from .backend_contract import (
     VALID_CMP_OPS,
@@ -21,42 +21,22 @@ from .backend_contract import (
     formula_contains_implication,
     validate_contract_sanity,
 )
-from .markdown import parse_structured_markdown, parse_structured_requirements
 from .models import (
-    CLAUSE_CATEGORIES,
     ContractExplanation,
     DomainTypeEntity,
-    FormalizationResult,
     GroundedEntities,
-    RequirementClause,
     ResourceEntity,
     SanityCheckReport,
     SanityIssue,
-    StructuredRequirements,
-)
-from .workflow import (
-    build_clauses_to_contract_prompt,
-    build_clauses_to_req_ir_prompt,
-    build_nl_to_clauses_prompt,
-    clauses_to_contract,
-    clauses_to_req_ir,
-    formalize_from_nl,
-    formalize_from_structured,
-    format_req_check_feedback,
-    nl_to_clauses,
 )
 
 __all__ = [
-    "CLAUSE_CATEGORIES",
     "ContractExplanation",
     "DomainTypeEntity",
-    "FormalizationResult",
     "GroundedEntities",
-    "RequirementClause",
     "ResourceEntity",
     "SanityCheckReport",
     "SanityIssue",
-    "StructuredRequirements",
     "VALID_CMP_OPS",
     "VALID_CTL_OPS",
     "VALID_FAIRNESS_KINDS",
@@ -66,11 +46,6 @@ __all__ = [
     "VALID_PREDICATE_KINDS",
     "VALID_PRESERVED_KINDS",
     "VALID_PROPERTY_KINDS",
-    "build_clauses_to_contract_prompt",
-    "build_clauses_to_req_ir_prompt",
-    "build_nl_to_clauses_prompt",
-    "clauses_to_contract",
-    "clauses_to_req_ir",
     "ensure_implication_non_vacuous",
     "explain_contract_data",
     "explain_ctl_formula",
@@ -79,12 +54,6 @@ __all__ = [
     "explain_predicate",
     "explain_preserved",
     "explain_property",
-    "formalize_from_nl",
-    "formalize_from_structured",
-    "format_req_check_feedback",
     "formula_contains_implication",
-    "nl_to_clauses",
-    "parse_structured_markdown",
-    "parse_structured_requirements",
     "validate_contract_sanity",
 ]

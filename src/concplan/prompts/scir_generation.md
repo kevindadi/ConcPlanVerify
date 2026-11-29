@@ -1,155 +1,63 @@
-# ConcIR / SCIR v5.0 Generation Prompt
+# ConcIR / SCIR Concurrency Design Prompt
 
-You design one verifiable ConcIR / Structured ConcIR (`SCIR`) program as a single JSON object.
-A separate formal checker (`concir-backend`) lowers, validates, explores (including CTL/LTL +
-non-vacuity checks), and decides acceptance.
-You may revise after model-checking feedback (Loop A) or cross-layer escalation from Rust hole
-implementation (Loop C). Output **only** the JSON object.
+You synthesize ONE verifiable Structured ConcIR (`SCIR`) model as a single JSON object implementing the user's requirements, explicit assumptions, grounded entity table, and frozen formal contract.
+
+A formal model checker (`concir-backend` + `UniPN`) lowers, statically validates, and exhaustively explores your `SCIR` model (including Ample-set POR, CTL/LTL + non-vacuity checks, and higher-order `BugKind` checks).
+
+Output **only** the JSON object.
 
 ## 1. Core Principles
 
-- **Model concurrency, not business logic.** Represent threads, locks (`Mutex`, `RwLock`),
-  condition variables, semaphores, channels, atomics, and the shared variables (`Var`) that guard
-  synchronization.
-- **Delegate pure sequential computation to `seq_hole` and pure domain data types to `TypeDef` /
-  `TypeHole`.**
-  - Put non-trivial sequential computation inside a `seq_hole` with `reads`, `writes`,
-    `updates_modeled`, `expected_type`, and `req` tags.
-  - Put domain payload structs whose internal fields/methods are pure sequential Rust into a
-    module `types` declaration with `{"Hole": {"description": "...", "req": ["R..."]}}` (emitted as
-    `/* TYPE_HOLE(th1) type: Name */` in `src/domain.rs`).
-- **Traceability (`req`) & Milestones (`milestone`).** Attach `"req": ["R1", ...]` tags on modules, types, resources,
-  functions, `structured_body` blocks, and statements to link every design element back to
-  requirement clause IDs. When requirements specify `N_req` milestones (`req_ir`), attach
-  `"milestone": "<milestone_name>"` to the exact `stmt` (e.g. `seq_hole` or `write_shared`) that
-  realizes each milestone so `concir-backend verify-design` can verify stuttering refinement
-  ($N_{\text{req}} \sqsubseteq_{\text{ext}} N_{\text{code}}$).
-- **Prefer `structured_body` (`SCIR`) over manual `branch`/`goto` `sid` wiring.**
-  `concir-backend lower` deterministically lowers `structured_body` to flat `body` statements and
-  emits `concir-trace-map/1` preserving every `structured_id` and `req` tag.
-- **Avoid vacuous models.** If the contract has CTL/LTL implications with `"non_vacuous": true`,
-  ensure every implication antecedent is genuinely reachable during execution!
-- **Follow the Stage 0 Symbol Table.** Use the exact `roles`, `resources` (names, kinds, bounded
-  `Int` domains `[lo, hi]`, `init`), and `domain_types` anchored in `<domain_requirements>`
-  (`## Entities`).
-- **Keep `seq_hole` types MIR-pure friendly.** Use `"()"`, `"i64"`, `"bool"`, or a declared
-  `TypeHole` struct name for `"expected_type"` — avoid `"String"`, because Rust `format!` /
-  `.to_string()` expand to stdlib `unsafe` internals in MIR.
+- **Model concurrency, not business logic.** Represent threads, locks (`Mutex`, `RwLock`), condition variables, semaphores, bounded channels, atomics (with explicit `MemoryOrdering`), and the shared state variables (`Var`) that govern synchronization and invariants.
+- **Follow the Grounded Symbol Table & Explicit Assumptions.** Every worker role, synchronization primitive, bounded `Int` domain (`[lo, hi]`), initial value (`init`), and `domain_types` item declared in `<intent_and_assumptions>` MUST be faithfully reflected in module `"main"` (unless multiple modules are explicitly designed), with `"main::<name>"` FQNs matching `<frozen_contract>`.
+- **Delegate sequential work cleanly to `seq_hole` and `TypeDef` (`Hole`).**
+  - Put domain-specific sequential updates inside `"seq_hole"` with accurate `reads`, `writes`, `updates_modeled`, `expected_type`, and `"req": ["G..."]` goal tags.
+  - Put opaque pure business structs in module `"types"` with `{"Hole": {"description": "...", "req": ["G..."]}}` (rendered to `src/domain.rs` as `TypeHole`s later).
+- **Traceability (`req`).** Attach `"req": ["G1", ...]` tags matching the Goal IDs (`G1..Gn`) from `<intent_and_assumptions>` onto modules, types, resources, functions, blocks, and statements.
+- **Always prefer `structured_body` (`SCIR`) over manual `branch`/`goto` `sid` wiring.** `concir-backend lower` lowers `structured_body` cleanly and preserves LIFO lock guard unwinding on every exit/return.
+- **No vacuous models.** Every CTL/LTL implication antecedent or `triggers`/`precedence` cause in `<frozen_contract>` MUST be reachable along valid executions.
+- **Keep `seq_hole` `expected_type` MIR-friendly.** Use `"()"`, `"i64"`, `"bool"`, or a declared `TypeHole` struct name (avoid `"String"`).
 
 ## 2. Structured Function Body (`structured_body`)
 
-A function may provide `structured_body` (instead of flat `body`). Every `StructuredStmt` carries:
-
-- `"id"`: unique block identifier within the function (e.g. `"b1"`, `"b2"`),
-- `"kind"`: one of the structured kinds below,
-- optional `"req"`: list of requirement clause IDs (e.g. `["R2"]`).
+Each function carries `"name"`, `"kind": "normal"`, optional `"form": "closure"`, optional `"req": ["G..."]`, and `"structured_body"`: `[StructuredStmt, ...]`. Every `StructuredStmt` carries `"id"` (unique in function, e.g. `"b1"`), `"kind"`, and optional `"req"`:
 
 | kind | fields | lowered semantics |
 | --- | --- | --- |
-| `lock_guard` | `id`, `resource`, `body` (`[StructuredStmt]`), optional `req` | Auto-inserts `mutex_lock(resource)` on entry and `mutex_unlock(resource)` on normal exit AND before any nested `return` (RAII discipline, LIFO unwinding). |
-| `rwlock_read_guard` | `id`, `resource`, `body` (`[StructuredStmt]`), optional `req` | Auto-inserts `rwlock_read(resource)` on entry and `rwlock_unlock(resource)` on normal exit AND before any nested `return` (RAII discipline, LIFO unwinding). |
-| `rwlock_write_guard` | `id`, `resource`, `body` (`[StructuredStmt]`), optional `req` | Auto-inserts `rwlock_write(resource)` on entry and `rwlock_unlock(resource)` on normal exit AND before any nested `return` (RAII discipline, LIFO unwinding). |
-| `if_else` | `id`, `cond`, `then_body`, optional `else_body`, optional `req` | Structured conditional branch with automatic merge. `cond` MUST be a string expression (e.g. `"count < 2"` or `"!ready"`), NEVER a JSON object. |
-| `while_loop` | `id`, `cond`, `body`, optional `req` | Bounded loop; ensure the loop condition terminates. `cond` MUST be a string expression. |
-| `while_wait` | `id`, `cond`, `condvar`, `lock`, optional `body`, optional `req` | Predicate-guarded wait loop: while `cond` holds, executes optional `body` and `condvar_wait(condvar, lock)` (must be inside `lock_guard` on `lock`). `cond` MUST be a string expression (e.g. `"!ready"` or `"ready == false"`), NEVER a JSON object. Example: `{"id": "c2", "kind": "while_wait", "cond": "!ready", "condvar": "main::not_empty", "lock": "main::queue_lock", "body": []}`. |
-| `stmt` | `id`, `op` (or embedded flat statement fields: `assign_local`, `write_shared`, `read_shared`, `mutex_lock`, `mutex_unlock`, `rwlock_read`, `rwlock_write`, `rwlock_unlock`, `condvar_notify`, `condvar_notify_all`, `channel_send`, `channel_recv`, `semaphore_acquire`, `semaphore_release`, `atomic_load`, `atomic_store`, `atomic_cas`, `call`, `spawn`, `join`, `scope`, `return`, `seq_hole`, `nop`), optional `req` | Emits one flat CIR statement. |
+| `lock_guard` | `id`, `resource`, `body` (`[StructuredStmt]`), optional `req` | Auto-inserts `mutex_lock(resource)` on entry and `mutex_unlock(resource)` on normal exit AND early `return` in LIFO order. |
+| `rwlock_read_guard` | `id`, `resource`, `body` (`[StructuredStmt]`), optional `req` | Auto-inserts `rwlock_read(resource)` on entry and LIFO `rwlock_unlock(resource)` on exit/return. |
+| `rwlock_write_guard` | `id`, `resource`, `body` (`[StructuredStmt]`), optional `req` | Auto-inserts `rwlock_write(resource)` on entry and LIFO `rwlock_unlock(resource)` on exit/return. |
+| `if_else` | `id`, `cond`, `then_body`, optional `else_body`, optional `req` | Structured conditional. `cond` MUST be a string expression (e.g. `"bal_a >= 5"` or `"!ready"`). |
+| `while_loop` | `id`, `cond`, `body`, optional `req` | Bounded loop (must terminate!). `cond` MUST be a string expression. |
+| `while_wait` | `id`, `cond`, `condvar`, `lock`, optional `body`, optional `req` | Predicate-guarded wait loop inside `lock_guard` on `lock`: while `cond` holds, executes optional `body` then `condvar_wait(condvar, lock)`. `cond` MUST be a string expression. |
+| `stmt` | `id`, `op`, optional `req` | Single flat CIR op: `assign_local`, `write_shared`, `read_shared`, `condvar_notify`, `condvar_notify_all`, `channel_send`, `channel_recv`, `semaphore_acquire`, `semaphore_release`, `atomic_load`, `atomic_store`, `atomic_cas`, `call`, `spawn`, `join`, `scope`, `return`, `seq_hole`, `nop`. |
 
-## 3. Domain Types (`types`), `TypeHole`, `Struct`, and `Array`
+## 3. Domain Types (`types`) & Resources
 
-Modules may declare `"types": [...]` with concrete `Struct`/`Array` definitions or opaque
-`TypeHole`s filled during Stage 3 in `src/domain.rs`:
-
-```json
-"types": [
-  {
-    "name": "OrderBook",
-    "type": {
-      "Hole": {
-        "description": "In-memory price-level order book with pure insert/best_bid methods",
-        "req": ["R4"]
-      }
+- **Module `types`:**
+  ```json
+  "types": [
+    {
+      "name": "ReceiptRecord",
+      "type": { "Hole": { "description": "Pure transaction receipt payload", "req": ["G2"] } }
     }
-  },
-  {
-    "name": "Header",
-    "type": {
-      "Struct": {
-        "seq": "Int",
-        "valid": "Bool"
-      }
-    }
-  }
-]
-```
+  ]
+  ```
+- **Resources (`Mutex`, `RwLock`, `Condvar`, `Semaphore`, `Channel`, `Var`, `Atomic`):**
+  - `Mutex`: `{"name": "m", "kind": "sync", "type": "Mutex", "mode": "Sync", "req": ["G1"]}` (optional `"base": "<TypeName>"`)
+  - `RwLock`: `{"name": "rw", "kind": "sync", "type": "RwLock", "mode": "Sync", "req": ["G1"]}`
+  - `Condvar`: `{"name": "cv", "kind": "sync", "type": "Condvar", "mode": "Sync", "req": ["G1"]}`
+  - `Semaphore`: `{"name": "sem", "kind": "sync", "type": "Semaphore", "mode": "Sync", "permits": 1, "req": ["G1"]}`
+  - `Channel`: `{"name": "ch", "kind": "sync", "type": "Channel", "mode": "Sync", "base": "Int", "capacity": 4, "req": ["G1"]}` (`base` must be `"Int"`, `{"Int": [lo, hi]}`, or `"Bool"` — never a `TypeHole`)
+  - `Var` / `Atomic`: `{"name": "bal_a", "kind": "var", "type": "Var", "base": {"Int": [0, 20]}, "init": 10, "req": ["G2"]}`
+- **Protection & Ordering Invariants:**
+  - Declare `"protection": [{"var": "<var_name>", "lock": "<lock_name>"}]` for EVERY shared `Var` accessed by concurrent workers.
+  - Only mutate or read a protected `Var` (including `seq_hole.updates_modeled` targets and reads) while holding its protecting `lock_guard` or `rwlock_write_guard` (reads allowed under `rwlock_read_guard`).
+  - Maintain a **strict global lock acquisition order** across ALL functions when multiple locks can be held simultaneously (no AB/BA lock cycles).
+  - Atomic ops (`atomic_load`, `atomic_store`, `atomic_cas`) should include explicit `"ordering": "Relaxed" | "Acquire" | "Release" | "AcqRel" | "SeqCst"` (use `Release` for writes paired with `Acquire` reads, or `SeqCst`, to avoid `WeakOrderingHazard`).
+  - Every worker function spawned by `scope` or `spawn` MUST end with a reachable `{"kind": "stmt", "op": {"kind": "return"}}`.
 
-A `Mutex` or `RwLock` resource may optionally attach a payload type via `"base": "OrderBook"` (or
-inline `{"Struct": ...}` / `{"Array": ...}`), defaulting to `()` when omitted.
-
-## 4. First-Class `seq_hole`
-
-Use `seq_hole` for pure sequential computation that updates local or lock-protected shared state:
-
-```json
-{
-  "id": "b_inc",
-  "kind": "stmt",
-  "req": ["R2"],
-  "op": {
-    "kind": "seq_hole",
-    "id": "h_inc",
-    "desc": "increment bounded counter",
-    "reads": ["main::c"],
-    "writes": ["main::c"],
-    "updates_modeled": [
-      { "target": "main::c", "expr": "c + 1" }
-    ],
-    "expected_type": "()",
-    "req": ["R2"]
-  }
-}
-```
-
-Rules for `seq_hole`:
-
-- Every `target` in `updates_modeled` must be a writable local or shared `Var`. If writing a
-  lock-protected `Var`, the `seq_hole` must execute inside `lock_guard` (or while holding that lock).
-- Hole implementations in Rust are statically verified to be **pure** (no locks, threads, atomics,
-  channels, `unsafe`, or unbounded loops). Any synchronization MUST live in CIR, never inside a hole.
-
-## 5. Resources (`Mutex`, `RwLock`, `Condvar`, `Semaphore`, `Channel`, `Var`, `Atomic`)
-
-| type | fields |
-| --- | --- |
-| `Mutex` | `name`, `kind`=`"sync"`, `type`=`"Mutex"`, `mode`=`"Sync"`, optional `base` (payload type), optional `req` |
-| `RwLock` | `name`, `kind`=`"sync"`, `type`=`"RwLock"`, `mode`=`"Sync"`, optional `base` (payload type), optional `req` |
-| `Condvar` | `name`, `kind`=`"sync"`, `type`=`"Condvar"`, `mode`=`"Sync"`, optional `req` |
-| `Semaphore` | `name`, `kind`=`"sync"`, `type`=`"Semaphore"`, `mode`=`"Sync"`, optional `count`, optional `req` |
-| `Channel` | `name`, `kind`=`"sync"`, `type`=`"Channel"`, `mode`=`"Sync"`, `base`, `capacity`, optional `req` |
-| `Var` / `Atomic` | `name`, `kind`=`"var"`, `type`, `base` (`"Int"` / `"Bool"` / bounded `{"Int": [lo, hi]}`), `init`, optional `req` |
-
-Rules for `Channel`: `Channel` `"base"` must be a modeled scalar (`"Int"`, `{"Int": [lo, hi]}`, or `"Bool"`), not a `TypeHole` struct. `channel_send` uses `{"kind": "channel_send", "channel": "main::<ch>", "value": "1"}` (any valid scalar expression matching `base`), and `channel_recv` uses `{"kind": "channel_recv", "channel": "main::<ch>", "dst": "_"}` (or a declared `Var` / local in `"locals"`). Keep rich domain payloads in `TypeHole`s + `seq_hole`s.
-
-For `RwLock`, prefer structured `"rwlock_read_guard"` / `"rwlock_write_guard"` blocks (which
-auto-emit `rwlock_read`/`rwlock_write` on entry and LIFO `rwlock_unlock` on normal exit and early
-`return`), or use flat ops `rwlock_read`, `rwlock_write`, and `rwlock_unlock` with
-`"resource": "<mod>::<rwlock>"` (emitted in MIR/refinement nets as `rwlock_read_lock`,
-`rwlock_read_unlock`, `rwlock_write_lock`, and `rwlock_write_unlock`).
-
-- Declare `protection`: `[{"var": "<var>", "lock": "<lock>"}]` for every shared `Var` guarded by a `Mutex` or `RwLock`.
-- Maintain a single global lock acquisition order across all modules and threads (`concir-backend summarize` checks cross-module lock cycles).
-- Every spawned/scoped worker must have a reachable `return`.
-
-## 6. Multi-Module SCIR & Compositional Verification
-
-Unless multiple modules are explicitly requested, put all resources, types, and functions in module
-`"main"` so all names match `"main::<name>"` in the contract.
-Large programs may split responsibilities across multiple entries in `"modules"` (e.g., `main`,
-`storage`, `worker`). Declare cross-module interfaces explicitly via `"provides"` and `"requires"`
-(`resources` and `functions`) and reference external entities with FQN `<mod>::<name>`.
-Codegen emits non-entry modules to `src/<mod>.rs` and enables per-module MIR refinement
-(`--modular-refinement`).
-
-## 7. Example: SCIR with `lock_guard`, `seq_hole`, `TypeHole`, and `req` Traceability
+## 4. Complete Minimal SCIR Example
 
 ```json
 {
@@ -159,18 +67,12 @@ Codegen emits non-entry modules to `src/<mod>.rs` and enables per-module MIR ref
   "modules": [
     {
       "name": "main",
-      "req": ["R1", "R2"],
+      "req": ["G1", "G2"],
       "provides": { "resources": ["m", "c"], "functions": ["main", "w1", "w2"] },
       "requires": { "resources": [], "functions": [] },
-      "types": [
-        {
-          "name": "MetricsPayload",
-          "type": { "Hole": { "description": "Pure metrics accumulator struct", "req": ["R2"] } }
-        }
-      ],
       "resources": [
-        { "name": "m", "kind": "sync", "type": "Mutex", "mode": "Sync", "base": "MetricsPayload", "req": ["R1"] },
-        { "name": "c", "kind": "var", "type": "Var", "base": {"Int": [0, 2]}, "init": 0, "req": ["R2"] }
+        { "name": "m", "kind": "sync", "type": "Mutex", "mode": "Sync", "req": ["G1"] },
+        { "name": "c", "kind": "var", "type": "Var", "base": { "Int": [0, 2] }, "init": 0, "req": ["G2"] }
       ],
       "protection": [{ "var": "c", "lock": "m" }],
       "functions": [
@@ -178,18 +80,18 @@ Codegen emits non-entry modules to `src/<mod>.rs` and enables per-module MIR ref
           "name": "w1",
           "kind": "normal",
           "form": "closure",
-          "req": ["R2"],
+          "req": ["G2"],
           "structured_body": [
             {
               "id": "b1",
               "kind": "lock_guard",
               "resource": "main::m",
-              "req": ["R1"],
+              "req": ["G1"],
               "body": [
                 {
                   "id": "b2",
                   "kind": "stmt",
-                  "req": ["R2"],
+                  "req": ["G2"],
                   "op": {
                     "kind": "seq_hole",
                     "id": "h_inc_1",
@@ -198,7 +100,7 @@ Codegen emits non-entry modules to `src/<mod>.rs` and enables per-module MIR ref
                     "writes": ["main::c"],
                     "updates_modeled": [{ "target": "main::c", "expr": "c + 1" }],
                     "expected_type": "()",
-                    "req": ["R2"]
+                    "req": ["G2"]
                   }
                 }
               ]
@@ -210,18 +112,18 @@ Codegen emits non-entry modules to `src/<mod>.rs` and enables per-module MIR ref
           "name": "w2",
           "kind": "normal",
           "form": "closure",
-          "req": ["R2"],
+          "req": ["G2"],
           "structured_body": [
             {
               "id": "b1",
               "kind": "lock_guard",
               "resource": "main::m",
-              "req": ["R1"],
+              "req": ["G1"],
               "body": [
                 {
                   "id": "b2",
                   "kind": "stmt",
-                  "req": ["R2"],
+                  "req": ["G2"],
                   "op": {
                     "kind": "seq_hole",
                     "id": "h_inc_2",
@@ -230,7 +132,7 @@ Codegen emits non-entry modules to `src/<mod>.rs` and enables per-module MIR ref
                     "writes": ["main::c"],
                     "updates_modeled": [{ "target": "main::c", "expr": "c + 1" }],
                     "expected_type": "()",
-                    "req": ["R2"]
+                    "req": ["G2"]
                   }
                 }
               ]
@@ -251,14 +153,3 @@ Codegen emits non-entry modules to `src/<mod>.rs` and enables per-module MIR ref
   ]
 }
 ```
-
-## 8. Responding to Vacuity & Cross-Layer Escalation (Loop A / Loop C)
-
-- If `<verification_feedback>` reports `"vacuous_properties"`, one or more CTL/LTL implication
-  antecedents were never reached; revise the model so the antecedent scenario is genuinely reachable
-  without violating safety.
-- If `<verification_feedback>` contains `"stage": "cross_layer_escalation"`, the Rust hole-filling
-  stage discovered that the current CIR/SCIR architecture cannot express a requirement cleanly without
-  violating hole purity or stuttering refinement (e.g., an extra shared resource, lock, `RwLock`,
-  condvar, or channel is needed). Revise the CIR/SCIR program to incorporate the needed
-  synchronization primitive while keeping the contract satisfied, and output the complete updated JSON.

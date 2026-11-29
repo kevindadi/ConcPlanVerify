@@ -87,15 +87,22 @@ class DeepSeekClient(_OpenAIClientBase):
         if self.model.thinking_enabled:
             kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
 
+        t0 = time.monotonic()
         response = self._call_with_retries(
             lambda: self.client.chat.completions.create(**kwargs)
         )
+        wall_ms = int((time.monotonic() - t0) * 1000)
         try:
             message = response.choices[0].message
             content = getattr(message, "content", None)
+            reasoning = getattr(message, "reasoning_content", None)
             usage = _as_dict(getattr(response, "usage", None))
         except (AttributeError, IndexError, TypeError) as error:
             raise LlmError(f"invalid DeepSeek response: {error}") from error
+        usage = dict(usage)
+        usage["wall_ms"] = wall_ms
+        if isinstance(reasoning, str) and reasoning.strip():
+            usage["reasoning_content"] = reasoning
         return _require_text(content, "DeepSeek"), usage
 
 
@@ -125,13 +132,16 @@ class QwenClient(_OpenAIClientBase):
         # max-token, or thinking extension fields.
         kwargs: dict[str, Any] = {"model": self.model.model_id, "input": prompt}
 
+        t0 = time.monotonic()
         response = self._call_with_retries(
             lambda: self.client.responses.create(**kwargs)
         )
+        wall_ms = int((time.monotonic() - t0) * 1000)
         content = getattr(response, "output_text", None)
         if not content:
             content = _responses_output_text(response)
-        usage = _as_dict(getattr(response, "usage", None))
+        usage = dict(_as_dict(getattr(response, "usage", None)))
+        usage["wall_ms"] = wall_ms
         return _require_text(content, "Qwen"), usage
 
 

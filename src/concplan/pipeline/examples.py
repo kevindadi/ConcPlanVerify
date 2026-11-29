@@ -1,10 +1,7 @@
-"""Clean Stage 0-first example loader for ``examples/<name>``.
+"""NL-only example loader for ``examples/<name>``.
 
-Discovers runnable ConcPlanVerify v5 examples and loads their free-form natural
-language specifications (``spec.md``), Stage 0 structured requirements
-(``REQUIREMENTS.md``, ``requirements.json``), frozen contracts
-(``contract.json``, ``contract_explanation.json``), and verified SCIR models
-(``model.scir.json``).
+Discovers runnable ConcPlanVerify benchmarks and loads their free-form
+natural-language specifications (``spec.md``) together with manifest metadata.
 """
 
 from __future__ import annotations
@@ -20,99 +17,27 @@ DEFAULT_EXAMPLES_DIR = REPO / "examples"
 
 @dataclass(frozen=True)
 class ExampleTask:
-    """One Stage 0-driven example discovered under ``examples/<name>``."""
+    """One NL-only example discovered under ``examples/<name>``."""
 
     example_id: str
     directory: Path
-    spec_md_path: Path | None = None
-    requirements_md_path: Path | None = None
-    requirements_json_path: Path | None = None
-    contract_path: Path | None = None
-    contract_explanation_path: Path | None = None
-    model_scir_path: Path | None = None
-    req_ir_path: Path | None = None
-    traceability_manifest_path: Path | None = None
+    spec_md_path: Path
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def load_spec_text(self) -> str:
-        if self.spec_md_path is None or not self.spec_md_path.is_file():
+        """Read the free-form natural-language specification from ``spec.md``."""
+        if not self.spec_md_path.is_file():
             raise FileNotFoundError(f"spec.md not found for example {self.example_id}")
         return self.spec_md_path.read_text(encoding="utf-8")
-
-    def load_requirements_text(self) -> str:
-        if self.requirements_md_path is not None and self.requirements_md_path.is_file():
-            return self.requirements_md_path.read_text(encoding="utf-8")
-        if self.spec_md_path is not None and self.spec_md_path.is_file():
-            return self.spec_md_path.read_text(encoding="utf-8")
-        raise FileNotFoundError(f"no requirements document found for example {self.example_id}")
-
-    def load_requirements_json(self) -> dict[str, Any] | None:
-        if self.requirements_json_path is None or not self.requirements_json_path.is_file():
-            return None
-        return json.loads(self.requirements_json_path.read_text(encoding="utf-8"))
-
-    def load_requirements_clauses(self) -> dict[str, str]:
-        data = self.load_requirements_json()
-        if not data:
-            return {}
-        raw_items = data.get("clauses")
-        if not isinstance(raw_items, list):
-            raw_items = data.get("requirements")
-        if not isinstance(raw_items, list):
-            return {}
-        out: dict[str, str] = {}
-        for idx, item in enumerate(raw_items, start=1):
-            if isinstance(item, dict):
-                cid = str(item.get("id") or f"R{idx}").strip()
-                text = str(item.get("text") or item.get("description") or "").strip()
-                out[cid] = text
-            else:
-                out[f"R{idx}"] = str(item)
-        return out
-
-    def load_contract(self) -> dict[str, Any]:
-        if self.contract_path is None or not self.contract_path.is_file():
-            raise FileNotFoundError(f"contract.json not found for example {self.example_id}")
-        return json.loads(self.contract_path.read_text(encoding="utf-8"))
-
-    def load_model_scir(self) -> dict[str, Any]:
-        if self.model_scir_path is None or not self.model_scir_path.is_file():
-            raise FileNotFoundError(f"model.scir.json not found for example {self.example_id}")
-        return json.loads(self.model_scir_path.read_text(encoding="utf-8"))
-
-    def load_req_ir(self) -> dict[str, Any] | None:
-        if self.req_ir_path is None or not self.req_ir_path.is_file():
-            return None
-        return json.loads(self.req_ir_path.read_text(encoding="utf-8"))
 
     def as_summary(self) -> dict[str, Any]:
         return {
             "example_id": self.example_id,
-            "has_spec_md": self.spec_md_path is not None and self.spec_md_path.is_file(),
-            "has_requirements_md": (
-                self.requirements_md_path is not None and self.requirements_md_path.is_file()
-            ),
-            "has_requirements_json": (
-                self.requirements_json_path is not None and self.requirements_json_path.is_file()
-            ),
-            "has_contract": self.contract_path is not None and self.contract_path.is_file(),
-            "has_contract_explanation": (
-                self.contract_explanation_path is not None
-                and self.contract_explanation_path.is_file()
-            ),
-            "has_model_scir": self.model_scir_path is not None and self.model_scir_path.is_file(),
-            "has_req_ir": self.req_ir_path is not None and self.req_ir_path.is_file(),
-            "has_traceability_manifest": (
-                self.traceability_manifest_path is not None
-                and self.traceability_manifest_path.is_file()
-            ),
+            "has_spec_md": self.spec_md_path.is_file(),
+            "spec_md_path": str(self.spec_md_path),
             "metadata": dict(self.metadata),
             "directory": str(self.directory),
         }
-
-
-def _existing(path: Path) -> Path | None:
-    return path if path.is_file() else None
 
 
 def _load_manifest_metadata(examples_dir: Path) -> dict[str, dict[str, Any]]:
@@ -131,38 +56,22 @@ def _load_manifest_metadata(examples_dir: Path) -> dict[str, dict[str, Any]]:
 
 
 def list_examples(examples_dir: Path | str | None = None) -> list[ExampleTask]:
-    """Discover all examples under ``examples/<name>``."""
+    """Discover all NL-only examples (``spec.md``) under ``examples/<name>``."""
     root = Path(examples_dir).expanduser().resolve() if examples_dir else DEFAULT_EXAMPLES_DIR
     if not root.is_dir():
         return []
     manifest_meta = _load_manifest_metadata(root)
     examples: list[ExampleTask] = []
     for ex_dir in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")):
-        spec_p = _existing(ex_dir / "spec.md")
-        req_md_p = _existing(ex_dir / "REQUIREMENTS.md")
-        req_json_p = _existing(ex_dir / "requirements.json")
-        contract_p = _existing(ex_dir / "contract.json")
-        if not any((spec_p, req_md_p, req_json_p, contract_p)):
+        spec_p = ex_dir / "spec.md"
+        if not spec_p.is_file():
             continue
         meta: dict[str, Any] = dict(manifest_meta.get(ex_dir.name) or {})
-        vsum = ex_dir / "verification_summary.json"
-        if vsum.is_file():
-            try:
-                meta["verification_summary"] = json.loads(vsum.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                pass
         examples.append(
             ExampleTask(
                 example_id=ex_dir.name,
                 directory=ex_dir,
                 spec_md_path=spec_p,
-                requirements_md_path=req_md_p,
-                requirements_json_path=req_json_p,
-                contract_path=contract_p,
-                contract_explanation_path=_existing(ex_dir / "contract_explanation.json"),
-                model_scir_path=_existing(ex_dir / "model.scir.json"),
-                req_ir_path=_existing(ex_dir / "req_ir.json"),
-                traceability_manifest_path=_existing(ex_dir / "traceability_manifest.json"),
                 metadata=meta,
             )
         )
@@ -182,10 +91,10 @@ def load_example(
 
 
 def examples_summary(examples_dir: Path | str | None = None) -> dict[str, Any]:
-    """Return a JSON-serializable summary of all active Stage 0 examples."""
+    """Return a JSON-serializable summary of all NL-only examples."""
     examples = list_examples(examples_dir)
     return {
-        "schema": "concir-examples-summary/1",
+        "schema": "concir-examples-summary/2",
         "total": len(examples),
         "examples": [ex.as_summary() for ex in examples],
     }

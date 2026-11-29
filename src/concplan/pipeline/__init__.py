@@ -1,6 +1,6 @@
-"""End-to-end bi-level verification pipeline and Stage 0 example discovery."""
+"""End-to-end verification pipeline, Plan -> Build execution, and NL example discovery."""
 
-from .e2e import run_e2e_pipeline
+from .e2e import build_approved_plan, run_e2e_pipeline
 from .examples import (
     DEFAULT_EXAMPLES_DIR,
     ExampleTask,
@@ -16,6 +16,7 @@ __all__ = [
     "E2EResult",
     "EscalationEvent",
     "ExampleTask",
+    "build_approved_plan",
     "build_hole_fill_prompt",
     "build_hole_repair_prompt",
     "build_traceability_manifest",

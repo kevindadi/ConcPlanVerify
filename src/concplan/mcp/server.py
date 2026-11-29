@@ -1,4 +1,4 @@
-"""ConcPlanVerify MCP server assembly (tools, resources, and workflow prompts)."""
+"""ConcPlanVerify v7 MCP server assembly (tools, resources, and workflow prompts)."""
 
 from __future__ import annotations
 
@@ -10,23 +10,24 @@ from pathlib import Path
 
 from ..core.env import load_dotenv
 from ..core.prompts import (
-    clauses_to_contract_system_prompt,
+    anchor_synthesis_system_prompt,
     hole_repair_system_prompt,
-    nl_to_clauses_system_prompt,
+    plan_blueprint_md_system_prompt,
+    plan_intent_contract_system_prompt,
+    plan_scir_repair_system_prompt,
     scir_generation_system_prompt,
 )
 from ..core.toolchain import REPO
 from .protocol import McpServer, PromptArgument, PromptSpec, ResourceSpec
 from .tools import McpWorkspace, register_concplan_tools
 
-SERVER_INSTRUCTIONS = """ConcPlanVerify v5 MCP server for verified concurrent Rust development.
+SERVER_INSTRUCTIONS = """ConcPlanVerify v7 MCP server for NL-Only Verified Plan Mode and verified concurrent Rust.
 
 Recommended workflow:
-1. Inspect available binaries via `concplan_toolchain_status`.
-2. Ground requirements and validate the formal CTL/LTL contract (`concplan_validate_contract`).
-3. Author a Structured ConcIR (`SCIR`) model and verify it (`concplan_lower_scir` -> `concplan_check_model` -> `concplan_summarize_modules` -> `concplan_explore_model`).
-4. Generate the multi-file Rust skeleton (`concplan_codegen_skeleton`), fill only `SeqHole` (`h*`) and `TypeHole` (`th*`) slots with pure Rust (`concplan_fill_holes`), and verify O1 purity + O2 MIR stuttering refinement (`concplan_verify_code`).
-5. Never place locks, atomics, channels, threads, unsafe, or unbounded loops inside holes; escalate architectural changes back to SCIR instead.
+1. Check binaries via `concplan_toolchain_status`.
+2. Run `concplan_plan` from free-form natural language to extract goals (`G1..Gn`), explicit defaults/assumptions (`A1..Ak`), scoped sequential vs concurrency boundaries, UniPN-verified SCIR, and visual `plan.md`.
+3. Optionally iterate on user feedback via `concplan_revise_plan`.
+4. After user approval of `plan.md`, run `concplan_build_plan` (with `approve=true`) or `concplan_codegen_skeleton` + `concplan_fill_holes` + `concplan_verify_code`.
 """
 
 
@@ -42,7 +43,7 @@ def _register_resources(server: McpServer) -> None:
         ResourceSpec(
             uri="concplan://docs/readme",
             name="README.md",
-            description="ConcPlanVerify overview, pipeline stages, repository layout, and CLI/MCP quickstart.",
+            description="ConcPlanVerify overview, v7 Plan Mode workflow, repository layout, and CLI/MCP quickstart.",
             mime_type="text/markdown",
             reader=lambda: _read_repo_doc("README.md"),
         ),
@@ -56,7 +57,7 @@ def _register_resources(server: McpServer) -> None:
         ResourceSpec(
             uri="concplan://docs/architecture",
             name="ARCHITECTURE.md",
-            description="ConcPlanVerify v5 layer-by-layer architecture across UniPN, ConcIR, SPN, and Python.",
+            description="ConcPlanVerify architecture across UniPN, ConcIR, SPN, and Python Verified Plan Mode.",
             mime_type="text/markdown",
             reader=lambda: _read_repo_doc("docs/ARCHITECTURE.md"),
         ),
@@ -68,30 +69,44 @@ def _register_resources(server: McpServer) -> None:
             reader=lambda: _read_repo_doc("docs/REFINEMENT_SPEC.md"),
         ),
         ResourceSpec(
-            uri="concplan://prompts/nl-to-clauses",
-            name="nl_to_clauses.md",
-            description="Stage 0.1 prompt for grounding entities and splitting NL specs into R1..Rn clauses.",
+            uri="concplan://prompts/plan-intent-contract",
+            name="plan_intent_contract.md",
+            description="Plan Step 1 prompt: NL -> Goals, Explicit Assumptions (A1..Ak), Scope, Entities & CTL/LTL Contract.",
             mime_type="text/markdown",
-            reader=nl_to_clauses_system_prompt,
-        ),
-        ResourceSpec(
-            uri="concplan://prompts/clauses-to-contract",
-            name="clauses_to_contract.md",
-            description="Stage 0.2 isolated prompt for synthesizing CTL/LTL verification contracts.",
-            mime_type="text/markdown",
-            reader=clauses_to_contract_system_prompt,
+            reader=plan_intent_contract_system_prompt,
         ),
         ResourceSpec(
             uri="concplan://prompts/scir-generation",
             name="scir_generation.md",
-            description="SCIR v5.0 authoring guide (lock_guard, rwlock_*_guard, while_wait, seq_hole, TypeHole, multi-module).",
+            description="Plan Step 2 prompt: SCIR authoring guide grounded in IntentContract.",
             mime_type="text/markdown",
             reader=scir_generation_system_prompt,
         ),
         ResourceSpec(
+            uri="concplan://prompts/plan-scir-repair",
+            name="plan_scir_repair.md",
+            description="Plan Step 2 repair prompt: targeted UniPN/ConcIR witness-guided SCIR repair.",
+            mime_type="text/markdown",
+            reader=plan_scir_repair_system_prompt,
+        ),
+        ResourceSpec(
+            uri="concplan://prompts/plan-blueprint-md",
+            name="plan_blueprint_md.md",
+            description="Plan Step 3 prompt: synthesize visual GitHub-Flavored Markdown + Mermaid plan.md.",
+            mime_type="text/markdown",
+            reader=plan_blueprint_md_system_prompt,
+        ),
+        ResourceSpec(
+            uri="concplan://prompts/anchor-rust-synthesis",
+            name="anchor_rust_synthesis.md",
+            description="Stage 3 prompt for filling Safe Rust SeqHole and TypeHole slots.",
+            mime_type="text/markdown",
+            reader=anchor_synthesis_system_prompt,
+        ),
+        ResourceSpec(
             uri="concplan://prompts/hole-repair",
             name="hole_repair.md",
-            description="Pure SeqHole & TypeHole filling rules, Loop B repair, and Loop C escalation protocol.",
+            description="Loop B hole repair and Loop C escalation protocol.",
             mime_type="text/markdown",
             reader=hole_repair_system_prompt,
         ),
@@ -101,25 +116,24 @@ def _register_resources(server: McpServer) -> None:
 
 
 def _register_prompts(server: McpServer) -> None:
-    def render_design(args: dict[str, str]) -> list[dict[str, object]]:
-        goal = args.get("requirements", "")
+    def render_plan(args: dict[str, str]) -> list[dict[str, object]]:
+        spec = args.get("nl_spec", "")
         text = (
-            "Design, verify, and implement a concurrent Rust program using ConcPlanVerify MCP tools.\n"
-            "1. Read `concplan://prompts/scir-generation` if needed for exact SCIR v5 syntax.\n"
-            "2. Formalize the contract and validate it with `concplan_validate_contract`.\n"
-            "3. Author an SCIR model (`lock_guard`, `rwlock_read_guard`, `rwlock_write_guard`, `seq_hole`, `TypeHole`) and verify it via `concplan_lower_scir`, `concplan_check_model`, `concplan_summarize_modules`, and `concplan_explore_model`.\n"
-            "4. Run `concplan_codegen_skeleton`, fill only `h*`/`th*` holes purely via `concplan_fill_holes`, and verify via `concplan_verify_code`.\n\n"
-            f"Requirements:\n{goal}"
+            "Run Verified Plan Mode for the natural-language concurrency request below:\n"
+            "1. Use `concplan_plan` to extract explicit engineering defaults (`assumptions`), scope, formal CTL/LTL contract, and a UniPN-verified SCIR model rendered into `plan.md`.\n"
+            "2. Present `plan.md` (goals, explicit assumptions, scope boundary, Mermaid diagrams, and proof summary) to the user for review.\n"
+            "3. Only run `concplan_build_plan` after the user approves or iterates with `concplan_revise_plan`.\n\n"
+            f"Specification:\n{spec}"
         )
         return [{"role": "user", "content": {"type": "text", "text": text}}]
 
-    def render_formalize(args: dict[str, str]) -> list[dict[str, object]]:
-        nl_spec = args.get("nl_spec", "")
+    def render_revise(args: dict[str, str]) -> list[dict[str, object]]:
+        plan_dir = args.get("plan_dir", "")
+        feedback = args.get("feedback", "")
         text = (
-            "Convert the natural-language specification below into grounded entities (`roles`, `resources`, `domain_types`), "
-            "atomic clauses `R1..Rn` (`[V]` concurrency vs. `[U] sequential_hole`), and a valid CTL/LTL `contract.json` "
-            "(with `non_vacuous: true` on implications), then validate it using `concplan_validate_contract`.\n\n"
-            f"Specification:\n{nl_spec}"
+            "Apply the user's natural-language feedback to the Verified Plan using `concplan_revise_plan`, "
+            "re-verify the updated SCIR model via UniPN, and return the updated `plan.md` for approval.\n\n"
+            f"Plan directory: {plan_dir}\nFeedback: {feedback}"
         )
         return [{"role": "user", "content": {"type": "text", "text": text}}]
 
@@ -127,29 +141,17 @@ def _register_prompts(server: McpServer) -> None:
         violations = args.get("violations", "")
         holes = args.get("offending_holes", "")
         text = (
-            "Repair ONLY the offending hole(s) below using pure Rust (`O1` purity: no locks, atomics, channels, threads, unsafe, or unbounded loops). "
+            "Repair ONLY the offending hole(s) below using pure Safe Rust (`O1` purity: no locks, atomics, channels, threads, unsafe, or unbounded loops). "
             "Apply your fix with `concplan_fill_holes` and re-check with `concplan_verify_code`. "
-            "If synchronization changes are required, update the SCIR model and re-verify from Stage 2 instead.\n\n"
+            "If synchronization changes are required, escalate back to Plan Mode (`concplan_revise_plan`) instead.\n\n"
             f"Offending holes: {holes}\nViolations:\n{violations}"
         )
         return [{"role": "user", "content": {"type": "text", "text": text}}]
 
     prompts = [
         PromptSpec(
-            name="design_concurrent_rust",
-            description="End-to-end guided workflow to model, verify, generate, and check concurrent Rust code.",
-            arguments=[
-                PromptArgument(
-                    name="requirements",
-                    description="Natural-language or structured R1..Rn concurrency requirements.",
-                    required=True,
-                )
-            ],
-            renderer=render_design,
-        ),
-        PromptSpec(
-            name="formalize_requirements",
-            description="Stage 0 workflow to ground entities and synthesize a validated CTL/LTL contract.",
+            name="plan_concurrent_rust",
+            description="NL-only Plan -> Review -> Build workflow for formally verified concurrent Rust.",
             arguments=[
                 PromptArgument(
                     name="nl_spec",
@@ -157,7 +159,16 @@ def _register_prompts(server: McpServer) -> None:
                     required=True,
                 )
             ],
-            renderer=render_formalize,
+            renderer=render_plan,
+        ),
+        PromptSpec(
+            name="revise_plan_with_feedback",
+            description="Iterate on an existing Verified PlanBundle from natural-language user feedback.",
+            arguments=[
+                PromptArgument(name="plan_dir", description="Existing plan directory or plan_bundle.json path.", required=True),
+                PromptArgument(name="feedback", description="User revision instructions in natural language.", required=True),
+            ],
+            renderer=render_revise,
         ),
         PromptSpec(
             name="repair_hole_violations",
@@ -204,7 +215,7 @@ def create_server(
     )
     server = McpServer(
         name="concplan-mcp",
-        version="0.5.0",
+        version="0.7.0",
         instructions=SERVER_INSTRUCTIONS,
     )
     register_concplan_tools(server, ws)
@@ -216,7 +227,7 @@ def create_server(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="concplan-mcp",
-        description="ConcPlanVerify v5 Model Context Protocol (MCP) stdio server",
+        description="ConcPlanVerify v7 Model Context Protocol (MCP) stdio server",
     )
     parser.add_argument(
         "--workdir",

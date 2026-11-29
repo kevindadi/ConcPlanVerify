@@ -93,17 +93,40 @@ class LlmCandidateProvider:
 
     name = "llm"
 
-    def __init__(self, client: LlmClient, model: ModelConfig, *, system_prompt: str,
-                 user_prompt_builder) -> None:
+    def __init__(
+        self,
+        client: LlmClient,
+        model: ModelConfig,
+        *,
+        system_prompt: str,
+        user_prompt_builder,
+        recorder: Any | None = None,
+        stage: str | None = None,
+    ) -> None:
         self.client = client
         self.model = model
         self.system_prompt = system_prompt
         self.user_prompt_builder = user_prompt_builder
+        self.recorder = recorder
+        self.stage = stage
 
     def propose(self, request: CandidateRequest) -> CandidateResponse:
         user_prompt = self.user_prompt_builder(request)
+        active_client = (
+            self.recorder.wrap_client(
+                self.client,
+                provider=self.model.provider,
+                model_id=self.model.model_id,
+            )
+            if self.recorder is not None
+            else self.client
+        )
         try:
-            text, usage = self.client.chat(self.system_prompt, user_prompt, temperature=0.0)
+            if self.recorder is not None and self.stage:
+                with self.recorder.stage_context(self.stage, request.attempt):
+                    text, usage = active_client.chat(self.system_prompt, user_prompt, temperature=0.0)
+            else:
+                text, usage = active_client.chat(self.system_prompt, user_prompt, temperature=0.0)
         except Exception as exc:  # provider errors are candidate errors, not workflow crashes
             return CandidateResponse(text="", source="llm", provider=self.model.provider,
                                      error=str(exc))

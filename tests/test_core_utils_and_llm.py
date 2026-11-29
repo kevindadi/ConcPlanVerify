@@ -14,13 +14,16 @@ from concplan.core.concir_client import ConcirClient
 from concplan.core.env import load_dotenv
 from concplan.core.json_utils import extract_json, sha256_bytes, sha256_file, sha256_text
 from concplan.core.llm import DeepSeekClient, QwenClient, _resolve_api_key, create_llm_client
+from concplan.core.llm_trace import LlmTraceRecorder
 from concplan.core.models import Consumption, ModelConfig, normalize_token_usage
 from concplan.core.prompts import (
     ACTIVE_PROMPT_ASSETS,
     anchor_synthesis_system_prompt,
-    clauses_to_req_ir_system_prompt,
     hole_repair_system_prompt,
     local_revision_system_prompt,
+    plan_blueprint_md_system_prompt,
+    plan_intent_contract_system_prompt,
+    plan_scir_repair_system_prompt,
     prompt_asset_record,
     scir_generation_system_prompt,
 )
@@ -89,8 +92,10 @@ class PromptAssetTests(unittest.TestCase):
         self.assertIn("seq_hole", scir_generation_system_prompt())
         self.assertIn("escalate", hole_repair_system_prompt())
         self.assertIn("#![forbid(unsafe_code)]", anchor_synthesis_system_prompt())
-        self.assertIn("new_resources", local_revision_system_prompt())
-        self.assertIn("concir-req-ir/1", clauses_to_req_ir_system_prompt())
+        self.assertIn("assumptions", plan_intent_contract_system_prompt())
+        self.assertIn("SCIR", plan_scir_repair_system_prompt())
+        self.assertIn("SCIR", local_revision_system_prompt())
+        self.assertIn("mermaid", plan_blueprint_md_system_prompt().lower())
 
 
 class _FakeChatCompletions:
@@ -298,6 +303,58 @@ class NormalizeTests(unittest.TestCase):
             result = client.check(path)
             self.assertEqual(result.status, "valid", result.payload)
         self.assertTrue(records)
+
+
+class LlmTraceRecorderTests(unittest.TestCase):
+    def test_records_json_md_summary_and_verifier_feedback(self):
+        sdk = _FakeSdkClient()
+        sdk.chat.completions.create = lambda **kwargs: SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content='{"ok": true}',
+                        reasoning_content="step-by-step check",
+                    )
+                )
+            ],
+            usage=SimpleNamespace(model_dump=lambda: {"prompt_tokens": 11, "completion_tokens": 5}),
+        )
+        cfg = ModelConfig(
+            name="deepseek",
+            provider="deepseek",
+            model_id="deepseek-chat",
+            api_key_env="DEEPSEEK_API_KEY",
+            base_url="https://api.deepseek.com",
+        )
+        raw_client = DeepSeekClient(sdk_client=sdk, model=cfg)
+        with tempfile.TemporaryDirectory() as tmp:
+            trace_dir = Path(tmp) / "llm_trace"
+            recorder = LlmTraceRecorder(trace_dir)
+            traced = recorder.wrap_client(raw_client, provider="deepseek", model_id="deepseek-chat")
+            with recorder.stage_context("plan_intent_contract", attempt=1):
+                reply, usage = traced.chat("sys-p", "usr-p")
+            self.assertEqual(reply, '{"ok": true}')
+            self.assertEqual(usage["reasoning_content"], "step-by-step check")
+            recorder.attach_last_verifier_outcome(status="fail", feedback={"issue": "missing deadlock_free"})
+
+            summary_path = trace_dir / "trace_summary.json"
+            self.assertTrue(summary_path.is_file())
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            self.assertEqual(summary["schema"], "concplan-llm-trace/1")
+            self.assertEqual(summary["total_calls"], 1)
+            self.assertEqual(summary["total_input_tokens"], 11)
+            self.assertEqual(summary["total_output_tokens"], 5)
+            call_entry = summary["calls"][0]
+            jpath = Path(call_entry["json_path"])
+            mpath = Path(call_entry["markdown_path"])
+            self.assertTrue(jpath.is_file() and mpath.is_file())
+            rec_json = json.loads(jpath.read_text(encoding="utf-8"))
+            self.assertEqual(rec_json["verifier_status"], "fail")
+            self.assertEqual(rec_json["reasoning_content"], "step-by-step check")
+            md_txt = mpath.read_text(encoding="utf-8")
+            self.assertIn("## Model Reasoning", md_txt)
+            self.assertIn("## Verifier Feedback", md_txt)
+            self.assertNotIn("sk-", md_txt)
 
 
 if __name__ == "__main__":
