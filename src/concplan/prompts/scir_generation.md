@@ -9,7 +9,7 @@ Output **only** the JSON object.
 ## 1. Core Principles
 
 - **Model concurrency, not business logic.** Represent threads, locks (`Mutex`, `RwLock`), condition variables, semaphores, bounded channels, atomics (with explicit `MemoryOrdering`), and the shared state variables (`Var`) that govern synchronization and invariants.
-- **Follow the Grounded Symbol Table & Explicit Assumptions.** Every worker role, synchronization primitive, bounded `Int` domain (`[lo, hi]`), initial value (`init`), and `domain_types` item declared in `<intent_and_assumptions>` MUST be faithfully reflected in module `"main"` (unless multiple modules are explicitly designed), with `"main::<name>"` FQNs matching `<frozen_contract>`.
+- **Follow the Grounded Symbol Table & Decomposed Subtasks.** Every worker role, synchronization primitive, bounded `Int` domain (`[lo, hi]`), initial value (`init`), `domain_types` item, and decomposed subtask (`T1..Tm`) declared in `<intent_and_assumptions>` MUST be faithfully realized in module `"main"` (with `"main::<name>"` FQNs matching `<frozen_contract>`), implementing every subtask's `intra_task_logic` (via bounded control flow + `seq_hole`s/`TypeHole`s) and `inter_task_protocol` (via locks/channels/condvars/semaphores/atomics).
 - **Delegate sequential work cleanly to `seq_hole` and `TypeDef` (`Hole`).**
   - Put domain-specific sequential updates inside `"seq_hole"` with accurate `reads`, `writes`, `updates_modeled`, `expected_type`, and `"req": ["G..."]` goal tags.
   - Put opaque pure business structs in module `"types"` with `{"Hole": {"description": "...", "req": ["G..."]}}` (rendered to `src/domain.rs` as `TypeHole`s later).

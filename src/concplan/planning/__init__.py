@@ -7,6 +7,7 @@ from .models import (
     PlanBundle,
     ProofSummary,
     ScopeSpec,
+    SubtaskSpec,
     compute_plan_hash,
 )
 from .validator import render_fallback_plan_markdown, validate_plan_markdown
@@ -19,6 +20,7 @@ __all__ = [
     "PlanBundle",
     "ProofSummary",
     "ScopeSpec",
+    "SubtaskSpec",
     "approve_plan",
     "compute_plan_hash",
     "create_plan",

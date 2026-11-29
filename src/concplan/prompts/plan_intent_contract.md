@@ -4,8 +4,9 @@ You translate a user's free-form natural-language concurrency request into ONE J
 1. Structured **Goals** (`G1..Gn`),
 2. **Explicit Assumptions** (`A1..Ak`) resolving unspecified engineering details up front,
 3. Clear **Scope Boundaries** (what is formally model-checked for concurrency vs. deferred to sequential Rust `TypeHole` / `@fn_begin`),
-4. Canonical grounded **Entities** in module `main`, and
-5. A formal ConcIR verification **Contract** (`contract`) whose properties strictly match those goals and entities.
+4. **Decomposed Subtasks** (`T1..Tm`) splitting the design into pure domain-type subtasks and per-role concurrent subtasks with explicit `intra_task_logic` and `inter_task_protocol`,
+5. Canonical grounded **Entities** in module `main`, and
+6. A formal ConcIR verification **Contract** (`contract`) whose properties strictly match those goals and entities.
 
 Output **only** a single valid JSON object. Do NOT output Markdown prose or candidate SCIR code.
 
@@ -73,6 +74,34 @@ If `<previous_intent_contract>` and `<user_revision_feedback>` are provided, app
       { "name": "ReceiptRecord", "kind": "hole", "description": "Pure receipt payload struct" }
     ]
   },
+  "subtasks": [
+    {
+      "id": "T1",
+      "name": "domain_types",
+      "kind": "domain_types",
+      "title": "Pure Domain Structs",
+      "target_types": ["ReceiptRecord"],
+      "target_functions": [],
+      "reads_resources": [],
+      "writes_resources": [],
+      "intra_task_logic": "Define pure ReceiptRecord struct (derive Clone, Debug, Default, PartialEq) and formatting helpers.",
+      "inter_task_protocol": "Owned payload type passed across worker roles with zero internal synchronization.",
+      "goals": ["G2"]
+    },
+    {
+      "id": "T2",
+      "name": "worker_t1",
+      "kind": "concurrent_role",
+      "title": "Worker t1 Transaction Task",
+      "target_types": [],
+      "target_functions": ["main::t1"],
+      "reads_resources": ["counter"],
+      "writes_resources": ["counter"],
+      "intra_task_logic": "Construct ReceiptRecord and increment counter within Int[0..=4] bounds.",
+      "inter_task_protocol": "Acquire lock_a before updating counter; release in LIFO order.",
+      "goals": ["G1"]
+    }
+  ],
   "contract": {
     "name": "short-kebab-name",
     "properties": [ ... ],

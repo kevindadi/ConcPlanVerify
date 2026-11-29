@@ -315,3 +315,82 @@ class VerifiedPlanWorkflowTests(unittest.TestCase):
             static_verifier=CompositeStaticVerifier([AstHolePurityPlugin()]),
         )
         self.assertEqual(e2e_res.status, "verified", e2e_res.error)
+
+    def test_subtask_decomposition_and_step2_to_step1_contract_backtracking(self) -> None:
+        from concplan.planning import IntentContract, SubtaskSpec, render_fallback_plan_markdown
+
+        first_intent = _sample_intent_json(workers=2)
+        revised_intent = _sample_intent_json(workers=2)
+        revised_intent["subtasks"] = [
+            {
+                "id": "T1",
+                "title": "Domain schema and balance state",
+                "kind": "domain_types",
+                "target_role": "shared_domain",
+                "intra_task_logic": "Define account state and balance bounds",
+                "inter_task_protocol": "Shared via SafeLock<i32> handles to workers",
+                "depends_on": [],
+                "goals": ["G1"],
+            },
+            {
+                "id": "T2",
+                "title": "Worker 1 ordered transfer",
+                "kind": "concurrent_role",
+                "target_role": "worker_1",
+                "intra_task_logic": "Acquire lock a then b, debit a and credit b",
+                "inter_task_protocol": "Respect global lock order a < b",
+                "depends_on": ["T1"],
+                "goals": ["G1"],
+            },
+            {
+                "id": "T3",
+                "title": "Worker 2 ordered transfer",
+                "kind": "concurrent_role",
+                "target_role": "worker_2",
+                "intra_task_logic": "Acquire lock a then b, debit a and credit b",
+                "inter_task_protocol": "Respect global lock order a < b",
+                "depends_on": ["T1"],
+                "goals": ["G1"],
+            },
+        ]
+
+        # Ensure fallback subtasks derive automatically when omitted, and explicit subtasks preserve order.
+        default_ic = IntentContract.from_raw(first_intent, source_nl="Two workers")
+        self.assertGreaterEqual(len(default_ic.subtasks), 1)
+        self.assertTrue(all(isinstance(s, SubtaskSpec) for s in default_ic.subtasks))
+
+        seen_intent_prompts: list[str] = []
+
+        class RecordingIntentProvider:
+            def __init__(self) -> None:
+                self._responses = [json.dumps(first_intent), json.dumps(revised_intent)]
+
+            def propose(self, req: object) -> object:
+                from concplan.core.providers import CandidateResponse
+
+                seen_intent_prompts.append(getattr(req, "requirements", ""))
+                return CandidateResponse(text=self._responses.pop(0), source="scripted", provider="scripted")
+
+        bundle = create_plan(
+            "Two workers transfer balance safely",
+            client=self.client,
+            out_dir=self.root / "backtrack-plan",
+            intent_provider=RecordingIntentProvider(),
+            scir_provider=ScriptedProvider(
+                [
+                    {"text": json.dumps({"unrealizable": {"reason": "Contract goals require lock relaxation"}})},
+                    {"text": json.dumps(_sample_scir(reverse_w2_locks=False))},
+                ]
+            ),
+            blueprint_provider=ScriptedProvider([{"text": "# short invalid"}]),
+            max_replan_rounds=1,
+            enable_deterministic_repair=False,
+        )
+
+        self.assertEqual(len(seen_intent_prompts), 2)
+        self.assertIn("<contract_backtrack_feedback>", seen_intent_prompts[1])
+        self.assertIn("Contract goals require lock relaxation", seen_intent_prompts[1])
+        self.assertEqual(bundle.proof_summary.repair_mode, "contract_backtrack")
+        self.assertEqual([s.id for s in bundle.intent.subtasks], ["T1", "T2", "T3"])
+        self.assertIn("Subtask Decomposition & Stepwise Refinement Plan", bundle.plan_md)
+        self.assertIn("`T2`", bundle.plan_md)

@@ -30,6 +30,7 @@ You are given:
    - **`### Formally Verified Concurrency Scope`**: bullet list of modeled behaviors and invariants.
    - **`### Deferred Sequential Scope (@fn_begin & TypeHole)`**: bullet list of domain structs/computations deferred to Safe Rust implementation (verified later via `O1` purity + `O3` data-guard checks).
    - **`### Explicit Default Assumptions (Assumptions First)`**: Markdown table with columns `ID`, `Dimension`, `Adopted Default`, `Rationale`, and `How to Change`.
+   - **`### Subtask Decomposition & Refinement Plan`**: Markdown table listing each decomposed subtask `T1..Tm` (`ID`, `Kind`, `Targets`, `Intra-Task Logic`, `Inter-Task Protocol`, and verification status).
 5. **`## 3. Logical Concurrency Architecture`**
    Include a valid ` ```mermaid ` `flowchart LR` (or `flowchart TD`) diagram depicting:
    - Entry & worker threads (`main`, `t1`, `t2`, ...),

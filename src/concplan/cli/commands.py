@@ -97,6 +97,7 @@ def _plan_summary_payload(bundle: PlanBundle) -> dict[str, Any]:
         "proof_summary": bundle.proof_summary.as_dict(),
         "goals": [g.as_dict() for g in bundle.intent.goals],
         "assumptions": [a.as_dict() for a in bundle.intent.assumptions],
+        "subtasks": [s.as_dict() for s in bundle.intent.subtasks],
         "revision_history": list(bundle.revision_history),
     }
 

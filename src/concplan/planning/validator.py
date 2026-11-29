@@ -116,6 +116,21 @@ def render_fallback_plan_markdown(
             f"| `{a.id}` | `{a.dimension}` | {a.assumption} | {a.rationale or '-'} | {a.override_hint or '-'} |"
         )
 
+    if intent.subtasks:
+        lines += [
+            "",
+            "### Subtask Decomposition & Stepwise Refinement Plan",
+            "",
+            "| Subtask | Kind | Targets | Intra-Task Logic | Inter-Task Protocol | Status |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+        for st in intent.subtasks:
+            targets = ", ".join(st.target_types + st.target_functions) or "-"
+            lines.append(
+                f"| `{st.id}` ({st.title}) | `{st.kind}` | `{targets}` | "
+                f"{st.intra_task_logic or '-'} | {st.inter_task_protocol or '-'} | Verified (`{proof.status}`) |"
+            )
+
     lines += [
         "",
         "## 3. Logical Concurrency Architecture",

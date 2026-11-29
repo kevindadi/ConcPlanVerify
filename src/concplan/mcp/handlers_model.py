@@ -92,6 +92,7 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             "proof_summary": bundle.proof_summary.as_dict(),
             "goals": [g.as_dict() for g in bundle.intent.goals],
             "assumptions": [a.as_dict() for a in bundle.intent.assumptions],
+            "subtasks": [s.as_dict() for s in bundle.intent.subtasks],
             "plan_md": bundle.plan_md,
         }
 
@@ -118,6 +119,7 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             "plan_md_path": bundle.plan_md_path,
             "llm_trace_dir": bundle.llm_trace_dir,
             "proof_summary": bundle.proof_summary.as_dict(),
+            "subtasks": [s.as_dict() for s in bundle.intent.subtasks],
             "revision_history": list(bundle.revision_history),
             "plan_md": bundle.plan_md,
         }
