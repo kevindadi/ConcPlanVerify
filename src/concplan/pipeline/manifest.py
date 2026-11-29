@@ -60,6 +60,7 @@ class E2EResult:
     modular_reports: dict[str, Any] | None = None
     req_net_check: dict[str, Any] | None = None
     design_refinement: dict[str, Any] | None = None
+    subtask_reports: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
 
     @property
@@ -93,6 +94,8 @@ class E2EResult:
             out["req_net_check"] = self.req_net_check
         if self.design_refinement is not None:
             out["design_refinement"] = self.design_refinement
+        if self.subtask_reports:
+            out["subtask_reports"] = list(self.subtask_reports)
         if self.plan_dir is not None:
             out["plan_dir"] = self.plan_dir
         if self.llm_trace_dir is not None:
@@ -118,6 +121,7 @@ def build_traceability_manifest(
     nl_explanations: dict[str, Any] | None = None,
     req_net_check: dict[str, Any] | None = None,
     design_refinement: dict[str, Any] | None = None,
+    subtask_reports: list[dict[str, Any]] | None = None,
     client: ConcirClient | None = None,
 ) -> dict[str, Any]:
     """Assemble ``concir-traceability-manifest/1`` linking clauses -> contract -> CIR -> holes -> Rust -> verdicts."""
@@ -437,4 +441,6 @@ def build_traceability_manifest(
         out_manifest["req_net_check"] = req_net_check
     if design_refinement is not None:
         out_manifest["design_refinement"] = design_refinement
+    if subtask_reports:
+        out_manifest["subtask_refinement"] = list(subtask_reports)
     return out_manifest

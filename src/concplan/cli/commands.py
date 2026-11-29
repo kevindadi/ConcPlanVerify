@@ -323,6 +323,7 @@ def main(argv: list[str] | None = None) -> int:
                 modular_refinement=args.modular_refinement,
                 focus_modules=args.focus_module,
                 codegen_mode=args.codegen_mode,
+                taskwise=False if args.monolithic_fill else None,
             )
             payload = result.as_dict()
             if args.report:
@@ -376,6 +377,7 @@ def main(argv: list[str] | None = None) -> int:
                 focus_modules=args.focus_module,
                 codegen_mode=args.codegen_mode,
                 no_por=args.no_por,
+                taskwise=False if args.monolithic_fill else None,
             )
             payload = result.as_dict()
             if args.report:

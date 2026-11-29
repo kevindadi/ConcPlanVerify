@@ -79,7 +79,7 @@ def _extract_anchor_shared_preamble(main_rs: str) -> str:
         return ""
     preamble: list[str] = []
     for ln in main_rs.splitlines():
-        if re.match(r"^(?:#\[[^\]]*\]\s*)*pub(?:\([^)]*\))?\s+mod\s+", ln.strip()):
+        if re.match(r"^(?:#\[[^\]]*\]\s*)*pub(?:\([^)]*\))?\s+mod\s+\w+\s*\{", ln.strip()):
             # Stop right before the module body (`pub(crate) mod main {`), keeping trailing attributes off.
             while preamble and preamble[-1].strip().startswith("#["):
                 preamble.pop()
@@ -234,10 +234,15 @@ def build_hole_repair_prompt(
     violations: list[StaticViolation],
     *,
     context_lines: int = 8,
+    verified_domain_rs: str | None = None,
 ) -> str:
     """Build a Loop B repair prompt targeting ONLY the offending hole(s)."""
     base = build_hole_fill_prompt(
-        skeleton_dir, requirements, hole_ids=offending_holes, context_lines=context_lines
+        skeleton_dir,
+        requirements,
+        hole_ids=offending_holes,
+        context_lines=context_lines,
+        verified_domain_rs=verified_domain_rs,
     )
     relevant_violations = [
         v.as_dict() for v in violations if v.hole_id in offending_holes or v.hole_id is None

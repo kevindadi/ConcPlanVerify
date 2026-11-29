@@ -139,6 +139,7 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             codegen_mode=str(args.get("codegen_mode") or "anchor"),
             modular_refinement=bool(args.get("modular_refinement", False)),
             run_dynamic_conform=bool(args.get("run_dynamic_conform", False)),
+            taskwise=args.get("taskwise"),
         )
         return res.as_dict()
 
@@ -396,6 +397,7 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
                     "codegen_mode": {"type": "string", "enum": ["anchor", "mechanical"], "default": "anchor"},
                     "modular_refinement": {"type": "boolean", "default": False},
                     "run_dynamic_conform": {"type": "boolean", "default": False},
+                    "taskwise": {"type": "boolean"},
                 },
                 "required": ["plan_dir"],
                 "additionalProperties": False,
