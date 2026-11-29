@@ -14,7 +14,6 @@ from .models import (
     ContractExplanation,
     SanityCheckReport,
     SanityIssue,
-    StructuredRequirements,
 )
 
 # Schema vocabulary constants matching backends/concir + unipn::analysis::temporal.
@@ -125,12 +124,16 @@ def _resolve_client(client: ConcirClient | None = None) -> ConcirClient:
     return cached
 
 
-def _req_payload(requirements: StructuredRequirements | dict[str, Any] | None) -> dict[str, Any] | None:
-    if requirements is None:
+def _req_payload(validation_context: Any | None) -> dict[str, Any] | None:
+    if validation_context is None:
         return None
-    if isinstance(requirements, StructuredRequirements):
-        return requirements.as_dict()
-    return requirements
+    if hasattr(validation_context, "to_validation_context") and callable(validation_context.to_validation_context):
+        return validation_context.to_validation_context()
+    if hasattr(validation_context, "as_dict") and callable(validation_context.as_dict):
+        return validation_context.as_dict()
+    if isinstance(validation_context, dict):
+        return validation_context
+    return None
 
 
 def _normalize_contract_for_explain(contract: dict[str, Any]) -> dict[str, Any]:
@@ -147,17 +150,17 @@ def _normalize_contract_for_explain(contract: dict[str, Any]) -> dict[str, Any]:
 
 def validate_contract_sanity(
     contract: dict[str, Any],
-    requirements: StructuredRequirements | dict[str, Any] | None = None,
+    validation_context: Any | None = None,
     *,
     strict_entities: bool = True,
     require_non_vacuous: bool = True,
     client: ConcirClient | None = None,
 ) -> SanityCheckReport:
-    """Delegate schema, grounding, clause verifiability, and vacuity validation to ``concir-backend``."""
+    """Delegate schema, grounding, goal verifiability, and vacuity validation to ``concir-backend``."""
     resolved = _resolve_client(client)
     res = resolved.validate_contract(
         contract,
-        requirements=_req_payload(requirements),
+        requirements=_req_payload(validation_context),
         strict_entities=strict_entities,
         require_non_vacuous=require_non_vacuous,
         normalize=False,
