@@ -4,6 +4,7 @@ from .concir_client import ConcirClient, ConcirIdentity, ConcirResult
 from .env import load_dotenv
 from .json_utils import exclusive_run_dir, extract_json, sha256_bytes, sha256_file, sha256_text, write_json
 from .llm import DeepSeekClient, LlmClient, LlmError, QwenClient, create_llm_client, default_base_url
+from .llm_trace import LlmCallRecord, LlmTraceRecorder, TracedLlmClient
 from .models import Consumption, ModelConfig, normalize_token_usage
 from .prompts import (
     ACTIVE_PROMPT_ASSETS,
@@ -62,9 +63,11 @@ __all__ = [
     "DeepSeekClient",
     "HOLE_REPAIR_ASSET",
     "LOCAL_REVISION_ASSET",
+    "LlmCallRecord",
     "LlmCandidateProvider",
     "LlmClient",
     "LlmError",
+    "LlmTraceRecorder",
     "ModelConfig",
     "NL_TO_CLAUSES_ASSET",
     "QwenClient",
@@ -73,6 +76,7 @@ __all__ = [
     "ScriptedProvider",
     "ToolchainConfig",
     "ToolchainError",
+    "TracedLlmClient",
     "anchor_synthesis_system_prompt",
     "build_check_feedback",
     "build_explore_feedback",
