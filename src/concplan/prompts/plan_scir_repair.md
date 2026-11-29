@@ -7,7 +7,7 @@ Analyze the exact root cause in `<verification_feedback>` and produce ONE repair
 ## Causal Diagnosis Guide
 
 1. **Static Check / Lowering Diagnostics (`stage == "check"` or `"lower"`):**
-   - Fix malformed expressions (must be strings like `"bal >= 5"`, never JSON objects), missing `protection` entries, unprotected `Var` reads/writes outside `lock_guard` / `rwlock_*_guard`, mismatched types, or missing `return`.
+   - Fix malformed expressions (must be strings like `"bal >= 5"`, never JSON objects), missing `protection` entries, unprotected `Var` reads/writes/`if_else`/`while_loop` conditions outside `lock_guard` / `rwlock_*_guard` (`E309`: move the `Var` access or `if_else` check INSIDE `lock_guard`), local variables mistakenly listed in `seq_hole.reads/writes` (`E101`: remove local names from `seq_hole` footprints), mismatched types, or missing `return`.
 2. **Lock-Order Deadlock (`lock_order_deadlock` / `cross_module_lock_cycle`):**
    - Inspect `causal_trace` / `lock_order_edges` to find the cycle (e.g. `t1` acquires `A -> B` while `t2` acquires `B -> A`). Enforce a single canonical global lock acquisition order (or combine tightly coupled shared variables under one cohesive `Mutex` if design allows).
 3. **Lost Wakeup / Starvation / Partial Deadlock (`lost_wakeup`, `wake_starvation`, `liveness_cycle`):**

@@ -7,7 +7,9 @@ All examples under `examples/<name>/` use the **NL-Only Verified Plan Mode** (`s
 | Example | Domain | Entry File | Summary |
 | :--- | :--- | :--- | :--- |
 | `account_transfer` | fintech / lock-ordering | [spec.md](account_transfer/spec.md) | Atomic cross-account transfers with lock ordering and balance conservation |
+| `batch_barrier` | parallel-compute / condvar-barrier | [spec.md](batch_barrier/spec.md) | Two-stage parallel workers synchronizing cleanly at a phase gate |
 | `config_cache` | concurrent-cache / rwlock | [spec.md](config_cache/spec.md) | Concurrent read-mostly config cache with atomic updates |
+| `connection_pool` | resource-pool / bounded-semaphore | [spec.md](connection_pool/spec.md) | Bounded concurrent connection lease manager with capacity and leak safety |
 | `task_handoff` | messaging / bounded-channel | [spec.md](task_handoff/spec.md) | Bounded producer-consumer handoff with clean shutdown |
 | `visit_counter` | telemetry / synchronized-counter | [spec.md](visit_counter/spec.md) | Exact concurrent counter without lost updates |
 

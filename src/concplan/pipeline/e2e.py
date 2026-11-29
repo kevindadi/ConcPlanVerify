@@ -40,9 +40,10 @@ from ..core.providers import CandidateProvider, CandidateRequest, LlmCandidatePr
 from ..formalize import explain_contract_data
 from ..model_verify.runner import verify_model_candidate
 from ..model_verify.triage import triage_verification_failure, try_deterministic_lock_repair
-from ..planning import PlanBundle, approve_plan, create_plan, revise_plan
+from ..planning import PlanBundle, SubtaskSpec, approve_plan, create_plan, revise_plan
 from .fill_prompts import build_hole_fill_prompt, build_hole_repair_prompt, parse_hole_reply
 from .manifest import E2EResult, EscalationEvent, build_traceability_manifest
+from .subtask_refiner import run_stepwise_subtask_refinement
 
 
 def _default_hole_llm_client(
@@ -135,6 +136,8 @@ def _run_stage3_4_epoch(
     miri_seeds: int,
     result: E2EResult,
     recorder: LlmTraceRecorder,
+    subtasks: list[SubtaskSpec] | None = None,
+    taskwise: bool | None = None,
 ) -> tuple[str, str | None, EscalationEvent | None, dict[str, Any] | None, StaticVerificationReport | None]:
     """Execute Stage 3 (skeleton codegen + hole fill) and Stage 4 (static verify + Loop B)."""
     skeleton_dir = epoch_dir / "skeleton"
@@ -158,7 +161,33 @@ def _run_stage3_4_epoch(
     escalate_now: EscalationEvent | None = None
     last_codegen_filled: dict[str, Any] | None = None
 
-    if all_hole_entries:
+    eff_taskwise = bool(taskwise) if taskwise is not None else isinstance(hole_prov, LlmCandidateProvider)
+
+    if all_hole_entries and eff_taskwise:
+        sw_status, sw_err, sw_esc, sw_cg, sw_fills = run_stepwise_subtask_refinement(
+            epoch=epoch,
+            skeleton_dir=skeleton_dir,
+            filled_dir=filled_dir,
+            requirements=requirements,
+            contract=contract,
+            last_verified_text=last_verified_text,
+            subtasks=subtasks,
+            all_hole_entries=all_hole_entries,
+            hole_prov=hole_prov,
+            verifier=verifier,
+            max_hole_rounds=max_hole_rounds,
+            result=result,
+            recorder=recorder,
+            propose_fn=_propose_hole_traced,
+        )
+        current_fills = sw_fills
+        if sw_cg is not None:
+            last_codegen_filled = sw_cg
+        if sw_status != "ok":
+            result.fills = dict(current_fills)
+            return sw_status, sw_err, sw_esc, last_codegen_filled, None
+        cmap_path = filled_dir / "codegen_filled.json"
+    elif all_hole_entries:
         prompt_text = build_hole_fill_prompt(skeleton_dir, requirements)
         hole_req = CandidateRequest(
             requirements=prompt_text,
@@ -448,6 +477,7 @@ def build_approved_plan(
     focus_modules: list[str] | None = None,
     codegen_fn: Callable[[Path, Path], dict[str, Any]] | None = None,
     codegen_mode: str = "anchor",
+    taskwise: bool | None = None,
     intent_provider: CandidateProvider | None = None,
     scir_provider: CandidateProvider | None = None,
     repair_provider: CandidateProvider | None = None,
@@ -539,6 +569,7 @@ def build_approved_plan(
                 "proof_summary": active_plan.proof_summary.as_dict(),
             },
             nl_explanations=active_plan.contract_explanation,
+            subtask_reports=result.subtask_reports,
             client=client,
         )
         manifest_path = write_json(run_dir / "traceability_manifest.json", manifest)
@@ -589,6 +620,8 @@ def build_approved_plan(
             miri_seeds=miri_seeds,
             result=result,
             recorder=recorder,
+            subtasks=active_plan.intent.subtasks,
+            taskwise=taskwise,
         )
         if cg_filled is not None:
             last_codegen_filled = cg_filled
@@ -660,6 +693,7 @@ def run_e2e_pipeline(
     enable_deterministic_repair: bool = True,
     codegen_mode: str = "anchor",
     no_por: bool = False,
+    taskwise: bool | None = None,
 ) -> E2EResult:
     """Run one-shot E2E verification.
 
@@ -716,6 +750,7 @@ def run_e2e_pipeline(
             focus_modules=focus_modules,
             codegen_fn=codegen_fn,
             codegen_mode=codegen_mode,
+            taskwise=taskwise,
             intent_provider=intent_provider,
             scir_provider=scir_provider or cir_provider,
             repair_provider=repair_provider,
@@ -805,6 +840,7 @@ def run_e2e_pipeline(
             nl_explanations=nl_explanations_dict,
             req_net_check=result.req_net_check,
             design_refinement=result.design_refinement,
+            subtask_reports=result.subtask_reports,
             client=client,
         )
         manifest_path = write_json(run_dir / "traceability_manifest.json", manifest)
@@ -1011,6 +1047,8 @@ def run_e2e_pipeline(
             miri_seeds=miri_seeds,
             result=result,
             recorder=recorder,
+            subtasks=None,
+            taskwise=taskwise,
         )
         if cg_filled is not None:
             last_codegen_filled = cg_filled

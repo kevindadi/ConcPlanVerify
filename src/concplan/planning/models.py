@@ -130,6 +130,111 @@ class ScopeSpec:
 
 
 @dataclass
+class SubtaskSpec:
+    """One decomposed verification and code-refinement subtask (`T1..Tm`)."""
+
+    id: str
+    name: str
+    kind: str = "concurrent_role"  # domain_types | concurrent_role | coordinator
+    title: str = ""
+    module: str = "main"
+    target_types: list[str] = field(default_factory=list)
+    target_functions: list[str] = field(default_factory=list)
+    reads_resources: list[str] = field(default_factory=list)
+    writes_resources: list[str] = field(default_factory=list)
+    intra_task_logic: str = ""
+    inter_task_protocol: str = ""
+    goals: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.id = str(self.id).strip() or "T1"
+        self.name = str(self.name).strip() or self.id.lower()
+        self.kind = str(self.kind or "concurrent_role").strip().lower()
+        if not self.title:
+            self.title = self.name.replace("_", " ").title()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "kind": self.kind,
+            "title": self.title,
+            "module": self.module,
+            "target_types": list(self.target_types),
+            "target_functions": list(self.target_functions),
+            "reads_resources": list(self.reads_resources),
+            "writes_resources": list(self.writes_resources),
+            "intra_task_logic": self.intra_task_logic,
+            "inter_task_protocol": self.inter_task_protocol,
+            "goals": list(self.goals),
+        }
+
+    @classmethod
+    def from_raw(cls, raw: Any, *, fallback_index: int = 1) -> "SubtaskSpec":
+        if isinstance(raw, cls):
+            return raw
+        if not isinstance(raw, dict):
+            raise ValueError(f"invalid subtask entry: {raw!r}")
+        tid = str(raw.get("id") or f"T{fallback_index}").strip()
+        name = str(raw.get("name") or tid.lower()).strip()
+        return cls(
+            id=tid,
+            name=name,
+            kind=str(raw.get("kind") or "concurrent_role").strip().lower(),
+            title=str(raw.get("title") or name.replace("_", " ").title()).strip(),
+            module=str(raw.get("module") or "main").strip() or "main",
+            target_types=[str(x).strip() for x in (raw.get("target_types") or []) if str(x).strip()],
+            target_functions=[str(x).strip() for x in (raw.get("target_functions") or []) if str(x).strip()],
+            reads_resources=[str(x).strip() for x in (raw.get("reads_resources") or []) if str(x).strip()],
+            writes_resources=[str(x).strip() for x in (raw.get("writes_resources") or []) if str(x).strip()],
+            intra_task_logic=str(raw.get("intra_task_logic") or "").strip(),
+            inter_task_protocol=str(raw.get("inter_task_protocol") or "").strip(),
+            goals=[str(x).strip() for x in (raw.get("goals") or []) if str(x).strip()],
+        )
+
+
+def _derive_default_subtasks(entities: GroundedEntities, goals: list[GoalItem]) -> list[SubtaskSpec]:
+    subtasks: list[SubtaskSpec] = []
+    idx = 1
+    if entities.domain_types:
+        dt_names = [dt.name for dt in entities.domain_types]
+        subtasks.append(
+            SubtaskSpec(
+                id=f"T{idx}",
+                name="domain_types",
+                kind="domain_types",
+                title="Pure Domain Data Types",
+                module="main",
+                target_types=dt_names,
+                intra_task_logic="Define pure domain structs with Send + Sync + Clone + Default + 'static and helper methods.",
+                inter_task_protocol="Shared immutable/owned payload definitions used by worker roles; zero internal locks.",
+                goals=[g.id for g in goals if not g.verifiable] or [g.id for g in goals[:1]],
+            )
+        )
+        idx += 1
+    verifiable_goals = [g.id for g in goals if g.verifiable] or [g.id for g in goals[:1]]
+    for role in entities.roles:
+        fn_fqn = role if "::" in role else f"main::{role}"
+        subtasks.append(
+            SubtaskSpec(
+                id=f"T{idx}",
+                name=role.split("::")[-1],
+                kind="concurrent_role",
+                title=f"Worker Role `{role}`",
+                module="main",
+                target_functions=[fn_fqn],
+                reads_resources=list(entities.resources),
+                writes_resources=list(entities.resources),
+                intra_task_logic=f"Execute sequential updates and return cleanly inside `{fn_fqn}`.",
+                inter_task_protocol="Follow global lock acquisition ordering and verified synchronization handshakes.",
+                goals=verifiable_goals,
+            )
+        )
+        idx += 1
+    return subtasks
+
+
+@dataclass
 class IntentContract:
     """Compressed Stage 1 output: NL -> Goals, Explicit Assumptions, Scope, Entities & Contract."""
 
@@ -140,6 +245,7 @@ class IntentContract:
     scope: ScopeSpec
     entities: GroundedEntities
     contract: dict[str, Any]
+    subtasks: list[SubtaskSpec] = field(default_factory=list)
     source_nl: str = ""
     schema: str = "concplan-intent-contract/1"
 
@@ -184,6 +290,14 @@ class IntentContract:
         if self.entities.domain_types:
             dts = [f"{dt.name} ({dt.kind}: {dt.description})" for dt in self.entities.domain_types]
             lines.append(f"- Domain Types: {', '.join(dts)}")
+        if self.subtasks:
+            lines += ["", "## Decomposed Subtasks"]
+            for st in self.subtasks:
+                targets = ", ".join(st.target_types + st.target_functions) or "unspecified"
+                lines.append(
+                    f"- **{st.id}** (`{st.kind}`, targets={targets}): "
+                    f"intra=`{st.intra_task_logic or 'n/a'}`; inter=`{st.inter_task_protocol or 'n/a'}`"
+                )
         lines.append("")
         return "\n".join(lines)
 
@@ -196,6 +310,7 @@ class IntentContract:
             "assumptions": [a.as_dict() for a in self.assumptions],
             "scope": self.scope.as_dict(),
             "entities": self.entities.as_dict(),
+            "subtasks": [st.as_dict() for st in self.subtasks],
             "contract": copy.deepcopy(self.contract),
             "source_nl": self.source_nl,
         }
@@ -216,6 +331,12 @@ class IntentContract:
         ]
         scope = ScopeSpec.from_raw(raw.get("scope") or {})
         entities = GroundedEntities.from_raw(raw.get("entities") or {})
+        subtasks = [
+            SubtaskSpec.from_raw(item, fallback_index=i)
+            for i, item in enumerate(raw.get("subtasks") or [], start=1)
+        ]
+        if not subtasks:
+            subtasks = _derive_default_subtasks(entities, goals)
         contract = raw.get("contract")
         if not isinstance(contract, dict):
             raise ValueError("intent_contract JSON missing object field 'contract'")
@@ -229,6 +350,7 @@ class IntentContract:
             scope=scope,
             entities=entities,
             contract=contract_copy,
+            subtasks=subtasks,
             source_nl=source_nl or str(raw.get("source_nl") or ""),
         )
 

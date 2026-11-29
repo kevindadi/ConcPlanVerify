@@ -30,8 +30,11 @@ def _extract_anchor_slice(text: str, anchor_id: str, rng: dict[str, Any] | None)
     return None, 1
 
 
-def _has_field_mutation(line: str, field: str) -> bool:
-    if not field or not re.search(rf"\b{re.escape(field)}\b", line):
+def _has_field_mutation(line: str, field: str, guard_aliases: tuple[str, ...] = ()) -> bool:
+    matched = bool(field and re.search(rf"\b(?:r_[A-Za-z0-9_]+__)?{re.escape(field)}\b", line))
+    if not matched and guard_aliases:
+        matched = any(re.search(rf"\*\s*{re.escape(g)}\b", line) for g in guard_aliases)
+    if not matched:
         return False
     if any(op in line for op in ("+=", "-=", "*=", "/=")):
         return True
@@ -47,7 +50,19 @@ def _has_field_mutation(line: str, field: str) -> bool:
 def o3_polarity_matches(code_slice: str, field: str, modeled_expr: str) -> bool:
     """Verify field mutation and operation polarity against modeled SCIR update expression."""
     stripped = strip_rust_comments_and_literals(code_slice)
-    relevant = [ln.strip() for ln in stripped.splitlines() if ln.strip() and _has_field_mutation(ln, field)]
+    guard_aliases = tuple(
+        dict.fromkeys(
+            re.findall(
+                rf"\blet\s+(?:mut\s+)?(\w+)\s*=\s*[^;]*\b(?:r_[A-Za-z0-9_]+__)?{re.escape(field)}\b",
+                stripped,
+            )
+        )
+    )
+    relevant = [
+        ln.strip()
+        for ln in stripped.splitlines()
+        if ln.strip() and _has_field_mutation(ln, field, guard_aliases)
+    ]
     if not relevant:
         return False
 
@@ -81,6 +96,9 @@ class O3DataGuardPlugin:
 
     name = "o3_data_guard"
 
+    def __init__(self, target_anchors: set[str] | None = None) -> None:
+        self.target_anchors = set(target_anchors) if target_anchors is not None else None
+
     def verify(
         self,
         *,
@@ -90,6 +108,7 @@ class O3DataGuardPlugin:
         contract_path: Path | None = None,
         codegen_map_path: Path | None = None,
         fills: dict[str, str] | None = None,
+        target_anchors: set[str] | None = None,
     ) -> StaticVerificationReport:
         del spec_path, contract_path, fills
         skeleton = Path(skeleton_dir).expanduser().resolve()
@@ -129,11 +148,16 @@ class O3DataGuardPlugin:
 
         violations: list[StaticViolation] = []
         file_cache: dict[str, str | None] = {}
+        eff_targets = set(target_anchors) if target_anchors is not None else self.target_anchors
+        checked_count = 0
 
         for ob in obligations:
             if not isinstance(ob, dict):
                 continue
             anchor_id = str(ob.get("anchor_id") or "")
+            if eff_targets is not None and anchor_id not in eff_targets:
+                continue
+            checked_count += 1
             target_field = str(ob.get("target_field") or "")
             expr = str(ob.get("expr") or "")
             sid = ob.get("sid")
@@ -188,5 +212,5 @@ class O3DataGuardPlugin:
             plugin=self.name,
             violations=violations,
             checks={"data_guards": not violations},
-            metadata={"checked_obligations": len(obligations)},
+            metadata={"checked_obligations": checked_count},
         )

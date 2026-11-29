@@ -844,6 +844,23 @@ class SpnMirRefinementAndLockbudPluginTests(unittest.TestCase):
             )
             self.assertEqual(purity.verify(skeleton_dir=skel, filled_dir=bad_unsafe).status, "fail_hole")
 
+            # 4. Un-grouped Mutex<i64> guard deref (`let mut g = shared.r_main__cnt.lock().unwrap(); *g = *g + 1;`) passes O3DataGuardPlugin.
+            from concplan.code_verify.o3_data_guard import o3_polarity_matches
+            self.assertTrue(
+                o3_polarity_matches(
+                    "let mut guard = shared.r_main__submitted.lock().unwrap();\n*guard = *guard + 1;",
+                    "submitted",
+                    "(submitted + 1)",
+                )
+            )
+            self.assertFalse(
+                o3_polarity_matches(
+                    "let mut guard = shared.r_main__submitted.lock().unwrap();\n*guard = *guard - 1;",
+                    "submitted",
+                    "(submitted + 1)",
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

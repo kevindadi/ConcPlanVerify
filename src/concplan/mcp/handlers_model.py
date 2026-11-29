@@ -92,6 +92,7 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             "proof_summary": bundle.proof_summary.as_dict(),
             "goals": [g.as_dict() for g in bundle.intent.goals],
             "assumptions": [a.as_dict() for a in bundle.intent.assumptions],
+            "subtasks": [s.as_dict() for s in bundle.intent.subtasks],
             "plan_md": bundle.plan_md,
         }
 
@@ -118,6 +119,7 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             "plan_md_path": bundle.plan_md_path,
             "llm_trace_dir": bundle.llm_trace_dir,
             "proof_summary": bundle.proof_summary.as_dict(),
+            "subtasks": [s.as_dict() for s in bundle.intent.subtasks],
             "revision_history": list(bundle.revision_history),
             "plan_md": bundle.plan_md,
         }
@@ -137,6 +139,7 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             codegen_mode=str(args.get("codegen_mode") or "anchor"),
             modular_refinement=bool(args.get("modular_refinement", False)),
             run_dynamic_conform=bool(args.get("run_dynamic_conform", False)),
+            taskwise=args.get("taskwise"),
         )
         return res.as_dict()
 
@@ -394,6 +397,7 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
                     "codegen_mode": {"type": "string", "enum": ["anchor", "mechanical"], "default": "anchor"},
                     "modular_refinement": {"type": "boolean", "default": False},
                     "run_dynamic_conform": {"type": "boolean", "default": False},
+                    "taskwise": {"type": "boolean"},
                 },
                 "required": ["plan_dir"],
                 "additionalProperties": False,

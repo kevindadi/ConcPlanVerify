@@ -74,6 +74,147 @@ def _inject_toolchain_runtime_env(env: dict[str, str], toolchain: str | None) ->
         env[ld_key] = f"{lib_dir}{path_sep}{env.get(ld_key, '')}"
 
 
+def _sanitize_ident(name: str) -> str:
+    return "".join(ch if ch.isalnum() else "_" for ch in (name or ""))
+
+
+def attribute_rustc_errors_to_holes(
+    combined_output: str,
+    *,
+    plugin_name: str,
+    hole_ranges: dict[str, dict[str, Any]],
+    hole_meta: dict[str, dict[str, Any]],
+    fn_hole_ranges: dict[str, dict[str, Any]] | None = None,
+    fn_hole_meta: dict[str, dict[str, Any]] | None = None,
+    type_hole_ranges: dict[str, dict[str, Any]] | None = None,
+    type_hole_meta: dict[str, dict[str, Any]] | None = None,
+) -> list[StaticViolation]:
+    """Attribute rustc errors to ``h*`` / ``fn_*`` / ``th*`` via spans first, then symbol names."""
+    fn_hole_ranges = fn_hole_ranges or {}
+    fn_hole_meta = fn_hole_meta or {}
+    type_hole_ranges = type_hole_ranges or {}
+    type_hole_meta = type_hole_meta or {}
+    stderr_tail = (combined_output or "").strip()[-1500:]
+    compile_violations: list[StaticViolation] = []
+    seen_spans: set[tuple[str, int, int, str]] = set()
+    attributed_holes: set[str] = set()
+
+    for m in RUSTC_ERROR_SPAN_RE.finditer(combined_output):
+        rel_file = m.group(1).replace("\\", "/")
+        line_no = int(m.group(2))
+        col_no = int(m.group(3))
+        rust_span = f"{rel_file}:{line_no}:{col_no}"
+        hid, sid, reqs = attribute_span_to_hole(
+            rust_span,
+            hole_ranges,
+            hole_meta,
+            fn_hole_ranges=fn_hole_ranges,
+            fn_hole_meta=fn_hole_meta,
+            type_hole_ranges=type_hole_ranges,
+            type_hole_meta=type_hole_meta,
+        )
+        if hid is None:
+            continue
+        key = (rel_file, line_no, col_no, hid)
+        if key in seen_spans:
+            continue
+        seen_spans.add(key)
+        attributed_holes.add(hid)
+        compile_violations.append(
+            StaticViolation(
+                plugin=plugin_name,
+                obligation="O1_purity",
+                kind="compile_error_in_hole",
+                message=f"rustc compile error inside hole '{hid}' at {rust_span}: {stderr_tail}",
+                hole_id=hid,
+                sid=sid,
+                req_clauses=reqs,
+                rust_span=rust_span,
+            )
+        )
+
+    # Pass 2: Attribute errors raised on skeleton assertions (e.g. `assert_domain_bounds::<TypeName>()`)
+    # or outside marked span back to the referenced TypeHole / FnHole symbol.
+    error_chunks = [
+        chunk.strip()
+        for chunk in re.split(r"(?m)^(?=error(?:\[E\d+\])?:)", combined_output)
+        if chunk.strip().startswith("error")
+    ] or ([combined_output] if combined_output.strip() else [])
+
+    for chunk in error_chunks:
+        chunk_has_hole_span = False
+        for m in RUSTC_ERROR_SPAN_RE.finditer(chunk):
+            rel_file = m.group(1).replace("\\", "/")
+            rust_span = f"{rel_file}:{int(m.group(2))}:{int(m.group(3))}"
+            hid, _, _ = attribute_span_to_hole(
+                rust_span,
+                hole_ranges,
+                hole_meta,
+                fn_hole_ranges=fn_hole_ranges,
+                fn_hole_meta=fn_hole_meta,
+                type_hole_ranges=type_hole_ranges,
+                type_hole_meta=type_hole_meta,
+            )
+            if hid is not None:
+                chunk_has_hole_span = True
+                break
+        if chunk_has_hole_span:
+            continue
+
+        chunk_tail = chunk[-1200:]
+        for th_id, meta in sorted(type_hole_meta.items()):
+            type_name = str(meta.get("type_name") or "").strip()
+            if not type_name or th_id in attributed_holes:
+                continue
+            if re.search(rf"\b{re.escape(type_name)}\b", chunk):
+                attributed_holes.add(th_id)
+                rel_file = str(meta.get("file") or "src/domain.rs")
+                rng = type_hole_ranges.get(th_id) or {}
+                s_line = int(rng.get("start_line") or meta.get("start_line") or meta.get("line") or 1)
+                compile_violations.append(
+                    StaticViolation(
+                        plugin=plugin_name,
+                        obligation="O1_purity",
+                        kind="compile_error_in_hole",
+                        message=(
+                            f"rustc compile error involving TypeHole `{type_name}` (`{th_id}`, "
+                            f"ensure #[derive(Clone, Debug, Default, PartialEq)] + Send + Sync + 'static): {chunk_tail}"
+                        ),
+                        hole_id=th_id,
+                        sid=meta.get("sid"),
+                        req_clauses=[str(r) for r in (meta.get("req") or [])],
+                        rust_span=f"{rel_file}:{s_line}:1",
+                    )
+                )
+
+        for fh_id, meta in sorted(fn_hole_meta.items()):
+            if fh_id in attributed_holes:
+                continue
+            fn_short = str(meta.get("function") or "").strip()
+            if not fn_short:
+                continue
+            cf_name = f"cf_{_sanitize_ident(fn_short)}"
+            if re.search(rf"\b{re.escape(cf_name)}\b", chunk):
+                attributed_holes.add(fh_id)
+                rel_file = str(meta.get("file") or "src/main.rs")
+                rng = fn_hole_ranges.get(fh_id) or {}
+                s_line = int(rng.get("start_line") or meta.get("start_line") or 1)
+                compile_violations.append(
+                    StaticViolation(
+                        plugin=plugin_name,
+                        obligation="O1_purity",
+                        kind="compile_error_in_hole",
+                        message=f"rustc compile error involving anchor `{fh_id}` (`{cf_name}`): {chunk_tail}",
+                        hole_id=fh_id,
+                        sid=meta.get("sid"),
+                        req_clauses=[str(r) for r in (meta.get("req") or [])],
+                        rust_span=f"{rel_file}:{s_line}:1",
+                    )
+                )
+
+    return compile_violations
+
+
 class SpnMirRefinementPlugin:
     """Extract MIR Petri net with ``spn`` and verify stuttering refinement with ``concir-backend``."""
 
@@ -182,39 +323,16 @@ class SpnMirRefinementPlugin:
             stderr_tail = (proc.stderr or proc.stdout or "").strip()[-1500:]
             compile_violations: list[StaticViolation] = []
             if proc.returncode != 0:
-                seen_spans: set[tuple[str, int, int, str]] = set()
-                for m in RUSTC_ERROR_SPAN_RE.finditer(combined_output):
-                    rel_file = m.group(1).replace("\\", "/")
-                    line_no = int(m.group(2))
-                    col_no = int(m.group(3))
-                    rust_span = f"{rel_file}:{line_no}:{col_no}"
-                    hid, sid, reqs = attribute_span_to_hole(
-                        rust_span,
-                        hole_ranges,
-                        hole_meta,
-                        fn_hole_ranges=fn_hole_ranges,
-                        fn_hole_meta=fn_hole_meta,
-                        type_hole_ranges=type_hole_ranges,
-                        type_hole_meta=type_hole_meta,
-                    )
-                    if hid is None:
-                        continue
-                    key = (rel_file, line_no, col_no, hid)
-                    if key in seen_spans:
-                        continue
-                    seen_spans.add(key)
-                    compile_violations.append(
-                        StaticViolation(
-                            plugin=self.name,
-                            obligation="O1_purity",
-                            kind="compile_error_in_hole",
-                            message=f"rustc compile error inside hole '{hid}' at {rust_span}: {stderr_tail}",
-                            hole_id=hid,
-                            sid=sid,
-                            req_clauses=reqs,
-                            rust_span=rust_span,
-                        )
-                    )
+                compile_violations = attribute_rustc_errors_to_holes(
+                    combined_output,
+                    plugin_name=self.name,
+                    hole_ranges=hole_ranges,
+                    hole_meta=hole_meta,
+                    fn_hole_ranges=fn_hole_ranges,
+                    fn_hole_meta=fn_hole_meta,
+                    type_hole_ranges=type_hole_ranges,
+                    type_hole_meta=type_hole_meta,
+                )
 
             if compile_violations:
                 return StaticVerificationReport(

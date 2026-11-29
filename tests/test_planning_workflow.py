@@ -315,3 +315,222 @@ class VerifiedPlanWorkflowTests(unittest.TestCase):
             static_verifier=CompositeStaticVerifier([AstHolePurityPlugin()]),
         )
         self.assertEqual(e2e_res.status, "verified", e2e_res.error)
+
+    def test_subtask_decomposition_and_step2_to_step1_contract_backtracking(self) -> None:
+        from concplan.planning import IntentContract, SubtaskSpec, render_fallback_plan_markdown
+
+        first_intent = _sample_intent_json(workers=2)
+        revised_intent = _sample_intent_json(workers=2)
+        revised_intent["subtasks"] = [
+            {
+                "id": "T1",
+                "title": "Domain schema and balance state",
+                "kind": "domain_types",
+                "target_role": "shared_domain",
+                "intra_task_logic": "Define account state and balance bounds",
+                "inter_task_protocol": "Shared via SafeLock<i32> handles to workers",
+                "depends_on": [],
+                "goals": ["G1"],
+            },
+            {
+                "id": "T2",
+                "title": "Worker 1 ordered transfer",
+                "kind": "concurrent_role",
+                "target_role": "worker_1",
+                "intra_task_logic": "Acquire lock a then b, debit a and credit b",
+                "inter_task_protocol": "Respect global lock order a < b",
+                "depends_on": ["T1"],
+                "goals": ["G1"],
+            },
+            {
+                "id": "T3",
+                "title": "Worker 2 ordered transfer",
+                "kind": "concurrent_role",
+                "target_role": "worker_2",
+                "intra_task_logic": "Acquire lock a then b, debit a and credit b",
+                "inter_task_protocol": "Respect global lock order a < b",
+                "depends_on": ["T1"],
+                "goals": ["G1"],
+            },
+        ]
+
+        # Ensure fallback subtasks derive automatically when omitted, and explicit subtasks preserve order.
+        default_ic = IntentContract.from_raw(first_intent, source_nl="Two workers")
+        self.assertGreaterEqual(len(default_ic.subtasks), 1)
+        self.assertTrue(all(isinstance(s, SubtaskSpec) for s in default_ic.subtasks))
+
+        seen_intent_prompts: list[str] = []
+
+        class RecordingIntentProvider:
+            def __init__(self) -> None:
+                self._responses = [json.dumps(first_intent), json.dumps(revised_intent)]
+
+            def propose(self, req: object) -> object:
+                from concplan.core.providers import CandidateResponse
+
+                seen_intent_prompts.append(getattr(req, "requirements", ""))
+                return CandidateResponse(text=self._responses.pop(0), source="scripted", provider="scripted")
+
+        bundle = create_plan(
+            "Two workers transfer balance safely",
+            client=self.client,
+            out_dir=self.root / "backtrack-plan",
+            intent_provider=RecordingIntentProvider(),
+            scir_provider=ScriptedProvider(
+                [
+                    {"text": json.dumps({"unrealizable": {"reason": "Contract goals require lock relaxation"}})},
+                    {"text": json.dumps(_sample_scir(reverse_w2_locks=False))},
+                ]
+            ),
+            blueprint_provider=ScriptedProvider([{"text": "# short invalid"}]),
+            max_replan_rounds=1,
+            enable_deterministic_repair=False,
+        )
+
+        self.assertEqual(len(seen_intent_prompts), 2)
+        self.assertIn("<contract_backtrack_feedback>", seen_intent_prompts[1])
+        self.assertIn("Contract goals require lock relaxation", seen_intent_prompts[1])
+        self.assertEqual(bundle.proof_summary.repair_mode, "contract_backtrack")
+        self.assertEqual([s.id for s in bundle.intent.subtasks], ["T1", "T2", "T3"])
+        self.assertIn("Subtask Decomposition & Stepwise Refinement Plan", bundle.plan_md)
+        self.assertIn("`T2`", bundle.plan_md)
+
+    def test_stepwise_subtask_code_refinement_repairs_domain_type_before_workers(self) -> None:
+        import re
+        from concplan.code_verify.static_verify import O3DataGuardPlugin, SpnMirRefinementPlugin
+        from concplan.core.providers import CandidateResponse
+        from concplan.core.toolchain import find_spn
+
+        if find_spn() is None:
+            self.skipTest("live spn binary not built")
+
+        intent = _sample_intent_json(workers=2)
+        intent["subtasks"] = [
+            {
+                "id": "T1",
+                "name": "shared_domain",
+                "title": "Domain types and trait bounds",
+                "kind": "domain_types",
+                "target_types": ["TransferNote"],
+                "intra_task_logic": "Define TransferNote with Clone and Default",
+                "inter_task_protocol": "Exported via src/domain.rs",
+                "goals": ["G3"],
+            },
+            {
+                "id": "T2",
+                "name": "worker_1",
+                "title": "Worker 1 role",
+                "kind": "concurrent_role",
+                "target_functions": ["w1"],
+                "intra_task_logic": "Acquire lock_a then lock_b and run pure step",
+                "inter_task_protocol": "Strict lock order lock_a -> lock_b",
+                "goals": ["G1"],
+            },
+            {
+                "id": "T3",
+                "name": "worker_2",
+                "title": "Worker 2 role",
+                "kind": "concurrent_role",
+                "target_functions": ["w2"],
+                "intra_task_logic": "Acquire lock_a then lock_b and run pure step",
+                "inter_task_protocol": "Strict lock order lock_a -> lock_b",
+                "goals": ["G1"],
+            },
+        ]
+        scir = _sample_scir(reverse_w2_locks=False)
+        scir["modules"][0]["types"] = [
+            {"name": "TransferNote", "ty": {"Hole": {"description": "Pure transfer note", "req": ["G3"]}}}
+        ]
+
+        plan_dir = self.root / "plan-stepwise"
+        bundle = create_plan(
+            "Two workers with domain note type and ordered locks",
+            client=self.client,
+            out_dir=plan_dir,
+            intent_provider=ScriptedProvider([{"text": json.dumps(intent)}]),
+            scir_provider=ScriptedProvider([{"text": json.dumps(scir)}]),
+            blueprint_provider=ScriptedProvider([{"text": _valid_plan_md("Stepwise Transfer")}]),
+            approve=True,
+        )
+
+        prompts_seen: list[str] = []
+        th_attempts = {"count": 0}
+        test_case = self
+
+        class BoundStepwiseProvider:
+            def propose(self, req: object) -> CandidateResponse:
+                prompt = str(getattr(req, "requirements", ""))
+                prompts_seen.append(prompt)
+                if "### type_hole `th1`" in prompt:
+                    attempt = th_attempts["count"]
+                    th_attempts["count"] += 1
+                    if attempt == 0:
+                        return CandidateResponse(
+                            text=json.dumps({"th1": "pub struct TransferNote {\n    pub tag: i64,\n}"}),
+                            source="scripted",
+                            provider="scripted",
+                        )
+                    return CandidateResponse(
+                        text=json.dumps(
+                            {
+                                "th1": (
+                                    "#[derive(Clone, Debug, Default, PartialEq)]\n"
+                                    "pub struct TransferNote {\n"
+                                    "    pub tag: i64,\n"
+                                    "}"
+                                )
+                            }
+                        ),
+                        source="scripted",
+                        provider="scripted",
+                    )
+                fn_match = re.search(
+                    r"### fn_hole `(?P<fid>fn_[^`]+)` \(`main::(?P<fname>\w+)`, file `[^`]+`, sig `(?P<sig>[^`]+)`",
+                    prompt,
+                )
+                test_case.assertIsNotNone(fn_match, prompt)
+                fid = fn_match.group("fid")
+                sig = fn_match.group("sig")
+                test_case.assertIn("<verified_domain_types>", prompt)
+                test_case.assertIn("#[derive(Clone, Debug, Default, PartialEq)]", prompt)
+                test_case.assertIn("pub(crate) struct Shared", prompt)
+                fa = re.search(r"pub\s+(r_\w*lock_a)\s*:", prompt)
+                fb = re.search(r"pub\s+(r_\w*lock_b)\s*:", prompt)
+                field_a = fa.group(1) if fa else "r_main__lock_a"
+                field_b = fb.group(1) if fb else "r_main__lock_b"
+                body = (
+                    f"{sig} {{\n"
+                    f"    let _g_lock_a = shared.{field_a}.lock().unwrap();\n"
+                    f"    let _g_lock_b = shared.{field_b}.lock().unwrap();\n"
+                    "    let _note = crate::domain::TransferNote { tag: 1 };\n"
+                    "}\n"
+                )
+                return CandidateResponse(
+                    text=json.dumps({fid: body}),
+                    source="scripted",
+                    provider="scripted",
+                )
+
+        res = build_approved_plan(
+            bundle,
+            client=self.client,
+            out_dir=self.root / "build-stepwise",
+            approve=True,
+            hole_provider=BoundStepwiseProvider(),
+            static_verifier=CompositeStaticVerifier([
+                AstHolePurityPlugin(),
+                O3DataGuardPlugin(),
+                SpnMirRefinementPlugin(client=self.client),
+            ]),
+            codegen_mode="anchor",
+            taskwise=True,
+        )
+        self.assertEqual(res.status, "verified", f"{res.error} / {res.static_report}")
+        self.assertEqual(th_attempts["count"], 2)
+        self.assertGreaterEqual(len(res.subtask_reports), 3)
+        self.assertEqual(res.subtask_reports[0]["subtask_id"], "T1")
+        self.assertEqual(res.subtask_reports[0]["rounds_used"], 2)
+        self.assertEqual(res.subtask_reports[0]["status"], "verified")
+        self.assertIsNotNone(res.manifest)
+        self.assertIn("subtask_refinement", res.manifest)
+        self.assertEqual(len(prompts_seen), 4)

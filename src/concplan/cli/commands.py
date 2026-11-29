@@ -97,6 +97,7 @@ def _plan_summary_payload(bundle: PlanBundle) -> dict[str, Any]:
         "proof_summary": bundle.proof_summary.as_dict(),
         "goals": [g.as_dict() for g in bundle.intent.goals],
         "assumptions": [a.as_dict() for a in bundle.intent.assumptions],
+        "subtasks": [s.as_dict() for s in bundle.intent.subtasks],
         "revision_history": list(bundle.revision_history),
     }
 
@@ -322,6 +323,7 @@ def main(argv: list[str] | None = None) -> int:
                 modular_refinement=args.modular_refinement,
                 focus_modules=args.focus_module,
                 codegen_mode=args.codegen_mode,
+                taskwise=False if args.monolithic_fill else None,
             )
             payload = result.as_dict()
             if args.report:
@@ -375,6 +377,7 @@ def main(argv: list[str] | None = None) -> int:
                 focus_modules=args.focus_module,
                 codegen_mode=args.codegen_mode,
                 no_por=args.no_por,
+                taskwise=False if args.monolithic_fill else None,
             )
             payload = result.as_dict()
             if args.report:

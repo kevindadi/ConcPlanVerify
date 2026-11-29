@@ -9,9 +9,9 @@ Output **only** the JSON object.
 ## 1. Core Principles
 
 - **Model concurrency, not business logic.** Represent threads, locks (`Mutex`, `RwLock`), condition variables, semaphores, bounded channels, atomics (with explicit `MemoryOrdering`), and the shared state variables (`Var`) that govern synchronization and invariants.
-- **Follow the Grounded Symbol Table & Explicit Assumptions.** Every worker role, synchronization primitive, bounded `Int` domain (`[lo, hi]`), initial value (`init`), and `domain_types` item declared in `<intent_and_assumptions>` MUST be faithfully reflected in module `"main"` (unless multiple modules are explicitly designed), with `"main::<name>"` FQNs matching `<frozen_contract>`.
+- **Follow the Grounded Symbol Table & Decomposed Subtasks.** Every worker role, synchronization primitive, bounded `Int` domain (`[lo, hi]`), initial value (`init`), `domain_types` item, and decomposed subtask (`T1..Tm`) declared in `<intent_and_assumptions>` MUST be faithfully realized in module `"main"` (with `"main::<name>"` FQNs matching `<frozen_contract>`), implementing every subtask's `intra_task_logic` (via bounded control flow + `seq_hole`s/`TypeHole`s) and `inter_task_protocol` (via locks/channels/condvars/semaphores/atomics).
 - **Delegate sequential work cleanly to `seq_hole` and `TypeDef` (`Hole`).**
-  - Put domain-specific sequential updates inside `"seq_hole"` with accurate `reads`, `writes`, `updates_modeled`, `expected_type`, and `"req": ["G..."]` goal tags.
+  - Put domain-specific sequential updates inside `"seq_hole"` with accurate `reads`, `writes`, `updates_modeled`, `expected_type`, and `"req": ["G..."]` goal tags. (`reads`, `writes`, and `updates_modeled` MUST reference ONLY declared shared module `resources` — NEVER list function `locals` such as `channel_recv` `dst` variables.)
   - Put opaque pure business structs in module `"types"` with `{"Hole": {"description": "...", "req": ["G..."]}}` (rendered to `src/domain.rs` as `TypeHole`s later).
 - **Traceability (`req`).** Attach `"req": ["G1", ...]` tags matching the Goal IDs (`G1..Gn`) from `<intent_and_assumptions>` onto modules, types, resources, functions, blocks, and statements.
 - **Always prefer `structured_body` (`SCIR`) over manual `branch`/`goto` `sid` wiring.** `concir-backend lower` lowers `structured_body` cleanly and preserves LIFO lock guard unwinding on every exit/return.
@@ -47,15 +47,16 @@ Each function carries `"name"`, `"kind": "normal"`, optional `"form": "closure"`
   - `Mutex`: `{"name": "m", "kind": "sync", "type": "Mutex", "mode": "Sync", "req": ["G1"]}` (optional `"base": "<TypeName>"`)
   - `RwLock`: `{"name": "rw", "kind": "sync", "type": "RwLock", "mode": "Sync", "req": ["G1"]}`
   - `Condvar`: `{"name": "cv", "kind": "sync", "type": "Condvar", "mode": "Sync", "req": ["G1"]}`
-  - `Semaphore`: `{"name": "sem", "kind": "sync", "type": "Semaphore", "mode": "Sync", "permits": 1, "req": ["G1"]}`
-  - `Channel`: `{"name": "ch", "kind": "sync", "type": "Channel", "mode": "Sync", "base": "Int", "capacity": 4, "req": ["G1"]}` (`base` must be `"Int"`, `{"Int": [lo, hi]}`, or `"Bool"` — never a `TypeHole`)
+  - `Semaphore`: `{"name": "sem", "kind": "sync", "type": "Semaphore", "mode": "Sync", "count": 2, "req": ["G1"]}` (use `"count"`, never `"permits"`)
+  - `Channel`: `{"name": "ch", "kind": "sync", "type": "Channel", "mode": "Sync", "base": "Int", "capacity": 4, "req": ["G1"]}` (`base` must be `"Int"`, `{"Int": [lo, hi]}`, or `"Bool"` — never a `TypeHole`; `channel_recv` uses `{"kind": "channel_recv", "channel": "main::ch", "dst": "_"}` or a declared variable in `"locals"`, NEVER `"target"`)
   - `Var` / `Atomic`: `{"name": "bal_a", "kind": "var", "type": "Var", "base": {"Int": [0, 20]}, "init": 10, "req": ["G2"]}`
 - **Protection & Ordering Invariants:**
-  - Declare `"protection": [{"var": "<var_name>", "lock": "<lock_name>"}]` for EVERY shared `Var` accessed by concurrent workers.
-  - Only mutate or read a protected `Var` (including `seq_hole.updates_modeled` targets and reads) while holding its protecting `lock_guard` or `rwlock_write_guard` (reads allowed under `rwlock_read_guard`).
+  - Declare `"protection": [{"var": "<var_name>", "lock": "<lock_name>"}]` (STRICTLY ONLY `"var"` and `"lock"` keys — NEVER put `"req"` inside `"protection"` entries!) for EVERY shared `Var` accessed by concurrent workers.
+  - Only mutate or read a protected `Var` (including `seq_hole.updates_modeled` targets/reads AND `if_else`/`while_loop`/`while_wait` `cond` expressions, `read_shared`, and `write_shared`) while holding its protecting `lock_guard` or `rwlock_write_guard` (reads allowed under `rwlock_read_guard`) — NEVER access or test a protected `Var` after the guard exits (`E309`).
   - Maintain a **strict global lock acquisition order** across ALL functions when multiple locks can be held simultaneously (no AB/BA lock cycles).
   - Atomic ops (`atomic_load`, `atomic_store`, `atomic_cas`) should include explicit `"ordering": "Relaxed" | "Acquire" | "Release" | "AcqRel" | "SeqCst"` (use `Release` for writes paired with `Acquire` reads, or `SeqCst`, to avoid `WeakOrderingHazard`).
   - Every worker function spawned by `scope` or `spawn` MUST end with a reachable `{"kind": "stmt", "op": {"kind": "return"}}`.
+- For **multi-worker phase barriers** (Stage 1 must complete across all workers before Stage 2 starts), use sequential `scope` waves in `main` (Wave 1 `scope` joins BEFORE Wave 2 `scope` starts, e.g. `scope([main::w1_s1, main::w2_s1])` then `scope([main::w1_s2, main::w2_s2])`) OR dedicated directional peer `Channel(capacity=1)` signals (`w1` sends `w1_done` & recvs `w2_done`; NEVER share one bidirectional `Channel`). For **bounded resource/lease pools (capacity `K`)**, use `Semaphore(count=K)` (`semaphore_acquire` / `semaphore_release`), NEVER a counter-polling `while_wait(cv, lock, cond: count >= K)` loop (static MIR extraction abstracts integer loop conditions and introduces false wait-deadlocks).
 
 ## 4. Complete Minimal SCIR Example
 
