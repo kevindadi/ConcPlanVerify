@@ -149,12 +149,15 @@ A `rustc_driver`-based MIR analyzer built on `UniPN` `main` and invoked via
 - `--focus-module <M>` projects external transitions to `tau` for fast
   per-module MIR refinement.
 
-### 1.4 `backends/third_party/` (Optional Local Analyzers)
+### 1.4 `backends/third_party/` (Third-Party Analyzer Submodules)
 
-Optional gitignored external Rust static analyzers (such as `lockbud` and
-`rudra`). When `backends/third_party/lockbud/target/{release,debug}/lockbud` is
-built (or `CONCIR_LOCKBUD` is set), `LockbudPlugin` can be composed into
-`CompositeStaticVerifier`.
+Tracked Git submodules for optional Rust concurrency analyzers:
+- **`backends/third_party/lockbud/`**: Static deadlock/bug detector; when built
+  into `backends/third_party/lockbud/target/{release,debug}/lockbud` (or set via
+  `CONCIR_LOCKBUD`), `LockbudPlugin` can be composed into
+  `CompositeStaticVerifier`.
+- **`backends/third_party/miri/`**: Rust Miri interpreter source submodule for
+  optional dynamic UB & schedule exploration under `--codegen-mode mechanical`.
 
 ---
 

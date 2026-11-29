@@ -57,37 +57,78 @@ Petri-net refinement chain ($N_{\text{req}} \sqsubseteq_{\text{ext}} N_{\text{co
 
 ## End-to-End Pipeline (Stage 0 + Loops A / B / C)
 
+```mermaid
+flowchart TD
+    IN["Free-Form NL (Entry A) or Pre-Authored R1..Rn (Entry B)"]
+
+    subgraph ST0["Stage 0: Autoformalization"]
+        NLC["nl_to_clauses (Entities + Clauses R1..Rn)"]
+        CLC["clauses_to_contract (Isolated CTL/LTL + Pattern + Health)"]
+        VAL["validate-contract (NL Explain + Non-Vacuity)"]
+        REQ["clauses_to_req_ir + check-req (N_req + witness_animations)"]
+        NLC --> CLC --> VAL --> REQ
+    end
+
+    subgraph ST12["Stage 1/2: Model Verification (Loop A)"]
+        SCIR["LLM Generates SCIR (lock_guard, RwLock, MemoryOrdering, seq_hole, TypeHole)"]
+        LOW["concir-backend lower (TraceMap) + check / summarize"]
+        EXP["explore (UniPN POR, CTL/LTL, WeakOrderingHazard) + verify-design (StateGluingRule)"]
+        TRI["triage.py (Deterministic repair pre-pass + local SCIR revision)"]
+        SCIR --> LOW --> EXP
+        EXP -- "FAIL / Vacuous / Gluing Mismatch" --> TRI --> SCIR
+    end
+
+    subgraph ST34["Stage 3/4: Anchor Safe Rust + MIR Verification (Loop B)"]
+        CG["codegen --mode anchor (Safe Rust, Guarded_ structs, @fn_begin, src/domain.rs, O3)"]
+        FILL["LLM Implements @fn_begin Bodies and TypeHoles"]
+        O1["AstHolePurityPlugin (O1 Safety and forbid unsafe_code)"]
+        O3["O3DataGuardPlugin (O3 Guarded_ Field Polarity)"]
+        O2["SpnMirRefinementPlugin (O2: N_code <= N_mir + project-dir)"]
+        MAN["Verified Cargo Crate + traceability_manifest.json"]
+        CG --> FILL --> O1 --> O3 --> O2 --> MAN
+        O1 -- "Offending fn_* / th*" --> FILL
+        O3 -- "O3 Violation" --> FILL
+        O2 -- "O2 / MIR Violation" --> FILL
+    end
+
+    IN --> NLC
+    REQ -- "Frozen Contract + N_req" --> SCIR
+    EXP -- "complete PASS" --> CG
+    FILL -- "Loop C Escalation" --> SCIR
 ```
-Free-Form NL (Entry A) or Pre-Authored R1..Rn (Entry B)
-          │
-          ▼
-┌────────────────────────────── Stage 0: Autoformalization ──────────────────────────────────────────┐
-│  Step 0.1 nl_to_clauses (entities + R1..Rn [V]/[U]) ──▶ Step 0.2 isolated clauses_to_contract       │
-│  ──▶ Step 0.3 Rust SSoT validate-contract (NL back-translation + non-vacuity)                       │
-│  ──▶ clauses_to_req_ir + check-req (deadlock-freedom, witness_animations) ──▶ Frozen Spec & N_req  │
-└──────────────────────────────────────────────────────────┬─────────────────────────────────────────┘
-          │                                                ▼
-┌─────────┼──────────────────── Stage 1/2: Model Verification (Loop A) ──────────────────────────────┐
-│  SCIR (lock_guard, RwLock, MemoryOrdering, TypeHole, seq_hole, milestone, multi-module)            │
-│  ──▶ concir-backend lower (TraceMap) ──▶ check / support / summarize                                │
-│  ──▶ explore (UniPN POR, CTL/LTL, Health BugKind) + verify-design (N_req ⊑ N_code + StateGluing)   │
-│         ▲                                                                     │                    │
-│         └── triage.py (deterministic `repair` pre-pass + local SCIR revision) ┘                    │
-└───────────────────────────────────────────────────────────────────────────────┬────────────────────┘
-          ▲                                                                     │ complete PASS
-          │ Loop C: cross-layer escalation                                      ▼
-          │ (explicit escalate or exhausted Loop B)        concir-backend codegen --mode anchor
-          │                                                (#![forbid(unsafe_code)], Guarded_<lock>,
-          │                                                 @fn_begin anchors, src/domain.rs, o3)
-          │                                                                     │
-          │                                                                     ▼
-┌─────────┴──────────────────── Stage 3/4: Code Verification (Loop B) ───────────────────────────────┐
-│  LLM fills @fn_begin & TypeHole(s) ──▶ AstHolePurityPlugin (O1) ──▶ O3DataGuardPlugin (O3)          │
-│         ▲                                                                     │                    │
-│         │                              SpnMirRefinementPlugin (O2: N_code ⊑ N_mir + project-dir)   │
-│         │                                                                     │                    │
-│         └── offending fn_*/th*-only repair ──────────────────────────────────┴──▶ manifest.json    │
-└────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+## Architecture & Submodule Topology
+
+```mermaid
+flowchart LR
+    subgraph PY["Python Orchestration (src/concplan/)"]
+        FORM["formalize/ (Stage 0)"]
+        MOD["model_verify/ (Loop A + triage)"]
+        CODE["code_verify/ (O1, O3, O2, conform)"]
+        PIPE["pipeline/ + cli/ + mcp/"]
+    end
+
+    subgraph CORE["Core Formal Submodules (backends/)"]
+        CONCIR["concir (7-Crate Workspace: concir-backend)"]
+        SPN["spn (Nightly rustc_driver MIR Extractor)"]
+        UNIPN["unipn (Generic Petri Net Engine: HlnNet, PtNet, POR, CTL/LTL)"]
+    end
+
+    subgraph TP["Third-Party Analyzer Submodules (backends/third_party/)"]
+        LOCKBUD["lockbud (Optional Static Deadlock Plugin)"]
+        MIRI["miri (Optional Dynamic UB and Schedule Checker)"]
+    end
+
+    PIPE --> FORM
+    PIPE --> MOD
+    PIPE --> CODE
+    MOD --> CONCIR
+    CODE --> CONCIR
+    CODE --> SPN
+    CODE --> LOCKBUD
+    CODE --> MIRI
+    CONCIR --> UNIPN
+    SPN --> UNIPN
 ```
 
 ## Repository Layout
@@ -110,7 +151,7 @@ ConcPlanVerify/
 │   │       ├── concir-repair/      # Deterministic lock-order repair synthesis (`repair`)
 │   │       └── concir-cli/         # Unified `concir-backend` binary entrypoints
 │   ├── spn/                        # Rust `rustc_driver` MIR Petri-net extractor (`fn_holes`, `MpscChannel`, `CountingSemaphore`)
-│   └── third_party/                # Optional local static analyzers (e.g. `lockbud/`, gitignored)
+│   └── third_party/                # Third-party analyzer submodules (`lockbud/`, `miri/`)
 ├── src/
 │   └── concplan/
 │       ├── __init__.py             # Top-level package re-exports
@@ -132,6 +173,12 @@ ConcPlanVerify/
 
 ## Build Prerequisites
 
+0. **Initialize Git submodules (`unipn`, `concir`, `spn`, `lockbud`, `miri`):**
+
+   ```bash
+   git submodule update --init --recursive
+   ```
+
 1. **Python 3.10+** (standard library is sufficient for all offline/scripted
    workflows and tests; install in editable mode for `concplan` and live LLM calls):
 
@@ -151,10 +198,13 @@ ConcPlanVerify/
    cargo build --release --manifest-path backends/spn/Cargo.toml
    ```
 
-4. **Optional `lockbud` (for `LockbudPlugin`):**
+4. **Optional `lockbud` & `miri` (`backends/third_party/{lockbud,miri}` submodules):**
 
-   Discovered automatically in `backends/third_party/lockbud/target/{release,debug}/`
-   (or override via `CONCIR_LOCKBUD`).
+   - `lockbud`: build from `backends/third_party/lockbud/` for `LockbudPlugin`,
+     discovered automatically in `backends/third_party/lockbud/target/{release,debug}/`
+     (or override via `CONCIR_LOCKBUD`).
+   - `miri`: tracked in `backends/third_party/miri/` (used when `--run-dynamic-conform`
+     runs Miri schedule exploration under `--codegen-mode mechanical`).
 
 ## CLI Usage
 
