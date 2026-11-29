@@ -165,6 +165,59 @@ class TypedSymbolAndHoleErrorAttributionTests(unittest.TestCase):
             self.assertEqual(rep.violations[0].kind, "compile_error_in_hole")
             self.assertEqual(rep.violations[0].sid, "s2")
 
+    def test_spn_plugin_attributes_assert_domain_bounds_error_to_type_hole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skel = root / "skel"
+            filled = root / "filled"
+            (skel / "src").mkdir(parents=True)
+            (filled / "src").mkdir(parents=True)
+            (filled / "src/domain.rs").write_text("pub struct ArchiveRecord {}\n", encoding="utf-8")
+            (filled / "src/main.rs").write_text("fn main() {}\n", encoding="utf-8")
+            spec = root / "spec.json"
+            spec.write_text("{}", encoding="utf-8")
+            cmap = filled / "codegen_filled.json"
+            cmap.write_text(
+                json.dumps({
+                    "holes": [],
+                    "fn_holes": [],
+                    "type_holes": [
+                        {"id": "th2", "type_name": "ArchiveRecord", "file": "src/domain.rs", "start_line": 20, "end_line": 32, "req": ["G4"]}
+                    ],
+                    "type_hole_ranges": {
+                        "th2": {"file": "src/domain.rs", "start_line": 20, "end_line": 32}
+                    },
+                }),
+                encoding="utf-8",
+            )
+            fake_proc = subprocess.CompletedProcess(
+                args=["cargo", "check"],
+                returncode=101,
+                stdout="",
+                stderr=(
+                    "error[E0277]: the trait bound `domain::ArchiveRecord: Clone` is not satisfied\n"
+                    "  --> src\\domain.rs:48:63\n"
+                    "   |\n"
+                    "48 | const _: fn() = || { assert_domain_bounds::<ArchiveRecord>(); };\n"
+                ),
+            )
+            plugin = SpnMirRefinementPlugin(spn_binary=root / "fake-spn.exe")
+            with (
+                mock.patch("concplan.code_verify.spn_mir.find_spn", return_value=root / "fake-spn.exe"),
+                mock.patch("concplan.code_verify.spn_mir.find_concir_backend", return_value=root / "fake-concir.exe"),
+                mock.patch("concplan.code_verify.spn_mir.subprocess.run", return_value=fake_proc),
+            ):
+                rep = plugin.verify(
+                    skeleton_dir=skel,
+                    filled_dir=filled,
+                    spec_path=spec,
+                    codegen_map_path=cmap,
+                )
+            self.assertEqual(rep.status, "fail_hole")
+            self.assertEqual(rep.offending_holes, ["th2"])
+            self.assertEqual(rep.violations[0].kind, "compile_error_in_hole")
+            self.assertIn("ArchiveRecord", rep.violations[0].message)
+
 
 class UnifiedCliTests(unittest.TestCase):
     def test_cli_list_examples(self):

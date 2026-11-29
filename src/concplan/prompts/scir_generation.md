@@ -47,11 +47,11 @@ Each function carries `"name"`, `"kind": "normal"`, optional `"form": "closure"`
   - `Mutex`: `{"name": "m", "kind": "sync", "type": "Mutex", "mode": "Sync", "req": ["G1"]}` (optional `"base": "<TypeName>"`)
   - `RwLock`: `{"name": "rw", "kind": "sync", "type": "RwLock", "mode": "Sync", "req": ["G1"]}`
   - `Condvar`: `{"name": "cv", "kind": "sync", "type": "Condvar", "mode": "Sync", "req": ["G1"]}`
-  - `Semaphore`: `{"name": "sem", "kind": "sync", "type": "Semaphore", "mode": "Sync", "permits": 1, "req": ["G1"]}`
-  - `Channel`: `{"name": "ch", "kind": "sync", "type": "Channel", "mode": "Sync", "base": "Int", "capacity": 4, "req": ["G1"]}` (`base` must be `"Int"`, `{"Int": [lo, hi]}`, or `"Bool"` — never a `TypeHole`)
+  - `Semaphore`: `{"name": "sem", "kind": "sync", "type": "Semaphore", "mode": "Sync", "count": 2, "req": ["G1"]}` (use `"count"`, never `"permits"`)
+  - `Channel`: `{"name": "ch", "kind": "sync", "type": "Channel", "mode": "Sync", "base": "Int", "capacity": 4, "req": ["G1"]}` (`base` must be `"Int"`, `{"Int": [lo, hi]}`, or `"Bool"` — never a `TypeHole`; `channel_recv` uses `{"kind": "channel_recv", "channel": "main::ch", "dst": "_"}` or a declared variable in `"locals"`, NEVER `"target"`)
   - `Var` / `Atomic`: `{"name": "bal_a", "kind": "var", "type": "Var", "base": {"Int": [0, 20]}, "init": 10, "req": ["G2"]}`
 - **Protection & Ordering Invariants:**
-  - Declare `"protection": [{"var": "<var_name>", "lock": "<lock_name>"}]` for EVERY shared `Var` accessed by concurrent workers.
+  - Declare `"protection": [{"var": "<var_name>", "lock": "<lock_name>"}]` (STRICTLY ONLY `"var"` and `"lock"` keys — NEVER put `"req"` inside `"protection"` entries!) for EVERY shared `Var` accessed by concurrent workers.
   - Only mutate or read a protected `Var` (including `seq_hole.updates_modeled` targets and reads) while holding its protecting `lock_guard` or `rwlock_write_guard` (reads allowed under `rwlock_read_guard`).
   - Maintain a **strict global lock acquisition order** across ALL functions when multiple locks can be held simultaneously (no AB/BA lock cycles).
   - Atomic ops (`atomic_load`, `atomic_store`, `atomic_cas`) should include explicit `"ordering": "Relaxed" | "Acquire" | "Release" | "AcqRel" | "SeqCst"` (use `Release` for writes paired with `Acquire` reads, or `SeqCst`, to avoid `WeakOrderingHazard`).

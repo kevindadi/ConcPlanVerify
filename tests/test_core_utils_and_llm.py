@@ -304,6 +304,51 @@ class NormalizeTests(unittest.TestCase):
             self.assertEqual(result.status, "valid", result.payload)
         self.assertTrue(records)
 
+    def test_scir_normalizes_protection_req_channel_recv_and_auto_locals(self):
+        program = {
+            "program": "scir_resilience",
+            "version": "5.0.0",
+            "entry": "main",
+            "modules": [{
+                "name": "main",
+                "resources": [
+                    {"name": "sem", "type": "Semaphore", "permits": 2},
+                    {"name": "ch", "type": "Channel", "base": "Int", "capacity": 2},
+                    {"name": "lk", "type": "Mutex"},
+                    {"name": "cnt", "type": "Var", "base": {"Int": [0, 4]}, "init": 0},
+                ],
+                "protection": [{"resource": "main::cnt", "mutex": "main::lk", "req": ["G1"]}],
+                "functions": [
+                    {
+                        "name": "worker",
+                        "form": "closure",
+                        "structured_body": [
+                            {"kind": "channel_recv", "channel": "main::ch", "target": "task", "req": ["G2"]},
+                            {"id": "b2", "kind": "stmt", "op": {"kind": "return"}},
+                        ],
+                    },
+                    {
+                        "name": "main",
+                        "structured_body": [
+                            {"id": "b1", "kind": "stmt", "op": {"kind": "scope", "funcs": ["worker"]}},
+                            {"id": "b2", "kind": "stmt", "op": {"kind": "return"}},
+                        ],
+                    },
+                ],
+            }],
+        }
+        out, records, _ = normalize(program)
+        mod = out["modules"][0]
+        self.assertEqual(mod["resources"][0]["count"], 2)
+        self.assertNotIn("permits", mod["resources"][0])
+        self.assertEqual(mod["protection"], [{"var": "cnt", "lock": "lk"}])
+        worker = mod["functions"][0]
+        self.assertEqual(worker["structured_body"][0]["kind"], "stmt")
+        self.assertEqual(worker["structured_body"][0]["op"]["dst"], "task")
+        self.assertEqual(worker["locals"], [{"name": "task", "type": "Int"}])
+        self.assertEqual(mod["functions"][1]["structured_body"][0]["op"]["funcs"], ["main::worker"])
+        self.assertTrue(records)
+
 
 class LlmTraceRecorderTests(unittest.TestCase):
     def test_records_json_md_summary_and_verifier_feedback(self):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from ..code_verify.conformance import fn_holes_of, holes_of, o3_obligations_of, type_holes_of
@@ -72,14 +73,30 @@ def _render_hole_snippets(
         parts.append("")
 
 
+def _extract_anchor_shared_preamble(main_rs: str) -> str:
+    """Return full helper/Shared/Guarded_* declarations before the first module block."""
+    if not main_rs:
+        return ""
+    preamble: list[str] = []
+    for ln in main_rs.splitlines():
+        if re.match(r"^(?:#\[[^\]]*\]\s*)*pub(?:\([^)]*\))?\s+mod\s+", ln.strip()):
+            # Stop right before the module body (`pub(crate) mod main {`), keeping trailing attributes off.
+            while preamble and preamble[-1].strip().startswith("#["):
+                preamble.pop()
+            break
+        preamble.append(ln)
+    return "\n".join(preamble[:180]).strip()
+
+
 def build_hole_fill_prompt(
     skeleton_dir: Path,
     requirements: str,
     *,
     hole_ids: list[str] | None = None,
     context_lines: int = 8,
+    verified_domain_rs: str | None = None,
 ) -> str:
-    """Build a prompt to fill all (or selected) SeqHoles and TypeHoles, with escalation protocol."""
+    """Build a prompt to fill all (or selected) SeqHoles, FnHoles, and TypeHoles, with escalation protocol."""
     all_holes = holes_of(skeleton_dir)
     all_fn_holes = fn_holes_of(skeleton_dir)
     all_type_holes = type_holes_of(skeleton_dir)
@@ -104,10 +121,7 @@ def build_hole_fill_prompt(
 
     if selected_fn_holes or (all_fn_holes and not all_holes):
         main_rs = (skeleton_dir / "src/main.rs").read_text(encoding="utf-8") if (skeleton_dir / "src/main.rs").is_file() else ""
-        struct_ctx = []
-        for ln in main_rs.splitlines():
-            if ln.startswith(("pub(crate) struct ", "    pub", "}", "    #[doc")):
-                struct_ctx.append(ln)
+        preamble_text = _extract_anchor_shared_preamble(main_rs)
         o3_by_anchor: dict[str, list[dict]] = {}
         for ob in all_o3:
             o3_by_anchor.setdefault(str(ob.get("anchor_id") or ""), []).append(ob)
@@ -117,8 +131,9 @@ def build_hole_fill_prompt(
             "Rules:",
             "- Adhere strictly to every `// @concir-protocol:` step on `Shared` fields (exact lock acquisition/release/condvar/channel/semaphore/atomic order).",
             "- Satisfy every listed `o3_obligations` data-guard update on `Guarded_<lock>` fields while holding its protecting lock.",
+            "- Every `TYPE_HOLE` struct in `src/domain.rs` MUST derive or implement `Send + Sync + Clone + Default + 'static` (e.g. `#[derive(Clone, Debug, Default, PartialEq)]`) and contain NO locks, channels, atomics, threads, unsafe, or unbounded loops.",
             "- NEVER use `unsafe`, `extern`, `cir_trace`, `transmute`, `static mut`, or `std::process::exit`.",
-            "- Return a JSON object mapping each target anchor/hole ID (`fn_*` / `th*`) to valid Rust code (full `pub(crate) fn ...` or `{ ... }`), OR return:",
+            "- Return a JSON object mapping each target anchor/hole ID (`fn_*` / `th*`) to valid Rust code (full `pub(crate) fn ...` or struct definition), OR return:",
             '  {"escalate": {"reason": "<why CIR/SCIR must change>", "module": "<module_name>"}}',
             "",
             "<requirements>",
@@ -126,10 +141,19 @@ def build_hole_fill_prompt(
             "</requirements>",
             "",
             "<shared_definitions>",
-            "\n".join(struct_ctx[:120]),
+            preamble_text,
             "</shared_definitions>",
             "",
         ]
+        if verified_domain_rs and verified_domain_rs.strip() and not selected_type_holes:
+            parts.extend([
+                "<verified_domain_types>",
+                "```rust",
+                verified_domain_rs.strip(),
+                "```",
+                "</verified_domain_types>",
+                "",
+            ])
         _render_hole_snippets(
             parts,
             skeleton_dir,
