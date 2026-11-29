@@ -79,15 +79,21 @@ def _fn_name_from_entry(entry: dict[str, Any]) -> str:
     return fqn
 
 
-def _is_entry_role(fn_name: str, candidates: list[str]) -> bool:
+def _is_entry_role(fn_name: str, spec: SubtaskSpec) -> bool:
     n_fn = _norm_ident(fn_name)
     if not n_fn:
         return False
-    for cand in candidates:
-        n_c = _norm_ident(cand)
-        if not n_c:
+    if spec.target_functions:
+        return any(
+            n_fn == _norm_ident(tf.rsplit("::", 1)[-1])
+            for tf in spec.target_functions
+            if _norm_ident(tf.rsplit("::", 1)[-1])
+        )
+    fn_low = fn_name.strip().lower()
+    for cand in (spec.name, spec.title):
+        if not cand:
             continue
-        if n_fn == n_c or n_fn.endswith(n_c) or n_c.endswith(n_fn):
+        if n_fn == _norm_ident(cand) or fn_low in re.findall(r"[a-z0-9]+", cand.lower()):
             return True
     return False
 
@@ -143,11 +149,10 @@ def plan_code_subtasks(
 
         matched_entries: list[dict[str, Any]] = []
         matched_names: list[str] = []
-        role_candidates = [*spec.target_functions, spec.name, spec.title]
         for fn_name in fn_order:
             if fn_name in assigned_fn_names:
                 continue
-            if _is_entry_role(fn_name, role_candidates):
+            if _is_entry_role(fn_name, spec):
                 matched_entries.extend(fn_groups[fn_name])
                 assigned_fn_names.add(fn_name)
                 matched_names.append(fn_name)

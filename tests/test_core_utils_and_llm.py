@@ -349,6 +349,63 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(mod["functions"][1]["structured_body"][0]["op"]["funcs"], ["main::worker"])
         self.assertTrue(records)
 
+    def test_scir_prunes_function_locals_from_seq_hole_footprint(self):
+        prog = {
+            "program": "handoff_prune",
+            "version": "4.0.0",
+            "entry": "main::main",
+            "modules": [
+                {
+                    "name": "main",
+                    "provides": {"resources": ["ch", "count"], "functions": ["main", "c1"]},
+                    "requires": {"resources": [], "functions": []},
+                    "resources": [
+                        {"name": "ch", "kind": "sync", "type": "Channel", "mode": "Sync", "base": "Int", "capacity": 2},
+                        {"name": "count", "kind": "var", "type": "Var", "base": {"Int": [0, 4]}, "init": 0},
+                    ],
+                    "functions": [
+                        {
+                            "name": "main",
+                            "structured_body": [
+                                {"id": "b1", "kind": "stmt", "op": {"kind": "scope", "funcs": ["main::c1"]}},
+                                {"id": "b2", "kind": "stmt", "op": {"kind": "return"}},
+                            ],
+                        },
+                        {
+                            "name": "c1",
+                            "structured_body": [
+                                {"id": "s1", "kind": "stmt", "op": {"kind": "channel_recv", "channel": "main::ch", "dst": "payload"}},
+                                {
+                                    "id": "s2",
+                                    "kind": "stmt",
+                                    "op": {
+                                        "kind": "seq_hole",
+                                        "id": "h1",
+                                        "desc": "checksum",
+                                        "reads": ["payload", "count"],
+                                        "writes": ["payload", "count"],
+                                        "updates_modeled": [
+                                            {"target": "payload", "expr": "0"},
+                                            {"var": "count", "value": "(count + 1)", "req": ["G1"]},
+                                        ],
+                                        "expected_type": "()",
+                                    },
+                                },
+                                {"id": "s3", "kind": "stmt", "op": {"kind": "return"}},
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+        norm, _, _ = normalize(prog)
+        c1 = norm["modules"][0]["functions"][1]
+        self.assertIn("payload", [l["name"] for l in c1["locals"]])
+        op = c1["structured_body"][1]["op"]
+        self.assertEqual(op["reads"], ["count"])
+        self.assertEqual(op["writes"], ["count"])
+        self.assertEqual(op["updates_modeled"], [{"target": "count", "expr": "(count + 1)"}])
+
 
 class LlmTraceRecorderTests(unittest.TestCase):
     def test_records_json_md_summary_and_verifier_feedback(self):

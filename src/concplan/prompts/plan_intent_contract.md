@@ -14,10 +14,10 @@ Output **only** a single valid JSON object. Do NOT output Markdown prose or cand
 
 Users rarely specify finite queue capacities, lock primitive flavors (`Mutex` vs `RwLock` vs `Channel`), bounded verification integer ranges, initial values, or contention/lock-ordering policies. **Never guess silently.** Make every engineering default an explicit entry in `"assumptions"` with a short rationale and an easy override hint across these dimensions:
 
-- `topology`: Actor/worker functions and finite instance count used for exhaustive model checking (e.g., 2 concurrent worker tasks `w1`, `w2` spawned from `main`).
-- `synchronization`: Concrete primitive choice (`Mutex`, `RwLock`, `Condvar`, bounded `Channel`, `Semaphore`, or `Atomic`).
-- `capacity_bounds`: Finite `Int` bounds (`[lo, hi]`) and initial values (`init`) small enough for fast exhaustive Petri-net verification (keep numeric bounds tight, e.g. `Int[0..=4]`, initial balances e.g. `10` with bounds `[0, 20]`).
-- `contention_policy`: Total lock acquisition order, predicate-guarded condition wait (`while_wait`), or retry/blocking rule.
+- `topology`: Actor/worker functions and finite instance count used for exhaustive model checking (e.g., 2 concurrent worker tasks `w1`, `w2` spawned from `main`; for producer-consumer/channel pipelines default to 1 producer `p1` + 1 consumer `c1` unless the user specifies more, so MIR verification remains tractable).
+- `synchronization`: Concrete primitive choice aligned to pattern: single-state guard -> `Mutex`; read-heavy state -> `RwLock`; bounded resource/lease pool -> `Semaphore(count=K)` (plus `Mutex` for metrics); producer-consumer handoff -> bounded `Channel(cap=1..2)`; multi-stage batch barrier -> coordinated sequential worker waves (Wave 1 tasks joined before Wave 2 starts) or dedicated 1-way peer `Channel` signals (avoid polling numeric counters with `Condvar` wait predicates).
+- `capacity_bounds`: Finite `Int` bounds (`[lo, hi]`) and initial values (`init`) small enough for fast exhaustive Petri-net verification (keep numeric bounds tight, e.g. `Int[0..=4]`, channel `capacity` 1-2, initial balances e.g. `10` with bounds `[0, 20]`).
+- `contention_policy`: Total lock acquisition order, blocking wait rule (for multi-worker phase barriers prefer sequential join waves or `Semaphore` tokens rather than polling counter thresholds with `Condvar`), or retry policy.
 - `memory_ordering`: Explicit atomic ordering (`Release`/`Acquire` or `SeqCst`) if atomics are used.
 
 If `<previous_intent_contract>` and `<user_revision_feedback>` are provided, apply the user's requested changes cleanly across `goals`, `assumptions`, `scope`, `entities`, and `contract`, keeping unmodified parts consistent.
@@ -39,7 +39,7 @@ If `<previous_intent_contract>` and `<user_revision_feedback>` are provided, app
       "id": "G2",
       "category": "sequential_scope",
       "verifiable": false,
-      "description": "Domain formatting/validation logic inside sequential payload types."
+      "description": "Pure numeric checksum and validation logic inside sequential payload types (Copy/primitive fields only, no String/Vec/format!)."
     }
   ],
   "assumptions": [
@@ -60,7 +60,7 @@ If `<previous_intent_contract>` and `<user_revision_feedback>` are provided, app
       {
         "name": "AccountLedger",
         "kind": "TypeHole",
-        "description": "Pure in-memory domain methods and formatting"
+        "description": "Pure loop-free numeric validation and checksum helpers"
       }
     ]
   },
@@ -84,7 +84,7 @@ If `<previous_intent_contract>` and `<user_revision_feedback>` are provided, app
       "target_functions": [],
       "reads_resources": [],
       "writes_resources": [],
-      "intra_task_logic": "Define pure ReceiptRecord struct (derive Clone, Debug, Default, PartialEq) and formatting helpers.",
+      "intra_task_logic": "Define pure loop-free ReceiptRecord struct (derive Copy, Clone, Debug, Default, PartialEq; primitive fields only, no String/Vec/format!) and validation helpers.",
       "inter_task_protocol": "Owned payload type passed across worker roles with zero internal synchronization.",
       "goals": ["G2"]
     },

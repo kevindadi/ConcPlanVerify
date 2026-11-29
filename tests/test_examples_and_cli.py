@@ -23,7 +23,14 @@ from concplan.pipeline.examples import (
 from concplan.planning import IntentContract
 from tests._helpers import real_binary
 
-EXPECTED_EXAMPLES = ("account_transfer", "config_cache", "task_handoff", "visit_counter")
+EXPECTED_EXAMPLES = (
+    "account_transfer",
+    "batch_barrier",
+    "config_cache",
+    "connection_pool",
+    "task_handoff",
+    "visit_counter",
+)
 FORBIDDEN_LOWLEVEL_TOKENS = ("Mutex", "RwLock", "Condvar", "Channel", "TypeHole", "SeqHole", "main::")
 FORBIDDEN_LEGACY_FILES = (
     "REQUIREMENTS.md",
@@ -43,7 +50,7 @@ class ExamplesLoaderAndArtifactsTests(unittest.TestCase):
 
         summary = examples_summary()
         self.assertEqual(summary["schema"], "concir-examples-summary/2")
-        self.assertEqual(summary["total"], 4)
+        self.assertEqual(summary["total"], 6)
         self.assertEqual(
             [e["example_id"] for e in summary["examples"]],
             list(EXPECTED_EXAMPLES),
@@ -227,7 +234,7 @@ class UnifiedCliTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         payload = json.loads(buf.getvalue())
         self.assertEqual(payload["schema"], "concir-examples-summary/2")
-        self.assertEqual(payload["total"], 4)
+        self.assertEqual(payload["total"], 6)
         ids = {e["example_id"] for e in payload["examples"]}
         self.assertEqual(ids, set(EXPECTED_EXAMPLES))
 

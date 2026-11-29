@@ -1119,4 +1119,126 @@ def normalize(
                     "function": function.get("name"),
                     "names": [l["name"] for l in new_locals],
                 })
+
+            mod_res_names = {
+                str(r.get("name"))
+                for r in (module.get("resources") or [])
+                if isinstance(r, dict) and r.get("name")
+            }
+            req_block = module.get("requires")
+            if isinstance(req_block, dict):
+                for rr in (req_block.get("resources") or []):
+                    mod_res_names.add(str(rr))
+                    if isinstance(rr, str) and "::" in rr:
+                        mod_res_names.add(rr.split("::", 1)[-1])
+            fn_local_names = (declared | set(slot_candidates.keys())) - mod_res_names - declared_slots
+            if fn_local_names:
+                _prune_local_footprints_in_fn(
+                    function=function,
+                    fn_local_names=fn_local_names,
+                    mod_res_names=mod_res_names,
+                    module_name=mname,
+                    records=records,
+                )
+    _sanitize_all_modeled_updates(out, records)
     return out, records, sid_issues
+
+
+def _sanitize_all_modeled_updates(node: Any, records: list[dict]) -> None:
+    """Recursively normalize any ``updates_modeled`` array regardless of nesting structure."""
+    if isinstance(node, list):
+        for elem in node:
+            _sanitize_all_modeled_updates(elem, records)
+        return
+    if not isinstance(node, dict):
+        return
+    updates = node.get("updates_modeled")
+    if isinstance(updates, list):
+        cleaned: list[dict[str, Any]] = []
+        for upd in updates:
+            if not isinstance(upd, dict):
+                continue
+            if "target" not in upd:
+                for alias_k in ("var", "resource", "name", "field"):
+                    if alias_k in upd:
+                        upd["target"] = upd.pop(alias_k)
+                        records.append({"rule": "modeled_update_alias", "from": alias_k, "to": "target"})
+                        break
+            if "expr" not in upd and "value" in upd:
+                upd["expr"] = upd.pop("value")
+                records.append({"rule": "modeled_update_alias", "from": "value", "to": "expr"})
+            for extra_k in [k for k in list(upd.keys()) if k not in ALLOWED_MODELED_UPDATE_FIELDS]:
+                upd.pop(extra_k, None)
+                records.append({"rule": "drop_modeled_update_field", "field": extra_k})
+            if isinstance(upd.get("target"), str) and isinstance(upd.get("expr"), str):
+                cleaned.append(upd)
+        node["updates_modeled"] = cleaned
+    for val in node.values():
+        if isinstance(val, (dict, list)):
+            _sanitize_all_modeled_updates(val, records)
+
+
+def _prune_local_footprints_in_fn(
+    *,
+    function: dict[str, Any],
+    fn_local_names: set[str],
+    mod_res_names: set[str],
+    module_name: str | None,
+    records: list[dict],
+) -> None:
+    """Drop function-local identifiers from ``seq_hole`` shared-resource footprints."""
+    fn_name = function.get("name")
+
+    def _is_local_only(entry: Any) -> bool:
+        if not isinstance(entry, str):
+            return False
+        raw = entry.strip()
+        short = _strip_module_prefix(raw, module_name)
+        return (raw in fn_local_names or short in fn_local_names) and (
+            raw not in mod_res_names and short not in mod_res_names
+        )
+
+    def _clean_op(op: dict[str, Any]) -> None:
+        if op.get("kind") != "seq_hole":
+            return
+        for key in ("reads", "writes"):
+            vals = op.get(key)
+            if isinstance(vals, list):
+                kept = [v for v in vals if not _is_local_only(v)]
+                if len(kept) != len(vals):
+                    op[key] = kept
+                    records.append({
+                        "rule": "prune_local_seq_hole_footprint",
+                        "function": fn_name,
+                        "field": key,
+                    })
+        upds = op.get("updates_modeled")
+        if isinstance(upds, list):
+            kept_upds = [
+                u for u in upds
+                if not (isinstance(u, dict) and _is_local_only(u.get("target")))
+            ]
+            if len(kept_upds) != len(upds):
+                op["updates_modeled"] = kept_upds
+                records.append({
+                    "rule": "prune_local_seq_hole_footprint",
+                    "function": fn_name,
+                    "field": "updates_modeled",
+                })
+
+    def _walk_structured(items: Any) -> None:
+        if not isinstance(items, list):
+            return
+        for st in items:
+            if not isinstance(st, dict):
+                continue
+            if st.get("kind") == "stmt" and isinstance(st.get("op"), dict):
+                _clean_op(st["op"])
+            for sub_key in ("body", "then_body", "else_body"):
+                if isinstance(st.get(sub_key), list):
+                    _walk_structured(st[sub_key])
+
+    _walk_structured(function.get("structured_body"))
+    for st in function.get("body", []) or []:
+        if isinstance(st, dict):
+            _clean_op(st)

@@ -97,6 +97,11 @@ _TYPE_HOLE_FORBIDDEN_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         "forbidden unbounded loop/while without explicit bound inside domain TypeHole",
         re.compile(r"\b(?:loop|while|spin_loop)\b"),
     ),
+    (
+        "alloc_or_fmt_in_type_hole",
+        "forbidden heap/formatting construct inside domain TypeHole (use Copy/primitive types like i64, u64, bool, &'static str; avoid String/Vec/Box/vec!/format!/to_string)",
+        re.compile(r"\b(?:String|Vec|Box)\b|\b(?:vec|format|write|writeln|println|eprintln)!\s*[\(\[]|\.to_string\s*\("),
+    ),
 )
 
 _ANCHOR_FORBIDDEN_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
@@ -104,6 +109,16 @@ _ANCHOR_FORBIDDEN_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         "unsafe_in_fn_anchor",
         "forbidden unsafe/FFI/trace/process construct inside Safe Rust anchor",
         re.compile(r"\b(?:unsafe|extern|cir_trace|transmute)\b|std::process::exit\b|\bstatic\s+mut\b"),
+    ),
+    (
+        "condvar_wait_while_in_anchor",
+        "forbidden closure-based Condvar wait_while inside Safe Rust anchor (rewrite as explicit `while <cond> { guard = shared.<cv>.wait(guard).unwrap(); }`)",
+        re.compile(r"\.\s*wait(?:_timeout)?_while\s*\("),
+    ),
+    (
+        "alloc_or_fmt_in_anchor",
+        "forbidden heap/formatting construct inside Safe Rust anchor (avoid String/Vec/Box/vec!/format!/to_string/println! so MIR stays free of alloc/fmt raw-pointer expansion)",
+        re.compile(r"\b(?:String|Vec|Box)\b|\b(?:vec|format|write|writeln|println|eprintln)!\s*[\(\[]|\.to_string\s*\("),
     ),
 )
 

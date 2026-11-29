@@ -30,8 +30,11 @@ def _extract_anchor_slice(text: str, anchor_id: str, rng: dict[str, Any] | None)
     return None, 1
 
 
-def _has_field_mutation(line: str, field: str) -> bool:
-    if not field or not re.search(rf"\b{re.escape(field)}\b", line):
+def _has_field_mutation(line: str, field: str, guard_aliases: tuple[str, ...] = ()) -> bool:
+    matched = bool(field and re.search(rf"\b(?:r_[A-Za-z0-9_]+__)?{re.escape(field)}\b", line))
+    if not matched and guard_aliases:
+        matched = any(re.search(rf"\*\s*{re.escape(g)}\b", line) for g in guard_aliases)
+    if not matched:
         return False
     if any(op in line for op in ("+=", "-=", "*=", "/=")):
         return True
@@ -47,7 +50,19 @@ def _has_field_mutation(line: str, field: str) -> bool:
 def o3_polarity_matches(code_slice: str, field: str, modeled_expr: str) -> bool:
     """Verify field mutation and operation polarity against modeled SCIR update expression."""
     stripped = strip_rust_comments_and_literals(code_slice)
-    relevant = [ln.strip() for ln in stripped.splitlines() if ln.strip() and _has_field_mutation(ln, field)]
+    guard_aliases = tuple(
+        dict.fromkeys(
+            re.findall(
+                rf"\blet\s+(?:mut\s+)?(\w+)\s*=\s*[^;]*\b(?:r_[A-Za-z0-9_]+__)?{re.escape(field)}\b",
+                stripped,
+            )
+        )
+    )
+    relevant = [
+        ln.strip()
+        for ln in stripped.splitlines()
+        if ln.strip() and _has_field_mutation(ln, field, guard_aliases)
+    ]
     if not relevant:
         return False
 
