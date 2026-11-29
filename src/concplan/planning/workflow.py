@@ -344,6 +344,7 @@ def create_plan(
 
     # ---- Step 1: Intent + Explicit Assumptions + Grounded Contract ----
     intent: IntentContract | None = None
+    explanation: dict[str, Any] = {}
     intent_fb: str | None = None
     last_intent_err = "intent_contract synthesis failed"
     fallback_title = _default_title(nl_spec)
@@ -390,20 +391,28 @@ def create_plan(
             require_non_vacuous=True,
             client=client,
         )
-        if sanity.ok:
-            recorder.attach_last_verifier_outcome(status="pass", feedback=sanity.as_dict(), stage="plan_intent_contract")
-            intent = candidate
-            break
-        last_intent_err = "; ".join(i.message for i in sanity.errors) or "contract sanity validation failed"
-        intent_fb = json.dumps(sanity.as_dict(), ensure_ascii=False, indent=2)
-        recorder.attach_last_verifier_outcome(status="fail", feedback=sanity.as_dict(), stage="plan_intent_contract")
+        if not sanity.ok:
+            last_intent_err = "; ".join(i.message for i in sanity.errors) or "contract sanity validation failed"
+            intent_fb = json.dumps(sanity.as_dict(), ensure_ascii=False, indent=2)
+            recorder.attach_last_verifier_outcome(status="fail", feedback=sanity.as_dict(), stage="plan_intent_contract")
+            continue
+        try:
+            explanation = explain_contract_data(candidate.contract, client=client).as_dict()
+        except Exception as exc:  # noqa: BLE001
+            last_intent_err = f"contract schema/parse error: {exc}"
+            intent_fb = last_intent_err
+            recorder.attach_last_verifier_outcome(status="parse_error", feedback=intent_fb, stage="plan_intent_contract")
+            continue
+
+        recorder.attach_last_verifier_outcome(status="pass", feedback=sanity.as_dict(), stage="plan_intent_contract")
+        intent = candidate
+        break
 
     if intent is None:
         raise RuntimeError(f"Plan Step 1 failed after {max_intent_rounds} attempts: {last_intent_err}")
 
     contract_path = root / "contract.json"
     contract_path.write_text(json.dumps(intent.contract, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    explanation = explain_contract_data(intent.contract, client=client).as_dict()
 
     # ---- Step 2: SCIR Design + UniPN Model Verification + LLM Causal Repair ----
     scir_dir = root / "scir_attempts"

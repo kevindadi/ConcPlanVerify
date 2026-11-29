@@ -76,7 +76,14 @@ If `<previous_intent_contract>` and `<user_revision_feedback>` are provided, app
   "contract": {
     "name": "short-kebab-name",
     "properties": [ ... ],
-    "preserved": [ ... ]
+    "preserved": [
+      {
+        "kind": "reachable",
+        "description": "Worker t1 completes",
+        "goal": { "kind": "function_completed", "function": "main::t1" },
+        "req": ["G1"]
+      }
+    ]
   }
 }
 ```
@@ -86,11 +93,12 @@ If `<previous_intent_contract>` and `<user_revision_feedback>` are provided, app
 1. **Verifiable Goal Tagging (`req`).** Every entry in `contract.properties` and `contract.preserved` MUST have a unique `id` and `"req": ["G1", ...]` referencing ONLY goals where `"verifiable": true` (`safety`, `liveness`, `reachability`). **NEVER** reference a `"verifiable": false` (`sequential_scope`) goal inside `contract`!
 2. **Strict Entity Grounding (`main::<name>`).** Every `"function"` and `"resource"` in `contract` predicates MUST match a declared entry in `entities.roles` (prefixed `"main::<role>"`) or `entities.resources` (prefixed `"main::<resource>"`).
    - Do **NOT** invent `function_completed` or `var_cmp` for names absent from `entities`.
-3. **Resource-Kind Predicate Compatibility:**
-   - `Mutex`: valid with `deadlock_free`, `mutex_exclusive`, or `"reachability"`/`"holds_all"`. NEVER emit `"safety"` invariants checking `mutex_held` / `holds_all` / `never_holds_all` unless literally required permanently!
+3. **Resource-Kind Predicate Compatibility & Realistic Safety Invariants:**
+   - `Mutex`: valid with `deadlock_free`, `mutex_exclusive`, `health`, or `"reachability"` (`holds_all` / `mutex_held`). **NEVER** assert inside ANY universal invariant (`safety`, `pattern: always`, `pattern: exclude`, or `ctl: ag`) that `mutex_free`, `mutex_held`, `never_holds_all`, or `or(mutex_free(a), mutex_free(b))` holds permanently across states — multi-lock atomic transactions intentionally hold two locks simultaneously in a fixed global order! Use `deadlock_free` + `health` (`["deadlock", "double_lock", "data_race", "resource_leak"]`) + `var_cmp` range bounds instead.
    - `RwLock` / `Condvar` / `Semaphore` / `Var` / `Atomic`: **NEVER** apply `mutex_free`, `mutex_held`, `mutex_exclusive`, `holds_all`, or `never_holds_all` to an `RwLock`, `Condvar`, `Semaphore`, `Channel`, `Atomic`, or `Var`! Express safety and liveness over `Var`/`Atomic` values (`var_eq`, `var_cmp`), `Channel` states (`channel_empty`, `channel_at_least`), `deadlock_free`, and `function_completed`.
+   - **Single-Variable Predicates Only (No `var_eq` on Mutating Balances):** `var_eq` and `var_cmp` inspect ONE scalar `Var`/`Atomic` at a time. **NEVER** emit a `"safety"` invariant asserting `var_eq(x, init)` on a variable `x` that workers transfer from or increment/decrement during execution (that makes the contract unsatisfiable!). Instead, for conserved totals or mutable balances, express range bounds (`var_cmp >= 0` and `var_cmp <= capacity`), or declare an explicit `total_balance` (or `ledger_sum`) `Var` with `var_eq` when needed, or check end-state conditions under `ctl: ag(implies(and(function_completed(w1), function_completed(w2)), ...))` with `"non_vacuous": true`.
 4. **Non-Vacuity Mandate.** For EVERY `ctl` or `ltl` property whose formula contains `"implies"`, and every `pattern` using `"triggers"` or `"precedence"`, you **MUST** include `"non_vacuous": true`. Keep implications realistic so antecedents are genuinely reachable in the concurrent design!
-5. **Non-Triviality (`preserved`).** Include `preserved` reachability goals (such as `"function_completed"` for each role in `entities.roles`) so a trivial no-op model cannot vacuously pass. Keep contracts crisp (3-5 properties + worker `preserved` goals).
+5. **Non-Triviality (`preserved`).** Every item in `preserved` MUST use ONLY `{"kind": "reachable", "description": "...", "goal": <PredicateSpec>, "req": [...]}` — NEVER put `"always"`, `"function_completed"`, or `"safety"` at the top level of `"preserved"` (put universal safety invariants in `"properties"`, NOT `"preserved"`). Include one `"reachable"` entry wrapping `"function_completed"` for each worker role in `entities.roles`. Keep contracts crisp (3-5 properties + worker `preserved` goals).
 
 ## 4. Allowed `PredicateSpec` Shapes (`"kind"`)
 
@@ -125,4 +133,10 @@ Declarative patterns (`kind: "pattern"`) & concurrency health (`kind: "health"`)
 - `{"kind": "pattern", "id": "reach", "pattern": "can_reach", "goal": <PredicateSpec>, "req": ["G3"]}`
 - `{"kind": "health", "id": "conc-health", "checks": ["deadlock", "partial_deadlock", "lost_wakeup", "wake_starvation", "acquire_starvation", "resource_leak", "double_lock", "data_race", "weak_ordering_hazard"], "req": ["G1"]}`
 
-Temporal CTL (`kind: "ctl"`, ops `true | false | atom | not | and | or | implies | ex | ax | ef | af | eg | ag | eu | au`) and LTL (`kind: "ltl"`, ops `true | false | atom | not | and | or | implies | next | eventually | always | until | release`, optional `fairness` with `justice` or `compassion`).
+Temporal CTL (`kind: "ctl"`, `"formula": <CtlNode>` with `"non_vacuous": true` on implications) and LTL (`kind: "ltl"`, `"formula": <LtlNode>`, optional `"fairness"`):
+- Every CTL/LTL formula node MUST be a JSON object with `"op"`:
+  - `{"op": "atom", "atom": <PredicateSpec>}` (or `{"op": "true"}` / `{"op": "false"}`)
+  - Unary: `{"op": "not" | "ex" | "ax" | "ef" | "af" | "eg" | "ag" | "next" | "eventually" | "always", "arg": <Node>}`
+  - N-ary: `{"op": "and" | "or", "args": [<Node>, ...]}` (NOT `"predicates"`)
+  - Implication / Binary: `{"op": "implies", "lhs": <Node>, "rhs": <Node>}` (and `until` / `release` with `"lhs"`, `"rhs"`)
+- Prefer `safety`, `deadlock_free`, `reachability`, `pattern`, and `health` whenever sufficient; use `ctl`/`ltl` when explicit temporal nesting is needed.

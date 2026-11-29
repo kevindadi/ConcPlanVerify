@@ -73,7 +73,10 @@ class McpProtocolTests(unittest.TestCase):
 
         tools = self.server.handle_message({"jsonrpc": "2.0", "id": 4, "method": "tools/list"})["result"]["tools"]
         tool_names = {t["name"] for t in tools}
-        self.assertEqual(len(tool_names), 14)
+        self.assertEqual(len(tool_names), 17)
+        self.assertIn("concplan_plan", tool_names)
+        self.assertIn("concplan_revise_plan", tool_names)
+        self.assertIn("concplan_build_plan", tool_names)
         self.assertIn("concplan_explore_model", tool_names)
         self.assertIn("concplan_check_req", tool_names)
         self.assertIn("concplan_verify_design", tool_names)
@@ -83,7 +86,10 @@ class McpProtocolTests(unittest.TestCase):
         uris = {r["uri"] for r in resources}
         self.assertIn("concplan://docs/readme", uris)
         self.assertIn("concplan://docs/todolist", uris)
+        self.assertIn("concplan://prompts/plan-intent-contract", uris)
         self.assertIn("concplan://prompts/scir-generation", uris)
+        self.assertIn("concplan://prompts/plan-scir-repair", uris)
+        self.assertIn("concplan://prompts/plan-blueprint-md", uris)
 
         readme_res = self.server.handle_message({
             "jsonrpc": "2.0",
@@ -96,13 +102,13 @@ class McpProtocolTests(unittest.TestCase):
         prompts = self.server.handle_message({"jsonrpc": "2.0", "id": 7, "method": "prompts/list"})["result"]["prompts"]
         self.assertEqual(
             {p["name"] for p in prompts},
-            {"design_concurrent_rust", "formalize_requirements", "repair_hole_violations"},
+            {"plan_concurrent_rust", "revise_plan_with_feedback", "repair_hole_violations"},
         )
         prompt_msg = self.server.handle_message({
             "jsonrpc": "2.0",
             "id": 8,
             "method": "prompts/get",
-            "params": {"name": "design_concurrent_rust", "arguments": {"requirements": "Protect c with m."}},
+            "params": {"name": "plan_concurrent_rust", "arguments": {"nl_spec": "Protect c with m."}},
         })["result"]["messages"][0]
         self.assertIn("Protect c with m.", prompt_msg["content"]["text"])
 
@@ -124,7 +130,7 @@ class McpProtocolTests(unittest.TestCase):
         self.assertEqual(lines[0], {"jsonrpc": "2.0", "id": 1, "result": {}})
         self.assertEqual(lines[1]["error"]["code"], -32700)
         self.assertEqual(lines[2]["id"], 2)
-        self.assertEqual(len(lines[2]["result"]["tools"]), 14)
+        self.assertEqual(len(lines[2]["result"]["tools"]), 17)
 
 
 class McpOfflineToolsTests(unittest.TestCase):
@@ -149,31 +155,29 @@ class McpOfflineToolsTests(unittest.TestCase):
         res_one, payload_one = _call_tool(
             self.server,
             "concplan_list_examples",
-            {"example_id": "visit_counter"},
+            {"example_id": "account_transfer"},
         )
         self.assertFalse(res_one["isError"])
         self.assertIsNotNone(payload_one["spec_md"])
-        self.assertIn("requirements", payload_one)
-        self.assertIsNotNone(payload_one["contract"])
+        self.assertTrue(payload_one["has_spec_md"])
 
     def test_validate_contract_grounding_and_non_vacuity(self):
-        reqs = (
-            "## Entities\n"
-            "- Roles: `w1`, `w2`\n"
-            "- Resources: `m`, `c`\n\n"
-            "## Clauses\n"
-            "- R1 [V] (safety): No deadlock.\n"
-            "- R2 [V] (liveness): When c > 0, w1 eventually completes.\n"
-            "- R3 [U] (sequential_hole): Format output string.\n"
-        )
+        vctx = {
+            "entities": {"roles": ["w1", "w2"], "resources": ["m", "c"]},
+            "clauses": [
+                {"id": "G1", "verifiable": True},
+                {"id": "G2", "verifiable": True},
+                {"id": "G3", "verifiable": False},
+            ],
+        }
         contract_imply = {
             "name": "imply-test",
             "properties": [
-                {"kind": "deadlock_free", "id": "p_dl", "req": ["R1"]},
+                {"kind": "deadlock_free", "id": "p_dl", "req": ["G1"]},
                 {
                     "kind": "ctl",
                     "id": "p_resp",
-                    "req": ["R2"],
+                    "req": ["G2"],
                     "formula": {
                         "op": "ag",
                         "arg": {
@@ -188,7 +192,7 @@ class McpOfflineToolsTests(unittest.TestCase):
         res_ok, payload_ok = _call_tool(
             self.server,
             "concplan_validate_contract",
-            {"contract": contract_imply, "requirements": reqs},
+            {"contract": contract_imply, "validation_context": vctx},
         )
         self.assertFalse(res_ok["isError"])
         self.assertTrue(payload_ok["ok"], payload_ok)
@@ -202,14 +206,14 @@ class McpOfflineToolsTests(unittest.TestCase):
                     "kind": "safety",
                     "id": "p_bad",
                     "invariant": {"kind": "mutex_free", "resource": "ghost_lock"},
-                    "req": ["R3"],
+                    "req": ["G3"],
                 }
             ],
         }
         res_bad, payload_bad = _call_tool(
             self.server,
             "concplan_validate_contract",
-            {"contract": bad_contract, "requirements": reqs},
+            {"contract": bad_contract, "validation_context": vctx},
         )
         self.assertFalse(res_bad["isError"])
         self.assertFalse(payload_bad["ok"])
@@ -303,7 +307,7 @@ class McpOfflineToolsTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
-        self.assertEqual(len(data["tools"]), 14)
+        self.assertEqual(len(data["tools"]), 17)
 
 
 class McpLiveWorkflowTests(unittest.TestCase):

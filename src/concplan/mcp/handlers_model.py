@@ -200,6 +200,8 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
         sup = ws.client().support(prog_path)
         return {
             "ok": chk.status == "valid" and sup.status in ("supported", "valid"),
+            "valid": chk.status == "valid",
+            "supported": sup.status in ("supported", "valid"),
             "check": chk.payload or {"status": chk.status, "error": chk.error},
             "support": sup.payload or {"status": sup.status, "error": sup.error},
             "feedback": build_check_feedback(chk) if chk.status != "valid" else None,
@@ -240,7 +242,7 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             "outcome": payload.get("outcome"),
             "complete": payload.get("complete"),
             "report": payload,
-            "feedback": build_explore_feedback(res) if not res.passed else None,
+            "feedback": build_explore_feedback(res) if str(payload.get("outcome") or "").upper() != "PASS" else None,
             "program_path": str(prog_path),
             "contract_path": str(contract_path),
         }

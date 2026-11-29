@@ -1,0 +1,317 @@
+"""Offline tests for v7 NL-Only Verified Plan Mode (create_plan, revise_plan, build_approved_plan)."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from concplan.code_verify.static_verify import AstHolePurityPlugin, CompositeStaticVerifier
+from concplan.core.concir_client import ConcirClient
+from concplan.core.providers import ScriptedProvider
+from concplan.formalize import (
+    ensure_implication_non_vacuous,
+    explain_contract_data,
+    validate_contract_sanity,
+)
+from concplan.pipeline.e2e import build_approved_plan, run_e2e_pipeline
+from concplan.planning import (
+    IntentContract,
+    PlanBundle,
+    approve_plan,
+    create_plan,
+    revise_plan,
+    validate_plan_markdown,
+)
+from tests._helpers import real_binary
+
+
+def _sample_intent_json(*, workers: int = 2) -> dict:
+    return {
+        "title": f"Concurrent Transfer ({workers} workers)",
+        "summary": "Atomic cross-account transfers under strict lock ordering.",
+        "goals": [
+            {"id": "G1", "category": "safety", "verifiable": True, "description": "No deadlocks across locks"},
+            {"id": "G2", "category": "liveness", "verifiable": True, "description": "Workers eventually complete"},
+            {"id": "G3", "category": "sequential_scope", "verifiable": False, "description": "Pure transfer math inside holes"},
+        ],
+        "assumptions": [
+            {"id": "A1", "dimension": "worker_count", "assumption": f"{workers} concurrent transfer workers", "rationale": "Default bounded concurrency"},
+            {"id": "A2", "dimension": "lock_ordering", "assumption": "Acquire lock_a before lock_b", "rationale": "Prevent AB-BA deadlock"},
+        ],
+        "scope": {
+            "verified_concurrency": ["Mutex acquisition order and bounded balance transitions"],
+            "deferred_sequential": [{"name": "h_w1", "kind": "seq_hole", "description": "Sequential pure step"}],
+        },
+        "entities": {
+            "roles": ["w1", "w2"],
+            "resources": [
+                {"name": "lock_a", "kind": "Mutex", "domain": "unit"},
+                {"name": "lock_b", "kind": "Mutex", "domain": "unit"},
+                {"name": "total", "kind": "Var", "domain": "Int[0..=10]", "init": 2},
+            ],
+        },
+        "contract": {
+            "name": "transfer_contract",
+            "properties": [
+                {"kind": "deadlock_free", "id": "p_dl", "req": ["G1"]},
+                {
+                    "kind": "ctl",
+                    "id": "p_live",
+                    "req": ["G2"],
+                    "formula": {
+                        "op": "ag",
+                        "arg": {
+                            "op": "implies",
+                            "lhs": {"op": "atom", "atom": {"kind": "var_cmp", "resource": "main::total", "op": ">=", "value": 0}},
+                            "rhs": {"op": "af", "arg": {"op": "atom", "atom": {"kind": "function_completed", "function": "main::w1"}}},
+                        },
+                    },
+                },
+            ],
+        },
+    }
+
+
+def _sample_scir(*, reverse_w2_locks: bool = False) -> dict:
+    w2_locks = ["main::lock_b", "main::lock_a"] if reverse_w2_locks else ["main::lock_a", "main::lock_b"]
+    return {
+        "program": "account_transfer_plan",
+        "version": "5.0.0",
+        "entry": "main::main",
+        "modules": [{
+            "name": "main",
+            "req": ["G1", "G2"],
+            "provides": {"resources": ["lock_a", "lock_b", "total"], "functions": ["main", "w1", "w2"]},
+            "requires": {"resources": [], "functions": []},
+            "resources": [
+                {"name": "lock_a", "kind": "sync", "type": "Mutex", "mode": "Sync", "req": ["G1"]},
+                {"name": "lock_b", "kind": "sync", "type": "Mutex", "mode": "Sync", "req": ["G1"]},
+                {"name": "total", "kind": "var", "type": "Var", "base": {"Int": [0, 10]}, "init": 2, "req": ["G1"]},
+            ],
+            "protection": [{"var": "total", "lock": "lock_a"}],
+            "functions": [
+                {
+                    "name": "main",
+                    "kind": "normal",
+                    "structured_body": [
+                        {"id": "b_scope", "kind": "scope", "funcs": ["main::w1", "main::w2"], "req": ["G1"]},
+                        {"id": "b_ret", "kind": "return"},
+                    ],
+                },
+                {
+                    "name": "w1",
+                    "kind": "normal",
+                    "form": "closure",
+                    "structured_body": [
+                        {
+                            "id": "b_l1_outer",
+                            "kind": "lock_guard",
+                            "resource": "main::lock_a",
+                            "req": ["G1"],
+                            "body": [{
+                                "id": "b_l1_inner",
+                                "kind": "lock_guard",
+                                "resource": "main::lock_b",
+                                "req": ["G1"],
+                                "body": [{
+                                    "id": "h_w1",
+                                    "kind": "seq_hole",
+                                    "desc": "Pure step for w1",
+                                    "reads": [],
+                                    "writes": [],
+                                    "updates_modeled": [],
+                                    "expected_type": "i64",
+                                    "req": ["G3"],
+                                }],
+                            }],
+                        },
+                        {"id": "b_ret1", "kind": "return"},
+                    ],
+                },
+                {
+                    "name": "w2",
+                    "kind": "normal",
+                    "form": "closure",
+                    "structured_body": [
+                        {
+                            "id": "b_l2_outer",
+                            "kind": "lock_guard",
+                            "resource": w2_locks[0],
+                            "req": ["G1"],
+                            "body": [{
+                                "id": "b_l2_inner",
+                                "kind": "lock_guard",
+                                "resource": w2_locks[1],
+                                "req": ["G1"],
+                                "body": [{
+                                    "id": "h_w2",
+                                    "kind": "seq_hole",
+                                    "desc": "Pure step for w2",
+                                    "reads": [],
+                                    "writes": [],
+                                    "updates_modeled": [],
+                                    "expected_type": "i64",
+                                    "req": ["G3"],
+                                }],
+                            }],
+                        },
+                        {"id": "b_ret2", "kind": "return"},
+                    ],
+                },
+            ],
+        }],
+    }
+
+
+def _valid_plan_md(title: str = "Concurrent Transfer") -> str:
+    return (
+        f"# {title}\n\n"
+        "## Summary & Scope\nVerified concurrent transfer with pure computation holes.\n\n"
+        "## Explicit Engineering Assumptions\n"
+        "| ID | Dimension | Default | Rationale |\n"
+        "| :--- | :--- | :--- | :--- |\n"
+        "| A1 | workers | 2 | Bounded |\n\n"
+        "## Architecture & Concurrency Flow\n"
+        "```mermaid\nflowchart LR\n  main --> w1\n  main --> w2\n```\n\n"
+        "## Sequential Implementation Holes\n- `h_w1`, `h_w2`: pure step\n\n"
+        "## Formal Verification Verdict\n- Status: `PASS`\n"
+    )
+
+
+class IntentContractAndMarkdownValidatorTests(unittest.TestCase):
+    def test_intent_contract_non_vacuous_and_grounding(self):
+        raw = _sample_intent_json()
+        intent = IntentContract.from_raw(raw, source_nl="Two workers transfer safely.")
+        intent.contract = ensure_implication_non_vacuous(intent.contract)
+        self.assertEqual(len(intent.assumptions), 2)
+        self.assertEqual(intent.goal_map()["G1"], "No deadlocks across locks")
+        report = validate_contract_sanity(intent.contract, intent.to_validation_context())
+        self.assertTrue(report.ok, report.as_dict())
+        self.assertTrue(intent.contract["properties"][1]["non_vacuous"])
+        expl = explain_contract_data(intent.contract).as_dict()
+        self.assertEqual(len(expl["properties"]), 2)
+
+    def test_validate_plan_markdown_checks_sections_and_mermaid(self):
+        self.assertEqual(validate_plan_markdown(_valid_plan_md()), [])
+        issues = validate_plan_markdown("<div>HTML not allowed</div>\nNo diagrams here.\n")
+        self.assertGreaterEqual(len(issues), 2)
+
+
+class VerifiedPlanWorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.binary = real_binary()
+        if self.binary is None:
+            self.skipTest("concir-backend binary not found (set CONCIR_BACKEND)")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.client = ConcirClient(self.binary, workdir=self.root / "backend-calls", timeout=60.0)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_create_plan_repair_loop_revise_and_build_gate(self):
+        plan_dir = self.root / "plan"
+        intent_prov = ScriptedProvider([{"text": json.dumps(_sample_intent_json(workers=2))}])
+        # Round 1 has reverse locks (AB-BA deadlock -> caught by explore); disable deterministic repair to verify LLM repair loop runs.
+        scir_prov = ScriptedProvider([{"text": json.dumps(_sample_scir(reverse_w2_locks=True))}])
+        repair_prov = ScriptedProvider([{"text": json.dumps(_sample_scir(reverse_w2_locks=False))}])
+        bp_prov = ScriptedProvider([{"text": _valid_plan_md("Concurrent Transfer (2 workers)")}])
+
+        bundle = create_plan(
+            "Build two concurrent transfer workers moving money between account A and B without deadlock.",
+            client=self.client,
+            out_dir=plan_dir,
+            intent_provider=intent_prov,
+            scir_provider=scir_prov,
+            repair_provider=repair_prov,
+            blueprint_provider=bp_prov,
+            enable_deterministic_repair=False,
+        )
+        self.assertEqual(bundle.proof_summary.status, "PASS")
+        self.assertTrue(bundle.proof_summary.complete)
+        self.assertEqual(bundle.proof_summary.repair_mode, "llm_repair")
+        self.assertEqual(len(repair_prov.calls), 1)
+        self.assertFalse(bundle.approved)
+        self.assertTrue((plan_dir / "plan.md").is_file())
+        trace_summary = json.loads((plan_dir / "llm_trace" / "trace_summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(trace_summary["total_calls"], 4)
+
+        # Unapproved plan is blocked from Stage 3-4 build.
+        unapproved = build_approved_plan(
+            plan_dir,
+            client=self.client,
+            out_dir=self.root / "build-unapproved",
+            hole_provider=ScriptedProvider([]),
+            static_verifier=CompositeStaticVerifier([AstHolePurityPlugin()]),
+        )
+        self.assertEqual(unapproved.status, "failed")
+        self.assertIn("not yet approved", unapproved.error or "")
+
+        # Hash-tampered plan is rejected even if approved=True.
+        tampered_dir = self.root / "tampered"
+        reloaded = PlanBundle.load(plan_dir)
+        reloaded.approved = True
+        reloaded.plan_hash = "0" * 64
+        reloaded.save(tampered_dir)
+        tampered = build_approved_plan(
+            tampered_dir,
+            client=self.client,
+            out_dir=self.root / "build-tampered",
+            hole_provider=ScriptedProvider([]),
+            static_verifier=CompositeStaticVerifier([AstHolePurityPlugin()]),
+        )
+        self.assertEqual(tampered.status, "failed")
+        self.assertIn("hash mismatch", tampered.error or "")
+
+        # Revise plan in NL -> resets approval and re-verifies.
+        approved_first = approve_plan(plan_dir)
+        rev_dir = self.root / "plan-rev"
+        revised = revise_plan(
+            approved_first,
+            "Rename title to Revised Transfer and keep 2 workers",
+            client=self.client,
+            out_dir=rev_dir,
+            intent_provider=ScriptedProvider([{"text": json.dumps(_sample_intent_json(workers=2))}]),
+            scir_provider=ScriptedProvider([{"text": json.dumps(_sample_scir(reverse_w2_locks=False))}]),
+            blueprint_provider=ScriptedProvider([{"text": _valid_plan_md("Revised Transfer")}]),
+        )
+        self.assertFalse(revised.approved)
+        self.assertEqual(revised.revision_history, ["Rename title to Revised Transfer and keep 2 workers"])
+
+        # Escalation in build without auto_escalate_replan returns needs_plan_reapproval.
+        escalate_res = build_approved_plan(
+            revised,
+            client=self.client,
+            out_dir=self.root / "build-esc",
+            approve=True,
+            hole_provider=ScriptedProvider([{"text": json.dumps({"escalate": "Need dynamic lock order"})}]),
+            static_verifier=CompositeStaticVerifier([AstHolePurityPlugin()]),
+        )
+        self.assertEqual(escalate_res.status, "needs_plan_reapproval")
+
+        # Approved clean build reaches verified!
+        ok_res = build_approved_plan(
+            revised,
+            client=self.client,
+            out_dir=self.root / "build-ok",
+            approve=True,
+            hole_provider=ScriptedProvider([{"text": json.dumps({"h_w1": "1", "h_w2": "2"})}]),
+            static_verifier=CompositeStaticVerifier([AstHolePurityPlugin()]),
+        )
+        self.assertEqual(ok_res.status, "verified", ok_res.error)
+        self.assertTrue((Path(ok_res.out_dir) / "llm_trace" / "trace_summary.json").is_file())
+
+        # One-shot NL E2E works end-to-end as well.
+        e2e_res = run_e2e_pipeline(
+            nl_spec="Two transfer workers with ordered locks",
+            client=self.client,
+            out_dir=self.root / "e2e-nl",
+            intent_provider=ScriptedProvider([{"text": json.dumps(_sample_intent_json(workers=2))}]),
+            scir_provider=ScriptedProvider([{"text": json.dumps(_sample_scir(reverse_w2_locks=False))}]),
+            blueprint_provider=ScriptedProvider([{"text": _valid_plan_md()}]),
+            hole_provider=ScriptedProvider([{"text": json.dumps({"h_w1": "1", "h_w2": "2"})}]),
+            static_verifier=CompositeStaticVerifier([AstHolePurityPlugin()]),
+        )
+        self.assertEqual(e2e_res.status, "verified", e2e_res.error)

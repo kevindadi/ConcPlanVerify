@@ -1,4 +1,4 @@
-"""Tests for Stage 0 macro examples (`examples/`), loader, typed sanity checks, and CLI."""
+"""Tests for v7 NL-only examples (`examples/`), typed sanity checks, and Plan -> Revise -> Build CLI."""
 
 from __future__ import annotations
 
@@ -14,37 +14,42 @@ from unittest import mock
 from concplan.__main__ import main as cli_main
 from concplan.code_verify.static_verify import SpnMirRefinementPlugin
 from concplan.core.concir_client import ConcirClient
-from concplan.formalize import (
-    GroundedEntities,
-    StructuredRequirements,
-    validate_contract_sanity,
-)
+from concplan.formalize import GroundedEntities, validate_contract_sanity
 from concplan.pipeline.examples import (
     examples_summary,
     list_examples,
     load_example,
 )
+from concplan.planning import IntentContract
 from tests._helpers import real_binary
 
 EXPECTED_EXAMPLES = ("account_transfer", "config_cache", "task_handoff", "visit_counter")
 FORBIDDEN_LOWLEVEL_TOKENS = ("Mutex", "RwLock", "Condvar", "Channel", "TypeHole", "SeqHole", "main::")
+FORBIDDEN_LEGACY_FILES = (
+    "REQUIREMENTS.md",
+    "requirements.json",
+    "contract.json",
+    "contract_explanation.json",
+    "model.scir.json",
+    "traceability_manifest.json",
+    "verification_summary.json",
+)
 
 
 class ExamplesLoaderAndArtifactsTests(unittest.TestCase):
-    def test_discovers_all_four_macro_examples(self):
+    def test_discovers_all_four_nl_only_examples(self):
         examples = list_examples()
         self.assertEqual([e.example_id for e in examples], list(EXPECTED_EXAMPLES))
 
         summary = examples_summary()
-        self.assertEqual(summary["schema"], "concir-examples-summary/1")
+        self.assertEqual(summary["schema"], "concir-examples-summary/2")
         self.assertEqual(summary["total"], 4)
         self.assertEqual(
             [e["example_id"] for e in summary["examples"]],
             list(EXPECTED_EXAMPLES),
         )
 
-    def test_each_example_has_macro_spec_and_valid_stage0_and_scir(self):
-        binary = real_binary()
+    def test_each_example_contains_only_macro_spec_md(self):
         for name in EXPECTED_EXAMPLES:
             ex = load_example(name)
             spec_text = ex.load_spec_text()
@@ -55,57 +60,23 @@ class ExamplesLoaderAndArtifactsTests(unittest.TestCase):
                     spec_text,
                     f"{name}/spec.md must stay macro-level (found '{tok}')",
                 )
-
-            self.assertTrue(ex.requirements_md_path and ex.requirements_md_path.is_file())
-            req_json = ex.load_requirements_json()
-            self.assertIsNotNone(req_json)
-            structured = StructuredRequirements.from_dict(req_json)
-            self.assertGreater(len(structured.clauses), 0)
-
-            clauses = ex.load_requirements_clauses()
-            self.assertEqual(set(clauses.keys()), {c.id for c in structured.clauses})
-
-            contract = ex.load_contract()
-            sanity = validate_contract_sanity(contract, structured)
-            self.assertTrue(sanity.ok, f"{name} sanity errors: {sanity.as_dict()}")
-
-            self.assertTrue(ex.contract_explanation_path and ex.contract_explanation_path.is_file())
-            self.assertTrue(ex.traceability_manifest_path and ex.traceability_manifest_path.is_file())
-            vsum = ex.metadata.get("verification_summary") or {}
-            self.assertEqual(vsum.get("e2e_status"), "verified", f"{name} summary: {vsum}")
-
-            scir = ex.load_model_scir()
-            self.assertIn("modules", scir)
-
-            if binary is not None:
-                with tempfile.TemporaryDirectory() as tmp:
-                    root = Path(tmp)
-                    client = ConcirClient(binary, workdir=root / "calls", timeout=60.0)
-                    scir_path = ex.model_scir_path
-                    lowered_path = root / "lowered.cir.json"
-                    low_res = client.lower(scir_path, out_path=lowered_path)
-                    self.assertEqual(low_res.status, "pass", f"{name} lower: {low_res.payload}")
-
-                    chk_res = client.check(lowered_path)
-                    self.assertEqual(chk_res.status, "valid", f"{name} check: {chk_res.payload}")
-
-                    sup_res = client.support(lowered_path)
-                    self.assertEqual(sup_res.status, "supported", f"{name} support: {sup_res.payload}")
-
-                    sum_res = client.summarize(lowered_path)
-                    self.assertEqual(sum_res.status, "pass", f"{name} summarize: {sum_res.payload}")
-
-                    exp_res = client.explore(lowered_path, ex.contract_path, engine="petri")
-                    self.assertEqual(exp_res.outcome, "PASS", f"{name} explore: {exp_res.payload}")
-                    self.assertTrue(exp_res.complete, f"{name} incomplete: {exp_res.payload}")
-                    for prop in (exp_res.payload or {}).get("properties", []):
-                        self.assertFalse(prop.get("vacuous"), f"{name} vacuous prop: {prop}")
+            for legacy in FORBIDDEN_LEGACY_FILES:
+                self.assertFalse(
+                    (ex.directory / legacy).exists(),
+                    f"legacy file {legacy} must be purged from examples/{name}",
+                )
 
 
 class TypedSymbolAndHoleErrorAttributionTests(unittest.TestCase):
     def test_resource_entity_compatibility_rejects_mutex_free_on_rwlock(self):
-        structured = StructuredRequirements.from_dict({
+        intent = IntentContract.from_raw({
             "title": "cache",
+            "summary": "Read-write cache",
+            "goals": [
+                {"id": "G1", "category": "safety", "verifiable": True, "description": "No deadlock."},
+            ],
+            "assumptions": [],
+            "scope": {"verified_concurrency": ["RwLock acquisition"], "deferred_sequential": []},
             "entities": {
                 "roles": ["reader", "writer"],
                 "resources": [
@@ -113,12 +84,10 @@ class TypedSymbolAndHoleErrorAttributionTests(unittest.TestCase):
                     {"name": "pending", "kind": "Var", "domain": "Int[0..=1]", "init": 0},
                 ],
             },
-            "clauses": [
-                {"id": "R1", "text": "No deadlock.", "category": "safety", "verifiable": True},
-            ],
+            "contract": {"name": "placeholder", "properties": [{"kind": "deadlock_free", "id": "p_dl", "req": ["G1"]}]},
         })
-        self.assertIsInstance(structured.entities, GroundedEntities)
-        self.assertEqual(structured.entities.resources, ["cache_lock", "pending"])
+        self.assertIsInstance(intent.entities, GroundedEntities)
+        self.assertEqual(intent.entities.resources, ["cache_lock", "pending"])
         bad_contract = {
             "name": "cache",
             "properties": [
@@ -126,11 +95,11 @@ class TypedSymbolAndHoleErrorAttributionTests(unittest.TestCase):
                     "kind": "safety",
                     "id": "bad-rwlock-pred",
                     "invariant": {"kind": "mutex_free", "resource": "main::cache_lock"},
-                    "req": ["R1"],
+                    "req": ["G1"],
                 }
             ],
         }
-        report = validate_contract_sanity(bad_contract, structured)
+        report = validate_contract_sanity(bad_contract, intent.to_validation_context())
         self.assertFalse(report.ok)
         self.assertIn(
             "incompatible_resource_predicate",
@@ -204,65 +173,169 @@ class UnifiedCliTests(unittest.TestCase):
             rc = cli_main(["list-examples"])
         self.assertEqual(rc, 0)
         payload = json.loads(buf.getvalue())
-        self.assertEqual(payload["schema"], "concir-examples-summary/1")
+        self.assertEqual(payload["schema"], "concir-examples-summary/2")
         self.assertEqual(payload["total"], 4)
         ids = {e["example_id"] for e in payload["examples"]}
         self.assertEqual(ids, set(EXPECTED_EXAMPLES))
 
-    def test_cli_formalize_entry_b_with_example(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                rc = cli_main(["--out", tmp, "formalize", "--example", "visit_counter"])
-            self.assertEqual(rc, 0, buf.getvalue())
-            payload = json.loads(buf.getvalue())
-            self.assertTrue(payload["ok"])
-            self.assertEqual(payload["entry"], "structured")
-
-    def test_cli_e2e_scripted_with_example(self):
+    def test_cli_plan_revise_and_build_scripted_with_example(self):
         binary = real_binary()
         if binary is None:
             raise unittest.SkipTest("concir-backend binary not found (set CONCIR_BACKEND)")
 
-        ex = load_example("visit_counter")
-        scir = ex.load_model_scir()
+        intent_payload = {
+            "title": "Concurrent Visit Counter",
+            "summary": "Two worker threads safely increment a synchronized counter.",
+            "goals": [
+                {"id": "G1", "category": "safety", "verifiable": True, "description": "No deadlock and exact total c == 2."},
+                {"id": "G2", "category": "liveness", "verifiable": True, "description": "Both workers complete."},
+            ],
+            "assumptions": [
+                {"id": "A1", "dimension": "worker_count", "assumption": "2 concurrent workers (w1, w2)", "rationale": "Bounded exploration", "override_hint": "Ask for more workers"},
+                {"id": "A2", "dimension": "sync_primitive", "assumption": "Single Mutex m protecting Var c", "rationale": "Exclusive increment", "override_hint": "Ask for atomics"},
+            ],
+            "scope": {
+                "verified_concurrency": ["Mutex m acquisition and bounded c increment in w1, w2"],
+                "deferred_sequential": [{"name": "h_w1", "kind": "seq_hole", "description": "Per-visit pure formatting"}],
+            },
+            "entities": {
+                "roles": ["w1", "w2"],
+                "resources": [
+                    {"name": "m", "kind": "Mutex", "domain": "unit"},
+                    {"name": "c", "kind": "Var", "domain": "Int[0..=2]", "init": 0},
+                ],
+            },
+            "contract": {
+                "name": "visit_counter_contract",
+                "properties": [
+                    {"kind": "deadlock_free", "id": "p_dl", "req": ["G1"]},
+                    {
+                        "kind": "ctl",
+                        "id": "p_done",
+                        "req": ["G2"],
+                        "formula": {"op": "af", "arg": {"op": "atom", "atom": {"kind": "function_completed", "function": "main::w1"}}},
+                    },
+                ],
+            },
+        }
+        scir_payload = {
+            "program": "visit_counter_plan",
+            "version": "5.0.0",
+            "entry": "main::main",
+            "modules": [{
+                "name": "main",
+                "req": ["G1", "G2"],
+                "provides": {"resources": ["m", "c"], "functions": ["main", "w1", "w2"]},
+                "requires": {"resources": [], "functions": []},
+                "resources": [
+                    {"name": "m", "kind": "sync", "type": "Mutex", "mode": "Sync", "req": ["G1"]},
+                    {"name": "c", "kind": "var", "type": "Var", "base": {"Int": [0, 2]}, "init": 0, "req": ["G1"]},
+                ],
+                "protection": [{"var": "c", "lock": "m"}],
+                "functions": [
+                    {
+                        "name": "main",
+                        "kind": "normal",
+                        "structured_body": [
+                            {"id": "b_scope", "kind": "scope", "funcs": ["main::w1", "main::w2"], "req": ["G1"]},
+                            {"id": "b_ret", "kind": "return"},
+                        ],
+                    },
+                    {
+                        "name": "w1",
+                        "kind": "normal",
+                        "form": "closure",
+                        "structured_body": [
+                            {"id": "b_lock1", "kind": "lock_guard", "resource": "main::m", "req": ["G1"], "body": [
+                                {"id": "h_w1", "kind": "seq_hole", "desc": "increment step", "reads": ["c"], "writes": ["c"], "updates_modeled": [{"target": "c", "expr": "c + 1"}], "expected_type": "i64", "req": ["G2"]},
+                            ]},
+                            {"id": "b_ret1", "kind": "return"},
+                        ],
+                    },
+                    {
+                        "name": "w2",
+                        "kind": "normal",
+                        "form": "closure",
+                        "structured_body": [
+                            {"id": "b_lock2", "kind": "lock_guard", "resource": "main::m", "req": ["G1"], "body": [
+                                {"id": "h_w2", "kind": "seq_hole", "desc": "increment step", "reads": ["c"], "writes": ["c"], "updates_modeled": [{"target": "c", "expr": "c + 1"}], "expected_type": "i64", "req": ["G2"]},
+                            ]},
+                            {"id": "b_ret2", "kind": "return"},
+                        ],
+                    },
+                ],
+            }],
+        }
+        plan_md = (
+            "# Concurrent Visit Counter\n\n"
+            "## Summary & Scope\nVerified Mutex counter with two workers.\n\n"
+            "## Explicit Engineering Assumptions\n| ID | Assumption |\n| :--- | :--- |\n| A1 | 2 workers |\n\n"
+            "## Architecture & Concurrency Flow\n```mermaid\nflowchart LR\n  main --> w1\n```\n\n"
+            "## Sequential Implementation Holes\n- `h_w1`: pure step\n\n"
+            "## Formal Verification Verdict\n- Status: PASS\n"
+        )
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            script_path = root / "script.json"
-            script_path.write_text(
-                json.dumps([{"text": json.dumps(scir)}]), encoding="utf-8"
-            )
-            hole_script_path = root / "hole_script.json"
-            hole_script_path.write_text(
-                json.dumps([{
-                    "text": json.dumps({
-                        "th1": "#[derive(Clone, Debug, Default, PartialEq)]\npub struct VisitSummary { pub count: i64, pub ready: bool }",
-                        "h_record_a": "()",
-                        "h_ready_a": "()",
-                        "h_record_b": "()",
-                        "h_ready_b": "()",
-                    })
-                }]),
-                encoding="utf-8",
-            )
-            report_path = root / "e2e_report.json"
+            intent_s = root / "intent.json"
+            scir_s = root / "scir.json"
+            bp_s = root / "bp.json"
+            hole_s = root / "hole.json"
+            intent_s.write_text(json.dumps([{"text": json.dumps(intent_payload)}]), encoding="utf-8")
+            scir_s.write_text(json.dumps([{"text": json.dumps(scir_payload)}]), encoding="utf-8")
+            bp_s.write_text(json.dumps([{"text": plan_md}]), encoding="utf-8")
+            hole_s.write_text(json.dumps([{"text": json.dumps({"h_w1": "1", "h_w2": "1"})}]), encoding="utf-8")
+
+            plan_dir = root / "plan-out"
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = cli_main([
                     "--binary", str(binary),
-                    "--out", str(root / "out"),
-                    "e2e",
+                    "--out", str(plan_dir),
+                    "plan",
                     "--example", "visit_counter",
+                    "--provider", "scripted",
+                    "--intent-script", str(intent_s),
+                    "--scir-script", str(scir_s),
+                    "--blueprint-script", str(bp_s),
+                ])
+            self.assertEqual(rc, 0, buf.getvalue())
+            plan_out = json.loads(buf.getvalue())
+            self.assertFalse(plan_out["approved"])
+            self.assertTrue((plan_dir / "plan.md").is_file())
+            self.assertTrue((plan_dir / "llm_trace" / "trace_summary.json").is_file())
+
+            # Without --approve, build must fail (exit 1).
+            buf_unapp = io.StringIO()
+            with contextlib.redirect_stdout(buf_unapp):
+                rc_unapp = cli_main([
+                    "--binary", str(binary),
+                    "build",
+                    "--plan", str(plan_dir),
+                    "--provider", "scripted",
+                    "--hole-script", str(hole_s),
+                    "--ast-only",
+                ])
+            self.assertEqual(rc_unapp, 1)
+
+            # With --approve and --ast-only, build verifies cleanly!
+            buf_build = io.StringIO()
+            report_path = root / "build_report.json"
+            with contextlib.redirect_stdout(buf_build):
+                rc_build = cli_main([
+                    "--binary", str(binary),
+                    "--out", str(root / "build-out"),
+                    "build",
+                    "--plan", str(plan_dir),
+                    "--approve",
                     "--codegen-mode", "mechanical",
                     "--provider", "scripted",
-                    "--script", str(script_path),
-                    "--hole-script", str(hole_script_path),
+                    "--hole-script", str(hole_s),
                     "--ast-only",
                     "--report", str(report_path),
                 ])
-            self.assertEqual(rc, 0, buf.getvalue())
-            out = json.loads(buf.getvalue())
+            self.assertEqual(rc_build, 0, buf_build.getvalue())
+            out = json.loads(buf_build.getvalue())
             self.assertEqual(out["status"], "verified")
             self.assertTrue(out["ok"])
             self.assertTrue(report_path.is_file())

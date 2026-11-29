@@ -19,9 +19,11 @@ from concplan.core.models import Consumption, ModelConfig, normalize_token_usage
 from concplan.core.prompts import (
     ACTIVE_PROMPT_ASSETS,
     anchor_synthesis_system_prompt,
-    clauses_to_req_ir_system_prompt,
     hole_repair_system_prompt,
     local_revision_system_prompt,
+    plan_blueprint_md_system_prompt,
+    plan_intent_contract_system_prompt,
+    plan_scir_repair_system_prompt,
     prompt_asset_record,
     scir_generation_system_prompt,
 )
@@ -90,8 +92,10 @@ class PromptAssetTests(unittest.TestCase):
         self.assertIn("seq_hole", scir_generation_system_prompt())
         self.assertIn("escalate", hole_repair_system_prompt())
         self.assertIn("#![forbid(unsafe_code)]", anchor_synthesis_system_prompt())
-        self.assertIn("new_resources", local_revision_system_prompt())
-        self.assertIn("concir-req-ir/1", clauses_to_req_ir_system_prompt())
+        self.assertIn("assumptions", plan_intent_contract_system_prompt())
+        self.assertIn("SCIR", plan_scir_repair_system_prompt())
+        self.assertIn("SCIR", local_revision_system_prompt())
+        self.assertIn("mermaid", plan_blueprint_md_system_prompt().lower())
 
 
 class _FakeChatCompletions:
