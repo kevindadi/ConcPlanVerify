@@ -1,4 +1,4 @@
-"""End-to-end bi-level verification driver (Stage 0 + Loops A, B, C)."""
+"""End-to-end verification pipeline (v7 NL-Only Verified Plan Mode + Loops A, B, and C)."""
 
 from __future__ import annotations
 
@@ -26,18 +26,605 @@ from ..code_verify.static_verify import (
 )
 from ..core.concir_client import ConcirClient
 from ..core.json_utils import exclusive_run_dir, extract_json, write_json
-from ..core.prompts import build_check_feedback, build_explore_feedback, render_feedback
-from ..core.providers import CandidateProvider, CandidateRequest
-from ..formalize import (
-    explain_contract_data,
-    formalize_from_nl,
-    formalize_from_structured,
-    nl_to_clauses,
+from ..core.llm import LlmClient, create_llm_client, default_base_url
+from ..core.llm_trace import LlmTraceRecorder
+from ..core.models import ModelConfig
+from ..core.prompts import (
+    anchor_synthesis_system_prompt,
+    build_check_feedback,
+    build_explore_feedback,
+    hole_user_prompt_builder,
+    render_feedback,
 )
+from ..core.providers import CandidateProvider, CandidateRequest, LlmCandidateProvider
+from ..formalize import explain_contract_data
 from ..model_verify.runner import verify_model_candidate
 from ..model_verify.triage import triage_verification_failure, try_deterministic_lock_repair
+from ..planning import PlanBundle, approve_plan, create_plan, revise_plan
 from .fill_prompts import build_hole_fill_prompt, build_hole_repair_prompt, parse_hole_reply
 from .manifest import E2EResult, EscalationEvent, build_traceability_manifest
+
+
+def _default_hole_llm_client(
+    llm_client: LlmClient | None,
+    model_config: ModelConfig | None,
+) -> tuple[LlmClient, str]:
+    cfg = model_config or ModelConfig(
+        name="deepseek",
+        provider="deepseek",
+        model_id="deepseek-chat",
+        api_key_env="DEEPSEEK_API_KEY",
+        base_url=default_base_url("deepseek"),
+    )
+    client = llm_client or create_llm_client(cfg)
+    return client, cfg.model_id
+
+
+def _resolve_hole_provider(
+    *,
+    hole_provider: CandidateProvider | None,
+    llm_client: LlmClient | None,
+    model_config: ModelConfig | None,
+    recorder: LlmTraceRecorder,
+) -> CandidateProvider:
+    if hole_provider is not None:
+        if isinstance(hole_provider, LlmCandidateProvider) and hole_provider.recorder is None:
+            hole_provider.recorder = recorder
+        return hole_provider
+    cfg = model_config or ModelConfig(
+        name="deepseek",
+        provider="deepseek",
+        model_id="deepseek-chat",
+        api_key_env="DEEPSEEK_API_KEY",
+        base_url=default_base_url("deepseek"),
+    )
+    client = llm_client or create_llm_client(cfg)
+    return LlmCandidateProvider(
+        client,
+        model=cfg,
+        system_prompt=anchor_synthesis_system_prompt(),
+        user_prompt_builder=hole_user_prompt_builder,
+        recorder=recorder,
+        stage="hole_fill",
+    )
+
+
+def _propose_hole_traced(
+    provider: CandidateProvider,
+    req: CandidateRequest,
+    *,
+    recorder: LlmTraceRecorder,
+    stage: str,
+) -> Any:
+    if isinstance(provider, LlmCandidateProvider):
+        provider.recorder = recorder
+        provider.stage = stage
+        return provider.propose(req)
+    resp = provider.propose(req)
+    recorder.record(
+        provider=resp.source,
+        model_id=resp.source,
+        system_prompt="",
+        user_prompt=req.requirements,
+        response_text=resp.text,
+        usage=resp.usage,
+        error=resp.error,
+        stage=stage,
+        attempt=req.attempt,
+    )
+    return resp
+
+
+def _run_stage3_4_epoch(
+    *,
+    epoch: int,
+    epoch_dir: Path,
+    requirements: str,
+    contract: dict[str, Any],
+    contract_path: Path,
+    verified_cir_path: Path,
+    last_verified_text: str,
+    client: ConcirClient,
+    hole_prov: CandidateProvider,
+    verifier: CompositeStaticVerifier,
+    codegen_fn: Callable[[Path, Path], dict[str, Any]] | None,
+    codegen_mode: str,
+    max_hole_rounds: int,
+    run_dynamic_conform: bool,
+    native_runs: int,
+    miri_seeds: int,
+    result: E2EResult,
+    recorder: LlmTraceRecorder,
+) -> tuple[str, str | None, EscalationEvent | None, dict[str, Any] | None, StaticVerificationReport | None]:
+    """Execute Stage 3 (skeleton codegen + hole fill) and Stage 4 (static verify + Loop B)."""
+    skeleton_dir = epoch_dir / "skeleton"
+    filled_dir = epoch_dir / "filled"
+    try:
+        if codegen_fn is not None:
+            codegen_fn(verified_cir_path, skeleton_dir)
+        else:
+            default_codegen(verified_cir_path, skeleton_dir, mode=codegen_mode, binary=client.binary)
+    except Exception as exc:  # noqa: BLE001
+        return "tool_error", f"codegen failed: {exc}", None, None, None
+
+    result.skeleton_dir = str(skeleton_dir)
+    result.filled_dir = str(filled_dir)
+
+    holes = holes_of(skeleton_dir)
+    fn_holes = fn_holes_of(skeleton_dir)
+    type_holes = type_holes_of(skeleton_dir)
+    all_hole_entries = list(type_holes) + list(holes) + list(fn_holes)
+    current_fills: dict[str, str] = {}
+    escalate_now: EscalationEvent | None = None
+    last_codegen_filled: dict[str, Any] | None = None
+
+    if all_hole_entries:
+        prompt_text = build_hole_fill_prompt(skeleton_dir, requirements)
+        hole_req = CandidateRequest(
+            requirements=prompt_text,
+            contract=contract,
+            feedback=None,
+            attempt=1,
+            current_program=last_verified_text,
+        )
+        hole_resp = _propose_hole_traced(
+            hole_prov,
+            hole_req,
+            recorder=recorder,
+            stage=f"hole_fill_epoch{epoch}",
+        )
+        fill_rec: dict[str, Any] = {
+            "epoch": epoch,
+            "round": 0,
+            "kind": "initial_fill",
+            "target_holes": [h["id"] for h in all_hole_entries],
+            "source": hole_resp.source,
+        }
+        result.hole_rounds.append(fill_rec)
+        if hole_resp.error:
+            return "failed", f"hole provider error: {hole_resp.error}", None, None, None
+
+        parsed_fills, esc = parse_hole_reply(hole_resp.text)
+        if esc is not None:
+            fill_rec["result"] = "escalate"
+            fill_rec["escalation"] = esc
+            escalate_now = EscalationEvent(
+                index=len(result.escalations) + 1,
+                source="hole_provider_explicit",
+                reason=esc["reason"],
+                module=esc.get("module"),
+                offending_holes=[h["id"] for h in all_hole_entries],
+                req_clauses=sorted({str(r) for h in all_hole_entries for r in (h.get("req") or [])}),
+            )
+            recorder.attach_last_verifier_outcome(
+                status="escalate",
+                feedback={"reason": esc["reason"]},
+                stage=f"hole_fill_epoch{epoch}",
+            )
+            return "escalate", None, escalate_now, last_codegen_filled, None
+
+        if parsed_fills is None:
+            recorder.attach_last_verifier_outcome(
+                status="parse_error",
+                feedback="hole provider returned invalid JSON",
+                stage=f"hole_fill_epoch{epoch}",
+            )
+            return "failed", "hole provider returned invalid JSON", None, None, None
+
+        current_fills = parsed_fills
+        fill_rec["result"] = "filled"
+        fill_rec["applied"] = sorted(current_fills.keys())
+
+        fill_info = fill_holes_marked(skeleton_dir, filled_dir, current_fills)
+        cmap_path = Path(fill_info["codegen_filled_path"])
+        last_codegen_filled = json.loads(cmap_path.read_text(encoding="utf-8"))
+    else:
+        if filled_dir.exists():
+            shutil.rmtree(filled_dir)
+        shutil.copytree(skeleton_dir, filled_dir)
+        cmap_path = filled_dir / "codegen_filled.json"
+        last_codegen_filled = augment_codegen_map_with_hole_ranges(
+            skeleton_dir, filled_dir, {}, out_path=cmap_path
+        )
+
+    result.fills = dict(current_fills)
+
+    # ---- Stage 4: Static Verification + Loop B (Hole-Local Repair) ----
+    static_report = verifier.verify(
+        skeleton_dir=skeleton_dir,
+        filled_dir=filled_dir,
+        spec_path=verified_cir_path,
+        contract_path=contract_path,
+        codegen_map_path=cmap_path,
+        fills=current_fills,
+    )
+    last_static_report = static_report
+    result.static_report = static_report.as_dict()
+    if static_report.metadata.get("codegen_filled_path"):
+        cf_path = Path(static_report.metadata["codegen_filled_path"])
+        if cf_path.is_file():
+            last_codegen_filled = json.loads(cf_path.read_text(encoding="utf-8"))
+
+    if all_hole_entries:
+        recorder.attach_last_verifier_outcome(
+            status=static_report.status,
+            feedback={"offending_holes": static_report.offending_holes},
+            stage=f"hole_fill_epoch{epoch}",
+        )
+
+    repair_round = 0
+    while (
+        static_report.status in ("fail_hole", "fail_refinement")
+        and static_report.offending_holes
+        and repair_round < max_hole_rounds
+    ):
+        repair_round += 1
+        offending = list(static_report.offending_holes)
+        repair_prompt = build_hole_repair_prompt(
+            skeleton_dir,
+            requirements,
+            offending,
+            current_fills,
+            static_report.violations,
+        )
+        repair_req = CandidateRequest(
+            requirements=repair_prompt,
+            contract=contract,
+            feedback=json.dumps(
+                [v.as_dict() for v in static_report.violations],
+                ensure_ascii=False,
+                indent=2,
+            ),
+            attempt=repair_round,
+            previous_candidate=json.dumps(
+                {h: current_fills.get(h, "") for h in offending}, ensure_ascii=False
+            ),
+            current_program=last_verified_text,
+        )
+        repair_resp = _propose_hole_traced(
+            hole_prov,
+            repair_req,
+            recorder=recorder,
+            stage=f"hole_repair_epoch{epoch}_r{repair_round}",
+        )
+        rep_rec: dict[str, Any] = {
+            "epoch": epoch,
+            "round": repair_round,
+            "kind": "hole_repair",
+            "target_holes": offending,
+            "source": repair_resp.source,
+        }
+        result.hole_rounds.append(rep_rec)
+        if repair_resp.error:
+            rep_rec["result"] = "provider_error"
+            rep_rec["error"] = repair_resp.error
+            break
+
+        parsed_patch, esc = parse_hole_reply(repair_resp.text)
+        if esc is not None:
+            rep_rec["result"] = "escalate"
+            rep_rec["escalation"] = esc
+            escalate_now = EscalationEvent(
+                index=len(result.escalations) + 1,
+                source="hole_provider_explicit",
+                reason=esc["reason"],
+                module=esc.get("module"),
+                offending_holes=offending,
+                req_clauses=sorted({r for v in static_report.violations for r in v.req_clauses}),
+                violations=[v.as_dict() for v in static_report.violations],
+            )
+            recorder.attach_last_verifier_outcome(
+                status="escalate",
+                feedback={"reason": esc["reason"]},
+                stage=f"hole_repair_epoch{epoch}_r{repair_round}",
+            )
+            return "escalate", None, escalate_now, last_codegen_filled, last_static_report
+
+        if parsed_patch is None:
+            rep_rec["result"] = "parse_error"
+            recorder.attach_last_verifier_outcome(
+                status="parse_error",
+                feedback="hole repair returned invalid JSON",
+                stage=f"hole_repair_epoch{epoch}_r{repair_round}",
+            )
+            continue
+
+        updated: list[str] = []
+        for hid in offending:
+            if hid in parsed_patch:
+                current_fills[hid] = parsed_patch[hid]
+                updated.append(hid)
+        rep_rec["updated_holes"] = updated
+        result.fills = dict(current_fills)
+
+        fill_info = fill_holes_marked(skeleton_dir, filled_dir, current_fills)
+        cmap_path = Path(fill_info["codegen_filled_path"])
+        last_codegen_filled = json.loads(cmap_path.read_text(encoding="utf-8"))
+
+        static_report = verifier.verify(
+            skeleton_dir=skeleton_dir,
+            filled_dir=filled_dir,
+            spec_path=verified_cir_path,
+            contract_path=contract_path,
+            codegen_map_path=cmap_path,
+            fills=current_fills,
+        )
+        last_static_report = static_report
+        result.static_report = static_report.as_dict()
+        rep_rec["verify_status"] = static_report.status
+        recorder.attach_last_verifier_outcome(
+            status=static_report.status,
+            feedback={"repair_round": repair_round, "offending_holes": static_report.offending_holes},
+            stage=f"hole_repair_epoch{epoch}_r{repair_round}",
+        )
+        if static_report.status == "pass":
+            rep_rec["result"] = "repaired"
+            break
+        rep_rec["result"] = static_report.status
+
+    if static_report.status == "pass":
+        if run_dynamic_conform:
+            effective_mode = (last_codegen_filled or {}).get("mode") or codegen_mode
+            if effective_mode == "anchor":
+                result.dynamic_report = {
+                    "skipped": True,
+                    "mode": "anchor",
+                    "reason": "Anchor Safe Rust emits zero-instrumentation std::sync primitives without cir_trace",
+                }
+            else:
+                traces = collect_traces(
+                    filled_dir,
+                    native_runs=native_runs,
+                    miri_seeds=miri_seeds,
+                    run_miri=miri_seeds > 0,
+                    calls_dir=epoch_dir / "dynamic-traces",
+                )
+                dyn = conform_all(verified_cir_path, traces, binary=client.binary)
+                result.dynamic_report = dyn
+                if dyn.get("violation", 0) > 0:
+                    return (
+                        "failed",
+                        f"dynamic conformance reported {dyn['violation']} violation(s)",
+                        None,
+                        last_codegen_filled,
+                        last_static_report,
+                    )
+        return "verified", None, None, last_codegen_filled, last_static_report
+
+    if static_report.status == "unknown":
+        return (
+            "unknown",
+            static_report.error or "static verification returned unknown",
+            None,
+            last_codegen_filled,
+            last_static_report,
+        )
+
+    if static_report.offending_holes:
+        src = "hole_repair_exhausted"
+        reason = (
+            f"hole-local repair exhausted {max_hole_rounds} round(s) with "
+            f"unresolved violations in holes {static_report.offending_holes}"
+        )
+    elif static_report.status == "fail_skeleton":
+        src = "skeleton_fail"
+        reason = "skeleton integrity check failed outside holes"
+    else:
+        src = "refinement_non_hole"
+        reason = (
+            static_report.error
+            or f"static verification failed with status '{static_report.status}'"
+        )
+    escalate_now = EscalationEvent(
+        index=len(result.escalations) + 1,
+        source=src,
+        reason=reason,
+        module=None,
+        offending_holes=list(static_report.offending_holes),
+        req_clauses=sorted({r for v in static_report.violations for r in v.req_clauses}),
+        violations=[v.as_dict() for v in static_report.violations],
+    )
+    return "escalate", None, escalate_now, last_codegen_filled, last_static_report
+
+
+def build_approved_plan(
+    plan: PlanBundle | Path | str,
+    *,
+    client: ConcirClient,
+    out_dir: Path | str | None = None,
+    llm_client: LlmClient | None = None,
+    model_config: ModelConfig | None = None,
+    hole_provider: CandidateProvider | None = None,
+    static_verifier: CompositeStaticVerifier | None = None,
+    max_hole_rounds: int = 3,
+    max_escalations: int = 1,
+    require_approval: bool = True,
+    approve: bool = False,
+    auto_escalate_replan: bool = False,
+    run_dynamic_conform: bool = False,
+    native_runs: int = 10,
+    miri_seeds: int = 0,
+    modular_refinement: bool = False,
+    focus_modules: list[str] | None = None,
+    codegen_fn: Callable[[Path, Path], dict[str, Any]] | None = None,
+    codegen_mode: str = "anchor",
+    intent_provider: CandidateProvider | None = None,
+    scir_provider: CandidateProvider | None = None,
+    repair_provider: CandidateProvider | None = None,
+    blueprint_provider: CandidateProvider | None = None,
+) -> E2EResult:
+    """Compile and verify Rust skeleton + filled crate from a Verified PlanBundle (Stage 3-4)."""
+    loaded_plan = plan if isinstance(plan, PlanBundle) else PlanBundle.load(plan)
+    base_out = out_dir or (
+        Path(loaded_plan.out_dir) / "build" if loaded_plan.out_dir else Path("out/build")
+    )
+    run_dir = exclusive_run_dir(base_out, prefix="build")
+    recorder = LlmTraceRecorder(run_dir / "llm_trace")
+    result = E2EResult(
+        status="failed",
+        out_dir=str(run_dir),
+        plan_dir=loaded_plan.out_dir,
+        llm_trace_dir=str(recorder.trace_dir),
+    )
+
+    def _write_res() -> None:
+        write_json(run_dir / "e2e_result.json", result.as_dict())
+
+    expected_hash = loaded_plan.compute_hash()
+    if loaded_plan.plan_hash and loaded_plan.plan_hash != expected_hash:
+        result.error = (
+            "Plan integrity hash mismatch: contract or SCIR changed outside Plan Mode; "
+            "re-run plan/revise before building."
+        )
+        _write_res()
+        return result
+
+    if approve and not loaded_plan.approved:
+        loaded_plan = approve_plan(loaded_plan)
+        if loaded_plan.out_dir and Path(loaded_plan.out_dir).is_dir():
+            loaded_plan.save(loaded_plan.out_dir)
+
+    if require_approval and not loaded_plan.approved:
+        result.error = (
+            "Plan is not yet approved. Inspect plan.md and re-run with --approve / approve=True."
+        )
+        _write_res()
+        return result
+
+    active_plan = loaded_plan
+    verifier = static_verifier or CompositeStaticVerifier([
+        AstHolePurityPlugin(),
+        O3DataGuardPlugin(),
+        SpnMirRefinementPlugin(
+            client=client,
+            modular=modular_refinement,
+            focus_modules=focus_modules,
+        ),
+    ])
+    hole_prov = _resolve_hole_provider(
+        hole_provider=hole_provider,
+        llm_client=llm_client,
+        model_config=model_config,
+        recorder=recorder,
+    )
+
+    last_verified_program_dict: dict[str, Any] | None = None
+    last_trace_map: dict[str, Any] | None = None
+    last_codegen_filled: dict[str, Any] | None = None
+    last_static_report: StaticVerificationReport | None = None
+
+    def _finalize(status: str, error: str | None = None) -> E2EResult:
+        result.status = status
+        result.error = error
+        requirements_text = (
+            active_plan.intent.render_context_markdown() + "\n\n" + active_plan.plan_md
+        )
+        manifest = build_traceability_manifest(
+            status=status,
+            requirements=requirements_text,
+            contract=active_plan.contract,
+            program_dict=last_verified_program_dict,
+            trace_map=last_trace_map,
+            codegen_filled=last_codegen_filled,
+            model_report=result.model_report,
+            static_report=last_static_report,
+            dynamic_report=result.dynamic_report,
+            escalations=result.escalations,
+            hole_rounds=result.hole_rounds,
+            requirements_clauses=active_plan.intent.goal_map(),
+            formalization={
+                "intent_contract": active_plan.intent.as_dict(),
+                "plan_hash": active_plan.plan_hash,
+                "approved": active_plan.approved,
+                "proof_summary": active_plan.proof_summary.as_dict(),
+            },
+            nl_explanations=active_plan.contract_explanation,
+            client=client,
+        )
+        manifest_path = write_json(run_dir / "traceability_manifest.json", manifest)
+        result.manifest = manifest
+        result.manifest_path = str(manifest_path)
+        result.vacuity_status = manifest.get("vacuity_status")
+        result.modular_reports = manifest.get("modular_reports")
+        _write_res()
+        return result
+
+    total_epochs = (max_escalations + 1) if auto_escalate_replan else 1
+    for epoch in range(total_epochs):
+        epoch_dir = run_dir / f"epoch-{epoch}"
+        epoch_dir.mkdir(parents=True, exist_ok=True)
+
+        active_cir = active_plan.lowered_cir or active_plan.scir
+        last_verified_program_dict = active_cir
+        last_trace_map = active_plan.trace_map
+        verified_cir_path = write_json(epoch_dir / "verified.cir.json", active_cir)
+        contract_path = write_json(epoch_dir / "contract.json", active_plan.contract)
+        result.verified_cir_path = str(verified_cir_path)
+        result.model_report = active_plan.proof_summary.as_dict()
+        if active_plan.trace_map is not None:
+            tm_path = write_json(epoch_dir / "trace_map.json", active_plan.trace_map)
+            result.trace_map_path = str(tm_path)
+
+        requirements_text = (
+            active_plan.intent.render_context_markdown()
+            + "\n\n## Approved Plan\n"
+            + active_plan.plan_md
+        )
+        status, err, esc, cg_filled, st_report = _run_stage3_4_epoch(
+            epoch=epoch,
+            epoch_dir=epoch_dir,
+            requirements=requirements_text,
+            contract=active_plan.contract,
+            contract_path=contract_path,
+            verified_cir_path=verified_cir_path,
+            last_verified_text=json.dumps(active_cir, ensure_ascii=False, indent=2),
+            client=client,
+            hole_prov=hole_prov,
+            verifier=verifier,
+            codegen_fn=codegen_fn,
+            codegen_mode=codegen_mode,
+            max_hole_rounds=max_hole_rounds,
+            run_dynamic_conform=run_dynamic_conform,
+            native_runs=native_runs,
+            miri_seeds=miri_seeds,
+            result=result,
+            recorder=recorder,
+        )
+        if cg_filled is not None:
+            last_codegen_filled = cg_filled
+        if st_report is not None:
+            last_static_report = st_report
+
+        if status != "escalate":
+            return _finalize(status, err)
+
+        assert esc is not None
+        result.escalations.append(esc.as_dict())
+        if not auto_escalate_replan or epoch >= max_escalations:
+            return _finalize(
+                "needs_plan_reapproval",
+                f"Post-codegen escalation requires Plan revision & re-approval: {esc.reason}",
+            )
+
+        feedback_msg = (
+            "Post-codegen static verification could not resolve violations within SeqHole/TypeHole "
+            f"boundaries ({esc.source}): {esc.reason}. Revise the SCIR model/assumptions accordingly."
+        )
+        active_plan = revise_plan(
+            active_plan,
+            feedback_msg,
+            client=client,
+            out_dir=run_dir / f"replan-epoch-{epoch + 1}",
+            llm_client=llm_client,
+            model_config=model_config,
+            intent_provider=intent_provider,
+            scir_provider=scir_provider,
+            repair_provider=repair_provider,
+            blueprint_provider=blueprint_provider,
+            approve=True,
+        )
+
+    return _finalize("failed", "build terminated without verification")
 
 
 def run_e2e_pipeline(
@@ -45,7 +632,7 @@ def run_e2e_pipeline(
     requirements: str | None = None,
     contract: dict[str, Any] | None = None,
     client: ConcirClient,
-    cir_provider: CandidateProvider,
+    cir_provider: CandidateProvider | None = None,
     hole_provider: CandidateProvider | None = None,
     out_dir: Path | str,
     static_verifier: CompositeStaticVerifier | None = None,
@@ -61,152 +648,126 @@ def run_e2e_pipeline(
     requirements_clauses: dict[str, str] | None = None,
     codegen_fn: Callable[[Path, Path], dict[str, Any]] | None = None,
     nl_spec: str | None = None,
-    clause_provider: CandidateProvider | None = None,
-    contract_provider: CandidateProvider | None = None,
+    llm_client: LlmClient | None = None,
+    model_config: ModelConfig | None = None,
+    intent_provider: CandidateProvider | None = None,
+    scir_provider: CandidateProvider | None = None,
+    repair_provider: CandidateProvider | None = None,
+    blueprint_provider: CandidateProvider | None = None,
     modular_refinement: bool = False,
     focus_modules: list[str] | None = None,
     req_ir: dict[str, Any] | Path | str | None = None,
-    synthesize_req_ir: bool = False,
-    req_ir_provider: CandidateProvider | None = None,
     enable_deterministic_repair: bool = True,
     codegen_mode: str = "anchor",
     no_por: bool = False,
 ) -> E2EResult:
-    """Run the complete traceable bi-level verification pipeline (Stage 0 + Loops A, B, and C)."""
-    run_dir = exclusive_run_dir(out_dir, prefix="e2e")
-    result = E2EResult(status="failed", out_dir=str(run_dir))
+    """Run one-shot E2E verification.
 
-    # ---- Stage 0: Autoformalization ----
-    formalization_dict: dict[str, Any] | None = None
-    nl_explanations_dict: dict[str, Any] | None = None
-    active_requirements: str = requirements or ""
-    active_contract: dict[str, Any] | None = contract
-    active_clauses: dict[str, str] | None = dict(requirements_clauses) if requirements_clauses else None
-    active_req_ir: dict[str, Any] | None = None
-    if req_ir is not None:
-        if isinstance(req_ir, dict):
-            active_req_ir = dict(req_ir)
-        else:
-            active_req_ir = json.loads(Path(req_ir).expanduser().resolve().read_text(encoding="utf-8"))
+    - **NL-first path** (``nl_spec`` provided and ``contract is None``): runs
+      ``create_plan(..., approve=True)`` followed by ``build_approved_plan(..., auto_escalate_replan=True)``.
+    - **Direct contract+CIR path** (``contract`` provided): preserves direct Loop A -> Stage 3-4
+      verification for fixture-based tests and low-level callers.
+    """
+    if nl_spec is not None and contract is None:
+        run_dir = exclusive_run_dir(out_dir, prefix="e2e")
+        try:
+            plan = create_plan(
+                nl_spec,
+                client=client,
+                out_dir=run_dir / "plan",
+                llm_client=llm_client,
+                model_config=model_config,
+                intent_provider=intent_provider,
+                scir_provider=scir_provider or cir_provider,
+                repair_provider=repair_provider,
+                blueprint_provider=blueprint_provider,
+                max_scir_rounds=max_cir_rounds,
+                no_por=no_por,
+                enable_deterministic_repair=enable_deterministic_repair,
+                approve=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            fail_res = E2EResult(
+                status="failed",
+                out_dir=str(run_dir),
+                plan_dir=str(run_dir / "plan"),
+                llm_trace_dir=str(run_dir / "plan" / "llm_trace"),
+                error=f"Plan Mode failed: {exc}",
+            )
+            write_json(run_dir / "e2e_result.json", fail_res.as_dict())
+            return fail_res
+        return build_approved_plan(
+            plan,
+            client=client,
+            out_dir=run_dir / "build",
+            llm_client=llm_client,
+            model_config=model_config,
+            hole_provider=hole_provider,
+            static_verifier=static_verifier,
+            max_hole_rounds=max_hole_rounds,
+            max_escalations=max_escalations,
+            require_approval=True,
+            approve=True,
+            auto_escalate_replan=True,
+            run_dynamic_conform=run_dynamic_conform,
+            native_runs=native_runs,
+            miri_seeds=miri_seeds,
+            modular_refinement=modular_refinement,
+            focus_modules=focus_modules,
+            codegen_fn=codegen_fn,
+            codegen_mode=codegen_mode,
+            intent_provider=intent_provider,
+            scir_provider=scir_provider or cir_provider,
+            repair_provider=repair_provider,
+            blueprint_provider=blueprint_provider,
+        )
+
+    if contract is None:
+        raise ValueError("run_e2e_pipeline requires nl_spec (NL-only path) or explicit contract")
+
+    run_dir = exclusive_run_dir(out_dir, prefix="e2e")
+    recorder = LlmTraceRecorder(run_dir / "llm_trace")
+    result = E2EResult(status="failed", out_dir=str(run_dir), llm_trace_dir=str(recorder.trace_dir))
+    active_requirements = requirements or nl_spec or ""
+    active_clauses = dict(requirements_clauses) if requirements_clauses else None
+    nl_explanations_dict = explain_contract_data(contract, client=client).as_dict()
+    result.nl_explanations = nl_explanations_dict
 
     def _write_e2e_result() -> None:
         write_json(run_dir / "e2e_result.json", result.as_dict())
 
-    def _apply_stage0(form_res) -> bool:
-        nonlocal formalization_dict, nl_explanations_dict, active_requirements, active_contract, active_clauses, active_req_ir
-        formalization_dict = form_res.as_dict()
-        nl_explanations_dict = form_res.explanation.as_dict()
-        active_requirements = form_res.requirements_md
-        active_contract = form_res.contract
-        active_clauses = active_clauses or form_res.requirements.clause_map()
-        if active_req_ir is None and form_res.req_ir is not None:
-            active_req_ir = form_res.req_ir
-        if form_res.req_check is not None:
-            result.req_net_check = form_res.req_check
-        result.formalization = formalization_dict
-        result.nl_explanations = nl_explanations_dict
-        if not form_res.sanity.ok:
-            result.error = (
-                "Stage 0 contract sanity check failed: "
-                + "; ".join(i.message for i in form_res.sanity.errors)
-            )
-            _write_e2e_result()
-            return False
-        return True
-
-    if nl_spec is not None and active_contract is None:
-        try:
-            form_res = formalize_from_nl(
-                nl_spec,
-                clause_provider=clause_provider or cir_provider,
-                contract_provider=contract_provider or clause_provider or cir_provider,
-                req_ir_provider=req_ir_provider,
-                client=client,
-                out_dir=run_dir / "stage0",
-                req_ir=active_req_ir,
-                synthesize_req_ir=synthesize_req_ir,
-            )
-        except Exception as exc:  # noqa: BLE001
-            result.error = f"Stage 0 formalize_from_nl failed: {exc}"
-            _write_e2e_result()
-            return result
-        if not _apply_stage0(form_res):
-            return result
-    elif nl_spec is not None and active_contract is not None:
-        if clause_provider is not None:
-            try:
-                structured = nl_to_clauses(nl_spec, clause_provider)
-                form_res = formalize_from_structured(
-                    structured,
-                    contract=active_contract,
-                    client=client,
-                    out_dir=run_dir / "stage0",
-                    req_ir=active_req_ir,
-                )
-                _apply_stage0(form_res)
-            except Exception as exc:  # noqa: BLE001
-                result.error = f"Stage 0 nl_to_clauses failed: {exc}"
-                _write_e2e_result()
-                return result
-        else:
-            active_requirements = active_requirements or nl_spec
-            nl_explanations_dict = explain_contract_data(active_contract, client=client).as_dict()
-            result.nl_explanations = nl_explanations_dict
-    elif active_contract is None:
-        if not active_requirements:
-            raise ValueError("run_e2e_pipeline requires requirements or nl_spec")
-        try:
-            form_res = formalize_from_structured(
-                active_requirements,
-                contract_provider=contract_provider or cir_provider,
-                req_ir_provider=req_ir_provider,
-                client=client,
-                out_dir=run_dir / "stage0",
-                req_ir=active_req_ir,
-                synthesize_req_ir=synthesize_req_ir,
-            )
-        except Exception as exc:  # noqa: BLE001
-            result.error = f"Stage 0 formalize_from_structured failed: {exc}"
-            _write_e2e_result()
-            return result
-        if not _apply_stage0(form_res):
-            return result
-    else:
-        nl_explanations_dict = explain_contract_data(active_contract, client=client).as_dict()
-        result.nl_explanations = nl_explanations_dict
-
-    assert active_contract is not None
-    requirements = active_requirements
-    contract = active_contract
-    requirements_clauses = active_clauses
-
     contract_path = write_json(run_dir / "contract.json", contract)
     req_ir_path: Path | None = None
-    if active_req_ir is not None:
-        req_ir_path = write_json(run_dir / "req_ir.json", active_req_ir)
-        if result.req_net_check is None:
-            chk_res = client.check_req(
-                req_ir_path, contract=contract_path, out_path=run_dir / "req_check.json"
-            )
-            result.req_net_check = chk_res.payload or {
-                "status": chk_res.status,
-                "error": chk_res.error,
-            }
-            if not chk_res.is_semantic:
-                result.error = chk_res.error or f"req_ir check-req failed: {chk_res.status}"
-                _write_e2e_result()
-                return result
-            if chk_res.status in ("fail", "invalid", "unsupported"):
-                result.error = f"Requirement Net N_req check-req returned {chk_res.status}"
-                _write_e2e_result()
-                return result
-            if chk_res.status == "unknown":
-                result.status = "unknown"
-                result.error = "Requirement Net N_req check-req returned unknown (truncated)"
-                _write_e2e_result()
-                return result
-
-    hole_prov = hole_provider or cir_provider
+    if req_ir is not None:
+        req_ir_dict = (
+            dict(req_ir)
+            if isinstance(req_ir, dict)
+            else json.loads(Path(req_ir).expanduser().resolve().read_text(encoding="utf-8"))
+        )
+        req_ir_path = write_json(run_dir / "req_ir.json", req_ir_dict)
+        chk_res = client.check_req(
+            req_ir_path, contract=contract_path, out_path=run_dir / "req_check.json"
+        )
+        result.req_net_check = chk_res.payload or {"status": chk_res.status, "error": chk_res.error}
+        if not chk_res.is_semantic:
+            result.error = chk_res.error or f"req_ir check-req failed: {chk_res.status}"
+            _write_e2e_result()
+            return result
+        if chk_res.status in ("fail", "invalid", "unsupported"):
+            result.error = f"Requirement Net N_req check-req returned {chk_res.status}"
+            _write_e2e_result()
+            return result
+        if chk_res.status == "unknown":
+            result.status = "unknown"
+            result.error = "Requirement Net N_req check-req returned unknown (truncated)"
+            _write_e2e_result()
+            return result
+    hole_prov = _resolve_hole_provider(
+        hole_provider=hole_provider or cir_provider,
+        llm_client=llm_client,
+        model_config=model_config,
+        recorder=recorder,
+    )
     verifier = static_verifier or CompositeStaticVerifier([
         AstHolePurityPlugin(),
         O3DataGuardPlugin(),
@@ -216,11 +777,6 @@ def run_e2e_pipeline(
             focus_modules=focus_modules,
         ),
     ])
-
-    def _run_codegen(prog: Path, skel: Path) -> dict[str, Any]:
-        if codegen_fn is not None:
-            return codegen_fn(prog, skel)
-        return default_codegen(prog, skel, mode=codegen_mode, binary=client.binary)
 
     escalation_feedback: dict[str, Any] | None = None
     last_verified_program_dict: dict[str, Any] | None = None
@@ -235,7 +791,7 @@ def run_e2e_pipeline(
         result.error = error
         manifest = build_traceability_manifest(
             status=status,
-            requirements=requirements,
+            requirements=active_requirements,
             contract=contract,
             program_dict=last_verified_program_dict,
             trace_map=last_trace_map,
@@ -245,8 +801,7 @@ def run_e2e_pipeline(
             dynamic_report=result.dynamic_report,
             escalations=result.escalations,
             hole_rounds=result.hole_rounds,
-            requirements_clauses=requirements_clauses,
-            formalization=formalization_dict,
+            requirements_clauses=active_clauses,
             nl_explanations=nl_explanations_dict,
             req_net_check=result.req_net_check,
             design_refinement=result.design_refinement,
@@ -260,7 +815,6 @@ def run_e2e_pipeline(
         _write_e2e_result()
         return result
 
-    # Outer Loop C: cross-layer escalation epochs (0 .. max_escalations inclusive).
     for epoch in range(max_escalations + 1):
         epoch_dir = run_dir / f"epoch-{epoch}"
         epoch_dir.mkdir(parents=True, exist_ok=True)
@@ -287,8 +841,10 @@ def run_e2e_pipeline(
                 round_rec["source"] = "initial"
                 use_initial = None
             else:
+                if cir_provider is None:
+                    return _finalize("failed", "cir_provider is required when initial_program is not set")
                 req = CandidateRequest(
-                    requirements=requirements,
+                    requirements=active_requirements,
                     contract=contract,
                     feedback=render_feedback(cir_feedback) if cir_feedback else None,
                     attempt=cir_attempt,
@@ -436,265 +992,40 @@ def run_e2e_pipeline(
         result.verified_cir_path = str(verified_cir_path)
         result.trace_map_path = str(epoch_trace_map_path) if epoch_trace_map_path else None
 
-        # ---- Stage 3: Codegen + Initial Hole Fill ----
-        skeleton_dir = epoch_dir / "skeleton"
-        filled_dir = epoch_dir / "filled"
-        try:
-            _run_codegen(verified_cir_path, skeleton_dir)
-        except Exception as exc:  # noqa: BLE001
-            return _finalize("tool_error", f"codegen failed: {exc}")
-
-        result.skeleton_dir = str(skeleton_dir)
-        result.filled_dir = str(filled_dir)
-
-        holes = holes_of(skeleton_dir)
-        fn_holes = fn_holes_of(skeleton_dir)
-        type_holes = type_holes_of(skeleton_dir)
-        all_hole_entries = list(type_holes) + list(holes) + list(fn_holes)
-        current_fills: dict[str, str] = {}
-        escalate_now: EscalationEvent | None = None
-
-        if all_hole_entries:
-            prompt_text = build_hole_fill_prompt(skeleton_dir, requirements)
-            hole_req = CandidateRequest(
-                requirements=prompt_text,
-                contract=contract,
-                feedback=None,
-                attempt=1,
-                current_program=last_verified_text,
-            )
-            hole_resp = hole_prov.propose(hole_req)
-            fill_rec: dict[str, Any] = {
-                "epoch": epoch,
-                "round": 0,
-                "kind": "initial_fill",
-                "target_holes": [h["id"] for h in all_hole_entries],
-                "source": hole_resp.source,
-            }
-            result.hole_rounds.append(fill_rec)
-            if hole_resp.error:
-                return _finalize("failed", f"hole provider error: {hole_resp.error}")
-
-            parsed_fills, esc = parse_hole_reply(hole_resp.text)
-            if esc is not None:
-                fill_rec["result"] = "escalate"
-                fill_rec["escalation"] = esc
-                escalate_now = EscalationEvent(
-                    index=len(result.escalations) + 1,
-                    source="hole_provider_explicit",
-                    reason=esc["reason"],
-                    module=esc.get("module"),
-                    offending_holes=[h["id"] for h in all_hole_entries],
-                    req_clauses=sorted({str(r) for h in all_hole_entries for r in (h.get("req") or [])}),
-                )
-            elif parsed_fills is None:
-                return _finalize("failed", "hole provider returned invalid JSON")
-            else:
-                current_fills = parsed_fills
-                fill_rec["result"] = "filled"
-                fill_rec["applied"] = sorted(current_fills.keys())
-
-            if escalate_now is not None:
-                result.escalations.append(escalate_now.as_dict())
-                if epoch < max_escalations:
-                    escalation_feedback = {
-                        "stage": "cross_layer_escalation",
-                        "escalation": escalate_now.as_dict(),
-                        "instruction": (
-                            "Hole implementation requested a CIR/SCIR architecture revision. "
-                            "Update the CIR program to address the escalation reason while "
-                            "preserving all contract properties."
-                        ),
-                    }
-                    continue
-                return _finalize(
-                    "failed",
-                    f"cross-layer escalation exhausted ({max_escalations}): {escalate_now.reason}",
-                )
-
-            fill_info = fill_holes_marked(skeleton_dir, filled_dir, current_fills)
-            cmap_path = Path(fill_info["codegen_filled_path"])
-            last_codegen_filled = json.loads(cmap_path.read_text(encoding="utf-8"))
-        else:
-            if filled_dir.exists():
-                shutil.rmtree(filled_dir)
-            shutil.copytree(skeleton_dir, filled_dir)
-            cmap_path = filled_dir / "codegen_filled.json"
-            last_codegen_filled = augment_codegen_map_with_hole_ranges(
-                skeleton_dir, filled_dir, {}, out_path=cmap_path
-            )
-
-        result.fills = dict(current_fills)
-
-        # ---- Stage 4: Static Verification + Loop B (Hole-Local Repair) ----
-        static_report = verifier.verify(
-            skeleton_dir=skeleton_dir,
-            filled_dir=filled_dir,
-            spec_path=verified_cir_path,
+        status, err, esc, cg_filled, st_report = _run_stage3_4_epoch(
+            epoch=epoch,
+            epoch_dir=epoch_dir,
+            requirements=active_requirements,
+            contract=contract,
             contract_path=contract_path,
-            codegen_map_path=cmap_path,
-            fills=current_fills,
+            verified_cir_path=verified_cir_path,
+            last_verified_text=last_verified_text,
+            client=client,
+            hole_prov=hole_prov,
+            verifier=verifier,
+            codegen_fn=codegen_fn,
+            codegen_mode=codegen_mode,
+            max_hole_rounds=max_hole_rounds,
+            run_dynamic_conform=run_dynamic_conform,
+            native_runs=native_runs,
+            miri_seeds=miri_seeds,
+            result=result,
+            recorder=recorder,
         )
-        last_static_report = static_report
-        result.static_report = static_report.as_dict()
-        if static_report.metadata.get("codegen_filled_path"):
-            cf_path = Path(static_report.metadata["codegen_filled_path"])
-            if cf_path.is_file():
-                last_codegen_filled = json.loads(cf_path.read_text(encoding="utf-8"))
+        if cg_filled is not None:
+            last_codegen_filled = cg_filled
+        if st_report is not None:
+            last_static_report = st_report
 
-        repair_round = 0
-        while (
-            static_report.status in ("fail_hole", "fail_refinement")
-            and static_report.offending_holes
-            and repair_round < max_hole_rounds
-        ):
-            repair_round += 1
-            offending = list(static_report.offending_holes)
-            repair_prompt = build_hole_repair_prompt(
-                skeleton_dir,
-                requirements,
-                offending,
-                current_fills,
-                static_report.violations,
-            )
-            repair_req = CandidateRequest(
-                requirements=repair_prompt,
-                contract=contract,
-                feedback=json.dumps(
-                    [v.as_dict() for v in static_report.violations],
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                attempt=repair_round,
-                previous_candidate=json.dumps(
-                    {h: current_fills.get(h, "") for h in offending}, ensure_ascii=False
-                ),
-                current_program=last_verified_text,
-            )
-            repair_resp = hole_prov.propose(repair_req)
-            rep_rec: dict[str, Any] = {
-                "epoch": epoch,
-                "round": repair_round,
-                "kind": "hole_repair",
-                "target_holes": offending,
-                "source": repair_resp.source,
-            }
-            result.hole_rounds.append(rep_rec)
-            if repair_resp.error:
-                rep_rec["result"] = "provider_error"
-                rep_rec["error"] = repair_resp.error
-                break
+        if status != "escalate":
+            return _finalize(status, err)
 
-            parsed_patch, esc = parse_hole_reply(repair_resp.text)
-            if esc is not None:
-                rep_rec["result"] = "escalate"
-                rep_rec["escalation"] = esc
-                escalate_now = EscalationEvent(
-                    index=len(result.escalations) + 1,
-                    source="hole_provider_explicit",
-                    reason=esc["reason"],
-                    module=esc.get("module"),
-                    offending_holes=offending,
-                    req_clauses=sorted({r for v in static_report.violations for r in v.req_clauses}),
-                    violations=[v.as_dict() for v in static_report.violations],
-                )
-                break
-
-            if parsed_patch is None:
-                rep_rec["result"] = "parse_error"
-                continue
-
-            updated: list[str] = []
-            for hid in offending:
-                if hid in parsed_patch:
-                    current_fills[hid] = parsed_patch[hid]
-                    updated.append(hid)
-            rep_rec["updated_holes"] = updated
-            result.fills = dict(current_fills)
-
-            fill_info = fill_holes_marked(skeleton_dir, filled_dir, current_fills)
-            cmap_path = Path(fill_info["codegen_filled_path"])
-            last_codegen_filled = json.loads(cmap_path.read_text(encoding="utf-8"))
-
-            static_report = verifier.verify(
-                skeleton_dir=skeleton_dir,
-                filled_dir=filled_dir,
-                spec_path=verified_cir_path,
-                contract_path=contract_path,
-                codegen_map_path=cmap_path,
-                fills=current_fills,
-            )
-            last_static_report = static_report
-            result.static_report = static_report.as_dict()
-            rep_rec["verify_status"] = static_report.status
-            if static_report.status == "pass":
-                rep_rec["result"] = "repaired"
-                break
-            rep_rec["result"] = static_report.status
-
-        if escalate_now is None and static_report.status == "pass":
-            if run_dynamic_conform:
-                effective_mode = (last_codegen_filled or {}).get("mode") or codegen_mode
-                if effective_mode == "anchor":
-                    result.dynamic_report = {
-                        "skipped": True,
-                        "mode": "anchor",
-                        "reason": "Anchor Safe Rust emits zero-instrumentation std::sync primitives without cir_trace",
-                    }
-                else:
-                    traces = collect_traces(
-                        filled_dir,
-                        native_runs=native_runs,
-                        miri_seeds=miri_seeds,
-                        run_miri=miri_seeds > 0,
-                        calls_dir=epoch_dir / "dynamic-traces",
-                    )
-                    dyn = conform_all(verified_cir_path, traces, binary=client.binary)
-                    result.dynamic_report = dyn
-                    if dyn.get("violation", 0) > 0:
-                        return _finalize(
-                            "failed",
-                            f"dynamic conformance reported {dyn['violation']} violation(s)",
-                        )
-            return _finalize("verified")
-
-        if escalate_now is None and static_report.status == "unknown":
-            return _finalize(
-                "unknown",
-                static_report.error or "static verification returned unknown",
-            )
-
-        if escalate_now is None:
-            if static_report.offending_holes:
-                src = "hole_repair_exhausted"
-                reason = (
-                    f"hole-local repair exhausted {max_hole_rounds} round(s) with "
-                    f"unresolved violations in holes {static_report.offending_holes}"
-                )
-            elif static_report.status == "fail_skeleton":
-                src = "skeleton_fail"
-                reason = "skeleton integrity check failed outside holes"
-            else:
-                src = "refinement_non_hole"
-                reason = (
-                    static_report.error
-                    or f"static verification failed with status '{static_report.status}'"
-                )
-            escalate_now = EscalationEvent(
-                index=len(result.escalations) + 1,
-                source=src,
-                reason=reason,
-                module=None,
-                offending_holes=list(static_report.offending_holes),
-                req_clauses=sorted({r for v in static_report.violations for r in v.req_clauses}),
-                violations=[v.as_dict() for v in static_report.violations],
-            )
-
-        result.escalations.append(escalate_now.as_dict())
+        assert esc is not None
+        result.escalations.append(esc.as_dict())
         if epoch < max_escalations:
             escalation_feedback = {
                 "stage": "cross_layer_escalation",
-                "escalation": escalate_now.as_dict(),
+                "escalation": esc.as_dict(),
                 "instruction": (
                     "Post-codegen static verification could not be resolved by hole-local repair. "
                     "Revise the CIR/SCIR architecture to address the violations/escalation."
@@ -704,7 +1035,7 @@ def run_e2e_pipeline(
 
         return _finalize(
             "failed",
-            f"pipeline failed after {max_escalations} escalation(s): {escalate_now.reason}",
+            f"pipeline failed after {max_escalations} escalation(s): {esc.reason}",
         )
 
     return _finalize("failed", "pipeline terminated without verification")

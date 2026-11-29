@@ -1,37 +1,25 @@
-# ConcPlanVerify v5 Examples (Stage 0-Driven)
+# ConcPlanVerify Examples
 
-Each example under `examples/<name>/` starts from a short, macro-level natural-language user specification (`spec.md`) without naming threads, locks, or low-level variable bounds. Running Stage 0 + Stage 1–4 with local DeepSeek (`deepseek-chat`) produces and verifies:
+All examples under `examples/<name>/` use the **NL-Only Verified Plan Mode** (`spec.md` only). No pre-baked `REQUIREMENTS.md`, `requirements.json`, `contract.json`, or `model.scir.json` files are shipped in `examples/`.
 
-- `spec.md` — Macro-level natural-language requirement input
-- `REQUIREMENTS.md` & `requirements.json` — Stage 0.1 typed symbol anchoring (`roles`, typed `resource_specs`, `domain_types`) + classified `R1..Rn` (`[V]` / `[U]`)
-- `contract.json` & `contract_explanation.json` — Stage 0.2 isolated CTL/LTL + classic contract with `non_vacuous: true` implications and deterministic NL back-translation (`Stage 0.3`)
-- `model.scir.json` — Stage 1/2 SCIR v5.0 concurrency model passing `lower` -> `check` -> `support` -> `summarize` -> `explore --engine petri`
-- `traceability_manifest.json` & `verification_summary.json` — End-to-end verification report linking clauses -> properties -> SCIR nodes -> Rust holes -> `spn` MIR refinement (`e2e_status: "verified"`)
+## Available Benchmarks
 
-## Catalog
+| Example | Domain | Entry File | Summary |
+| :--- | :--- | :--- | :--- |
+| `account_transfer` | fintech / lock-ordering | [spec.md](account_transfer/spec.md) | Atomic cross-account transfers with lock ordering and balance conservation |
+| `config_cache` | concurrent-cache / rwlock | [spec.md](config_cache/spec.md) | Concurrent read-mostly config cache with atomic updates |
+| `task_handoff` | messaging / bounded-channel | [spec.md](task_handoff/spec.md) | Bounded producer-consumer handoff with clean shutdown |
+| `visit_counter` | telemetry / synchronized-counter | [spec.md](visit_counter/spec.md) | Exact concurrent counter without lost updates |
 
-| Example | Macro Input (`spec.md`) | Sync Primitives & Domain Types | Verified Status |
-| --- | --- | --- | --- |
-| [`account_transfer`](account_transfer/spec.md) | Bidirectional concurrent bank transfers with receipt generation | `Mutex` (`account_a_lock`, `account_b_lock`), `Var` (`total_balance`, `receipt_counter`), `TypeHole` (`Receipt`) | Stage 0 + UniPN CTL + `spn` MIR Pass |
-| [`config_cache`](config_cache/spec.md) | Concurrent read/write in-memory configuration cache | `RwLock` (`cache_lock`), `Var` (`pending_changes`), `TypeHole` (`ConfigSnapshot`) | Stage 0 + UniPN CTL + `spn` MIR Pass |
-| [`task_handoff`](task_handoff/spec.md) | Upstream/downstream task handoff with checksum computation | `Channel` (`task_channel`), `Mutex` (`state_lock`), `Var` (`pending_tasks`, `processed_tasks`), `TypeHole` (`TaskPayload`, `ChecksumResult`) | Stage 0 + UniPN CTL + `spn` MIR Pass |
-| [`visit_counter`](visit_counter/spec.md) | Multi-request concurrent visit statistics and summary payload | `Mutex` (`stats_lock`), `Var` (`visit_count`, `summary_ready`), `TypeHole` (`VisitSummary`) | Stage 0 + UniPN CTL + `spn` MIR Pass |
+## Running an Example
 
-## Running Examples via CLI
+```powershell
+# Phase 1: Generate IntentContract + UniPN/SCIR-verified model + plan.md (DeepSeek default)
+python -m concplan plan --example account_transfer --out-dir out/account_transfer
 
-```bash
-# List all examples
-PYTHONPATH=src python -m concplan list-examples
+# Optional Phase 1b: Revise the plan in natural language
+python -m concplan revise --from out/account_transfer --feedback "Increase worker count to 3 and use 64-bit balances"
 
-# Stage 0 Entry A: formalize directly from natural-language spec.md (requires DEEPSEEK_APIKEY / DEEPSEEK_API_KEY in .env)
-PYTHONPATH=src python -m concplan --out out/stage0 formalize \
-  --example visit_counter --from-nl --provider deepseek --model deepseek-chat
-
-# Stage 0 Entry B: validate & back-translate pre-formalized requirements + contract (offline)
-PYTHONPATH=src python -m concplan --out out/stage0-b formalize --example visit_counter
-
-# Full Stage 0 -> Stage 4 E2E from macro natural-language spec.md
-PYTHONPATH=src python -m concplan --out out/e2e e2e \
-  --example config_cache --from-nl --provider deepseek --model deepseek-chat \
-  --run-summarize --report out/e2e_report.json
+# Phase 2: Approve and build verified Rust skeleton + filled crate
+python -m concplan build --plan out/account_transfer --approve --run-dynamic-conform
 ```

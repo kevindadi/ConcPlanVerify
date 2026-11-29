@@ -1,19 +1,12 @@
-"""Python orchestration layer for ConcIR v5 model & code verification.
+"""ConcPlanVerify v7 — NL-Only Verified Plan Mode -> Formally Verified Safe Rust.
 
-Structured into five subpackages:
-
-- ``concplan.formalize`` — Stage 0 dual-entry autoformalization (NL / structured
-  requirements -> CTL/LTL verification contract, deterministic NL back-translation,
-  and contract sanity validation).
-- ``concplan.core`` — toolchain discovery, ``ConcirClient``, LLM clients,
-  providers, bundled v5 prompts, env & hashing helpers.
-- ``concplan.model_verify`` — CIR normalization, offline generation/repair,
-  iterative CIR revision, and constrained single-patch repair.
-- ``concplan.code_verify`` — skeleton codegen & dynamic conformance,
-  pluggable static verification (AST SeqHole/TypeHole purity, modular SPN MIR
-  stuttering refinement, Lockbud), and bounded trace monitoring.
-- ``concplan.pipeline`` — end-to-end bi-level traceable pipeline
-  (Stage 0 + Loops A/B/C + ``traceability_manifest.json``) and example discovery.
+Public entry points:
+- Concurrency Plan Mode: ``create_plan``, ``revise_plan``, ``approve_plan``, ``PlanBundle``
+- Formal Contract & Explanations: ``IntentContract``, ``validate_contract_sanity``, ``explain_contract_data``
+- Core clients & LLM providers: ``ConcirClient``, ``create_llm_client``, ``LlmTraceRecorder``
+- Model-level verification & triage: ``verify_model_candidate``, ``triage_verification_failure``
+- Codegen & static/dynamic verification: ``codegen``, ``CompositeStaticVerifier``, ``build_approved_plan``
+- Traceable E2E pipeline & examples: ``run_e2e_pipeline``, ``list_examples``, ``load_example``
 """
 
 from .code_verify import (
@@ -47,8 +40,8 @@ from .core import (
     ConcirResult,
     Consumption,
     DeepSeekClient,
-    LlmCandidateProvider,
     LlmCallRecord,
+    LlmCandidateProvider,
     LlmClient,
     LlmError,
     LlmTraceRecorder,
@@ -69,23 +62,15 @@ from .core import (
 from .formalize import (
     ContractExplanation,
     DomainTypeEntity,
-    FormalizationResult,
     GroundedEntities,
-    RequirementClause,
     ResourceEntity,
     SanityCheckReport,
     SanityIssue,
-    StructuredRequirements,
-    clauses_to_contract,
-    clauses_to_req_ir,
     explain_contract_data,
     explain_ctl_formula,
     explain_fairness,
     explain_ltl_formula,
     explain_predicate,
-    formalize_from_nl,
-    formalize_from_structured,
-    nl_to_clauses,
     validate_contract_sanity,
 )
 from .model_verify import (
@@ -103,13 +88,29 @@ from .pipeline import (
     E2EResult,
     EscalationEvent,
     ExampleTask,
+    build_approved_plan,
     examples_summary,
     list_examples,
     load_example,
     run_e2e_pipeline,
 )
+from .planning import (
+    AssumptionItem,
+    GoalItem,
+    IntentContract,
+    PlanBundle,
+    ProofSummary,
+    ScopeSpec,
+    approve_plan,
+    compute_plan_hash,
+    create_plan,
+    render_fallback_plan_markdown,
+    revise_plan,
+    validate_plan_markdown,
+)
 
 __all__ = [
+    "AssumptionItem",
     "AstHolePurityPlugin",
     "CandidateProvider",
     "CandidateRequest",
@@ -125,44 +126,49 @@ __all__ = [
     "E2EResult",
     "EscalationEvent",
     "ExampleTask",
-    "FormalizationResult",
+    "GoalItem",
     "GroundedEntities",
-    "LlmCandidateProvider",
+    "IntentContract",
     "LlmCallRecord",
+    "LlmCandidateProvider",
     "LlmClient",
     "LlmError",
     "LlmTraceRecorder",
     "LockbudPlugin",
     "ModelConfig",
     "O3DataGuardPlugin",
+    "PlanBundle",
+    "ProofSummary",
     "QwenClient",
-    "RequirementClause",
     "ResourceEntity",
     "RevisionResult",
+    "RevisionVersion",
     "RevisionWorkflow",
     "SanityCheckReport",
     "SanityIssue",
+    "ScopeSpec",
     "ScriptedProvider",
     "SpnMirRefinementPlugin",
     "StaticVerificationReport",
     "StaticVerifierPlugin",
     "StaticViolation",
-    "StructuredRequirements",
     "ToolchainConfig",
     "ToolchainError",
     "TracedLlmClient",
     "TraceRun",
     "TriageSummary",
     "WholeArtifactRevisionWorkflow",
+    "approve_plan",
+    "build_approved_plan",
     "build_local_scir_revision_prompt",
-    "examples_summary",
-    "clauses_to_contract",
-    "clauses_to_req_ir",
     "codegen",
     "collect_traces",
+    "compute_plan_hash",
     "conform_all",
     "create_llm_client",
+    "create_plan",
     "default_base_url",
+    "examples_summary",
     "explain_contract_data",
     "explain_ctl_formula",
     "explain_fairness",
@@ -176,19 +182,19 @@ __all__ = [
     "find_lockbud",
     "find_spn",
     "fn_holes_of",
-    "formalize_from_nl",
-    "formalize_from_structured",
     "holes_of",
     "lint_filled",
     "list_examples",
     "load_dotenv",
     "load_example",
-    "nl_to_clauses",
     "normalize",
     "o3_obligations_of",
+    "render_fallback_plan_markdown",
+    "revise_plan",
     "run_e2e_pipeline",
     "triage_verification_failure",
     "try_deterministic_lock_repair",
     "type_holes_of",
     "validate_contract_sanity",
+    "validate_plan_markdown",
 ]
