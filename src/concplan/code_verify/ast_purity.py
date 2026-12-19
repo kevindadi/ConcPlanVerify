@@ -58,7 +58,25 @@ _FORBIDDEN_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     (
         "unsafe_in_hole",
         "forbidden unsafe/trace/import construct inside sequential hole",
-        re.compile(r"\b(?:unsafe|cir_trace|extern|use)\b"),
+        re.compile(
+            r"\b(?:unsafe|cir_trace|extern|use|transmute)\b"
+            r"|\bstatic\s+mut\b"
+            r"|\bstd::(?:ptr|mem::transmute)\b"
+            r"|\bfrom_raw_parts(?:_mut)?\b"
+        ),
+    ),
+    (
+        "raw_ptr_or_cell_in_hole",
+        "forbidden raw pointer or interior-mutability cell inside sequential hole",
+        re.compile(
+            r"\*\s*(?:const|mut)\b"
+            r"|\b(?:UnsafeCell|SyncUnsafeCell|Cell|RefCell|OnceCell)\b"
+        ),
+    ),
+    (
+        "macro_in_hole",
+        "forbidden macro definition inside sequential hole",
+        re.compile(r"\bmacro_rules\s*!"),
     ),
     (
         "loop_in_hole",
@@ -90,7 +108,25 @@ _TYPE_HOLE_FORBIDDEN_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     (
         "unsafe_in_type_hole",
         "forbidden unsafe/trace/extern construct inside domain TypeHole",
-        re.compile(r"\b(?:unsafe|cir_trace|extern)\b"),
+        re.compile(
+            r"\b(?:unsafe|cir_trace|extern|transmute)\b"
+            r"|\bstatic\s+mut\b"
+            r"|\bstd::(?:ptr|mem::transmute)\b"
+            r"|\bfrom_raw_parts(?:_mut)?\b"
+        ),
+    ),
+    (
+        "raw_ptr_or_cell_in_type_hole",
+        "forbidden raw pointer or interior-mutability cell inside domain TypeHole",
+        re.compile(
+            r"\*\s*(?:const|mut)\b"
+            r"|\b(?:UnsafeCell|SyncUnsafeCell|Cell|RefCell|OnceCell)\b"
+        ),
+    ),
+    (
+        "macro_in_type_hole",
+        "forbidden macro definition inside domain TypeHole",
+        re.compile(r"\bmacro_rules\s*!"),
     ),
     (
         "loop_in_type_hole",
@@ -108,7 +144,26 @@ _ANCHOR_FORBIDDEN_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     (
         "unsafe_in_fn_anchor",
         "forbidden unsafe/FFI/trace/process construct inside Safe Rust anchor",
-        re.compile(r"\b(?:unsafe|extern|cir_trace|transmute)\b|std::process::exit\b|\bstatic\s+mut\b"),
+        re.compile(
+            r"\b(?:unsafe|extern|cir_trace|transmute)\b"
+            r"|std::process::exit\b"
+            r"|\bstatic\s+mut\b"
+            r"|\bstd::(?:ptr|mem::transmute)\b"
+            r"|\bfrom_raw_parts(?:_mut)?\b"
+        ),
+    ),
+    (
+        "raw_ptr_or_cell_in_fn_anchor",
+        "forbidden raw pointer or interior-mutability cell inside Safe Rust anchor",
+        re.compile(
+            r"\*\s*(?:const|mut)\b"
+            r"|\b(?:UnsafeCell|SyncUnsafeCell|Cell|RefCell|OnceCell)\b"
+        ),
+    ),
+    (
+        "macro_in_fn_anchor",
+        "forbidden macro definition inside Safe Rust anchor",
+        re.compile(r"\bmacro_rules\s*!"),
     ),
     (
         "condvar_wait_while_in_anchor",

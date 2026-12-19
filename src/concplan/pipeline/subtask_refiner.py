@@ -287,10 +287,19 @@ def check_crate_compiles(
         )
     except FileNotFoundError:
         return StaticVerificationReport(
-            status="pass",
+            status="error",
             plugin="intra_task_cargo_check",
-            checks={"cargo_check": True},
-            metadata={"skipped": "cargo not on PATH"},
+            checks={"cargo_check": False},
+            violations=[
+                StaticViolation(
+                    plugin="intra_task_cargo_check",
+                    obligation="O0_compile",
+                    kind="missing_cargo",
+                    message="cargo executable not found on PATH; cannot verify intra-task compilation",
+                )
+            ],
+            error="cargo executable not found on PATH",
+            metadata={"missing_tool": "cargo"},
         )
     except subprocess.TimeoutExpired:
         return StaticVerificationReport(
@@ -724,7 +733,9 @@ def run_stepwise_subtask_refinement(
             "title": subtask.title,
             "kind": subtask.kind,
             "hole_ids": list(subtask.hole_ids),
-            "status": "verified",
+            "status": "intra_task_passed",
+            "verification_scope": "intra_task_module_local",
+            "global_o2_o3_verified": False,
             "rounds_used": repair_round + 1,
             "checks": dict(gate_rep.checks),
         })

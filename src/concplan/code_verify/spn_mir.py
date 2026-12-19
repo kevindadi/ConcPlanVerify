@@ -50,20 +50,26 @@ def _detect_spn_toolchain(spn_path: Path, explicit: str | None = None) -> str | 
     return None
 
 
-def _inject_toolchain_runtime_env(env: dict[str, str], toolchain: str | None) -> None:
+def _find_installed_toolchain_dir(env: dict[str, str], toolchain: str | None) -> Path | None:
     if not toolchain:
-        return
-    env.setdefault("RUSTUP_TOOLCHAIN", toolchain)
+        return None
     rustup_home = Path(env.get("RUSTUP_HOME") or (Path.home() / ".rustup")) / "toolchains"
     if not rustup_home.is_dir():
-        return
+        return None
     matches = sorted(
         d for d in rustup_home.iterdir()
         if d.is_dir() and (d.name == toolchain or d.name.startswith(f"{toolchain}-"))
     )
-    if not matches:
-        return
-    tc_dir = matches[0]
+    return matches[0] if matches else None
+
+
+def _inject_toolchain_runtime_env(env: dict[str, str], toolchain: str | None) -> bool:
+    if not toolchain:
+        return True
+    env.setdefault("RUSTUP_TOOLCHAIN", toolchain)
+    tc_dir = _find_installed_toolchain_dir(env, toolchain)
+    if tc_dir is None:
+        return False
     bin_dir = tc_dir / "bin"
     lib_dir = tc_dir / "lib"
     path_sep = os.pathsep
@@ -72,6 +78,7 @@ def _inject_toolchain_runtime_env(env: dict[str, str], toolchain: str | None) ->
     if os.name != "nt" and lib_dir.is_dir():
         ld_key = "DYLD_LIBRARY_PATH" if os.uname().sysname == "Darwin" else "LD_LIBRARY_PATH"
         env[ld_key] = f"{lib_dir}{path_sep}{env.get(ld_key, '')}"
+    return True
 
 
 def _sanitize_ident(name: str) -> str:
@@ -290,7 +297,30 @@ class SpnMirRefinementPlugin:
         env["CARGO_TARGET_DIR"] = str(target_dir)
         if self.cargo_offline:
             env["CARGO_NET_OFFLINE"] = "true"
-        _inject_toolchain_runtime_env(env, _detect_spn_toolchain(spn_path, self.spn_toolchain))
+        required_toolchain = _detect_spn_toolchain(spn_path, self.spn_toolchain)
+        if required_toolchain and not _inject_toolchain_runtime_env(env, required_toolchain):
+            return StaticVerificationReport(
+                status="error",
+                plugin=self.name,
+                checks={
+                    "spn_available": True,
+                    "spn_toolchain_available": False,
+                    "spn_exported": False,
+                },
+                violations=[
+                    StaticViolation(
+                        plugin=self.name,
+                        obligation="O2_refinement",
+                        kind="missing_toolchain",
+                        message=f"required SPN Rust toolchain `{required_toolchain}` is not installed",
+                    )
+                ],
+                error=f"missing SPN toolchain `{required_toolchain}`",
+                metadata={
+                    "required_toolchain": required_toolchain,
+                    "focus_module": focus_module,
+                },
+            )
 
         try:
             proc = subprocess.run(
@@ -372,6 +402,41 @@ class SpnMirRefinementPlugin:
                 },
             )
 
+        try:
+            exported_net = json.loads(impl_net_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            return StaticVerificationReport(
+                status="error",
+                plugin=self.name,
+                checks={"spn_available": True, "spn_exported": False, "impl_net_valid": False},
+                violations=[
+                    StaticViolation(
+                        plugin=self.name,
+                        obligation="O2_refinement",
+                        kind="corrupt_impl_net",
+                        message=f"spn exported unreadable or invalid JSON ImplNet ({impl_net_path.name}): {exc}",
+                    )
+                ],
+                error=f"corrupt impl_net JSON in {impl_net_path.name}: {exc}",
+                metadata={"impl_net_path": str(impl_net_path), "focus_module": focus_module},
+            )
+        if not isinstance(exported_net, dict):
+            return StaticVerificationReport(
+                status="error",
+                plugin=self.name,
+                checks={"spn_available": True, "spn_exported": False, "impl_net_valid": False},
+                violations=[
+                    StaticViolation(
+                        plugin=self.name,
+                        obligation="O2_refinement",
+                        kind="corrupt_impl_net",
+                        message=f"spn exported non-object ImplNet in {impl_net_path.name}",
+                    )
+                ],
+                error=f"corrupt impl_net JSON object in {impl_net_path.name}",
+                metadata={"impl_net_path": str(impl_net_path), "focus_module": focus_module},
+            )
+
         ref_kwargs: dict[str, Any] = {
             "contract_path": contract_path,
             "codegen_map_path": cmap_path,
@@ -406,6 +471,13 @@ class SpnMirRefinementPlugin:
         checks = {k: bool(v) for k, v in (payload.get("checks") or {}).items()}
         checks["spn_available"] = True
         checks["spn_exported"] = True
+        check_statuses = dict(payload.get("check_statuses") or {})
+        extraction_warnings = list(payload.get("extraction_warnings") or [])
+        impl_net_valid = payload.get("impl_net_valid")
+        if impl_net_valid is not None:
+            checks["impl_net_valid"] = bool(impl_net_valid)
+        elif ref_res.status == "invalid":
+            checks["impl_net_valid"] = False
 
         metadata: dict[str, Any] = {
             "impl_net_path": str(impl_net_path),
@@ -417,11 +489,83 @@ class SpnMirRefinementPlugin:
             "impl_states": payload.get("impl_states"),
             "relation": payload.get("relation"),
             "outcome": payload.get("outcome"),
+            "check_statuses": check_statuses,
+            "extraction_warnings": extraction_warnings,
+            "impl_net_valid": impl_net_valid,
         }
         if focus_module is not None:
             metadata["focus_module"] = focus_module
 
+        if ref_res.status == "invalid":
+            inv_violations: list[StaticViolation] = []
+            for raw in payload.get("violations", []) or []:
+                if isinstance(raw, dict):
+                    inv_violations.append(
+                        StaticViolation(
+                            plugin=self.name,
+                            obligation=str(raw.get("obligation") or "O2_refinement"),
+                            kind=str(raw.get("kind") or "invalid_impl_net"),
+                            message=str(raw.get("message") or "invalid ImplNet"),
+                            hole_id=raw.get("hole_id"),
+                            sid=raw.get("sid"),
+                            req_clauses=[str(r) for r in (raw.get("req_clauses") or [])],
+                            rust_span=raw.get("rust_span"),
+                        )
+                    )
+            if not inv_violations:
+                diags = payload.get("diagnostics") or []
+                inv_violations.append(
+                    StaticViolation(
+                        plugin=self.name,
+                        obligation="O2_refinement",
+                        kind="invalid_impl_net",
+                        message=str(payload.get("message") or (diags[0].get("message") if diags and isinstance(diags[0], dict) else "verify-refinement rejected ImplNet as invalid")),
+                    )
+                )
+            return StaticVerificationReport(
+                status="error",
+                plugin=self.name,
+                violations=inv_violations,
+                checks=checks,
+                metadata=metadata,
+                error=inv_violations[0].message,
+            )
+
         if ref_res.status == "pass":
+            fatal_warnings: list[tuple[str, str]] = []
+            for w in extraction_warnings:
+                if isinstance(w, dict):
+                    kind_w = str(w.get("kind") or "")
+                    msg_w = str(w.get("message") or kind_w)
+                    if kind_w in ("unknown_sync_op", "ambiguous_resource_mapping", "missing_resource_mapping"):
+                        fatal_warnings.append((kind_w, msg_w))
+                elif isinstance(w, str):
+                    low = w.lower()
+                    if (
+                        "unknown_sync_op" in w
+                        or "unrecognized synchronization operation" in low
+                        or "ambiguous resource" in low
+                        or "ambiguous_resource_mapping" in w
+                        or "missing its target resource mapping" in low
+                    ):
+                        fatal_warnings.append(("extraction_error", w))
+            if fatal_warnings:
+                return StaticVerificationReport(
+                    status="fail_refinement",
+                    plugin=self.name,
+                    violations=[
+                        StaticViolation(
+                            plugin=self.name,
+                            obligation="O2_refinement",
+                            kind=kind_w,
+                            message=msg_w,
+                        )
+                        for kind_w, msg_w in fatal_warnings
+                    ],
+                    checks={**checks, "impl_net_valid": False},
+                    metadata=metadata,
+                    error="fatal SPN extraction warning",
+                )
             return StaticVerificationReport(
                 status="pass",
                 plugin=self.name,
@@ -581,21 +725,22 @@ class SpnMirRefinementPlugin:
                 )
             client = ConcirClient(backend, workdir=spn_work / "concir-calls", timeout=self.timeout)
 
+        all_spec_modules: list[str] = []
+        try:
+            spec_json = json.loads(spec.read_text(encoding="utf-8"))
+            all_spec_modules = [
+                str(m["name"])
+                for m in (spec_json.get("modules") or [])
+                if isinstance(m, dict) and m.get("name")
+            ]
+        except (OSError, json.JSONDecodeError):
+            all_spec_modules = []
+
         target_modules: list[str] = []
         if self.focus_modules:
             target_modules = list(self.focus_modules)
-        elif self.modular:
-            try:
-                spec_json = json.loads(spec.read_text(encoding="utf-8"))
-                mod_names = [
-                    str(m["name"])
-                    for m in (spec_json.get("modules") or [])
-                    if isinstance(m, dict) and m.get("name")
-                ]
-                if len(mod_names) > 1:
-                    target_modules = mod_names
-            except (OSError, json.JSONDecodeError):
-                target_modules = []
+        elif self.modular and len(all_spec_modules) > 1:
+            target_modules = list(all_spec_modules)
 
         if not target_modules:
             return self._run_spn_and_refinement(
@@ -616,7 +761,7 @@ class SpnMirRefinementPlugin:
             )
 
         all_violations: list[StaticViolation] = []
-        merged_checks: dict[str, bool] = {"spn_available": True, "modular_refinement": True}
+        merged_checks: dict[str, Any] = {"spn_available": True, "modular_refinement": True}
         statuses: list[str] = []
         errors: list[str] = []
         modular_reports: dict[str, dict[str, Any]] = {}
@@ -625,8 +770,11 @@ class SpnMirRefinementPlugin:
         sum_res = client.summarize(spec, out_path=spn_work / "global_summary.json")
         if sum_res.kind == "semantic":
             global_summary_payload = sum_res.payload
-            merged_checks["global_lock_order_acyclic"] = sum_res.status == "pass"
-            if sum_res.status == "fail":
+            st_sum = str(sum_res.status or "unknown").strip().lower()
+            if st_sum == "pass":
+                merged_checks["global_lock_order_acyclic"] = True
+            elif st_sum == "fail":
+                merged_checks["global_lock_order_acyclic"] = False
                 statuses.append("fail_refinement")
                 all_violations.append(
                     StaticViolation(
@@ -636,6 +784,17 @@ class SpnMirRefinementPlugin:
                         message="global module summary detected a cross-module lock-order cycle",
                     )
                 )
+            else:
+                merged_checks["global_lock_order_acyclic"] = False
+                statuses.append("unknown")
+                if getattr(sum_res, "error", None):
+                    errors.append(f"global_summary: {sum_res.error}")
+        else:
+            merged_checks["global_lock_order_acyclic"] = None
+            statuses.append("error")
+            errors.append(
+                f"global_summary: {getattr(sum_res, 'error', None) or sum_res.status or 'summary failed'}"
+            )
 
         for mod_name in target_modules:
             rep = self._run_spn_and_refinement(
@@ -662,6 +821,14 @@ class SpnMirRefinementPlugin:
             if rep.error:
                 errors.append(f"{mod_name}: {rep.error}")
 
+        unchecked_modules = [m for m in all_spec_modules if m not in set(target_modules)]
+        verification_scope = "partial_modules" if unchecked_modules else "all_modules"
+        is_global_verdict = (
+            not unchecked_modules
+            and sum_res.kind == "semantic"
+            and str(sum_res.status or "").strip().lower() == "pass"
+        )
+
         return StaticVerificationReport(
             status=aggregate_statuses(statuses),
             plugin=self.name,
@@ -671,6 +838,10 @@ class SpnMirRefinementPlugin:
                 "codegen_filled_path": str(cmap_path),
                 "modular": True,
                 "focus_modules": target_modules,
+                "all_spec_modules": all_spec_modules,
+                "unchecked_modules": unchecked_modules,
+                "verification_scope": verification_scope,
+                "is_global_verdict": is_global_verdict,
                 "modular_reports": modular_reports,
                 "global_summary": global_summary_payload,
             },

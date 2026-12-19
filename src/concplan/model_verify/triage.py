@@ -130,7 +130,13 @@ def triage_verification_failure(ver: ModelVerificationOutcome) -> TriageSummary:
                 if v.get("message"):
                     messages.append(str(v["message"]))
 
-    if not categories:
+    if ver.decision and "unknown" in ver.decision:
+        categories = ["bounded_truncation_unknown"]
+        if not messages:
+            messages.append(
+                "Model exploration was truncated before fixpoint; increase analysis bounds or fix state explosion without weakening goals."
+            )
+    elif not categories:
         if ver.decision == "check_invalid":
             categories.append("schema_validation_error")
         elif ver.decision == "cross_module_lock_cycle":

@@ -87,9 +87,17 @@ def _load_script_provider(script_path: str | None) -> CandidateProvider | None:
 def _plan_summary_payload(bundle: PlanBundle) -> dict[str, Any]:
     return {
         "schema": bundle.schema,
+        "plan_schema_version": bundle.plan_schema_version,
         "title": bundle.title,
         "approved": bundle.approved,
+        "approval_source": bundle.approval_source,
+        "approved_by": bundle.approved_by,
+        "task_identity_id": bundle.task_identity_id,
+        "needs_plan_reapproval": bundle.needs_plan_reapproval,
+        "needs_reverification": bundle.needs_reverification,
+        "requirement_diff": bundle.requirement_diff,
         "plan_hash": bundle.plan_hash,
+        "previous_plan_hash": bundle.previous_plan_hash,
         "plan_dir": bundle.out_dir,
         "plan_md_path": bundle.plan_md_path,
         "plan_bundle_path": bundle.plan_bundle_path,

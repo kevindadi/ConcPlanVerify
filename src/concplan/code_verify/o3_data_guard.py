@@ -47,9 +47,24 @@ def _has_field_mutation(line: str, field: str, guard_aliases: tuple[str, ...] = 
     )
 
 
-def o3_polarity_matches(code_slice: str, field: str, modeled_expr: str) -> bool:
-    """Verify field mutation and operation polarity against modeled SCIR update expression."""
+_UNANALYZABLE_O3_RE = re.compile(
+    r"\b(?:unsafe|extern|transmute|macro_rules)\b"
+    r"|\*\s*(?:const|mut)\b"
+    r"|\b(?:UnsafeCell|SyncUnsafeCell|Cell|RefCell|OnceCell)\b"
+    r"|\b[A-Za-z_][A-Za-z0-9_]*\s*!\s*[\(\[{]"
+)
+
+
+def evaluate_o3_guard(code_slice: str, field: str, modeled_expr: str) -> tuple[str, str]:
+    """Verify field mutation polarity against modeled SCIR update expression.
+
+    Returns ``("pass" | "fail" | "unknown", reason)`` so unanalyzed constructs
+    or complex symbolic expressions are never silently treated as ``pass``.
+    """
     stripped = strip_rust_comments_and_literals(code_slice)
+    if _UNANALYZABLE_O3_RE.search(stripped):
+        return "unknown", "anchor slice contains unanalyzed unsafe/FFI/raw-ptr/cell/macro construct"
+
     guard_aliases = tuple(
         dict.fromkeys(
             re.findall(
@@ -64,31 +79,59 @@ def o3_polarity_matches(code_slice: str, field: str, modeled_expr: str) -> bool:
         if ln.strip() and _has_field_mutation(ln, field, guard_aliases)
     ]
     if not relevant:
-        return False
+        return "fail", f"no mutation targeting field `{field}` found"
 
     expr = (modeled_expr or "").strip()
+    if not expr:
+        return "unknown", "modeled O3 expression is empty"
+
     joined = " ".join(relevant)
     has_inc = any(t in joined for t in ("+=", " + ", "fetch_add", "saturating_add", "wrapping_add", "checked_add"))
     has_dec = any(t in joined for t in ("-=", " - ", "fetch_sub", "saturating_sub", "wrapping_sub", "checked_sub"))
 
-    mentions_field = field in expr
+    mentions_field = bool(field and re.search(rf"\b{re.escape(field)}\b", expr))
     is_inc_expr = mentions_field and (" + " in expr or f"{field} +" in expr or f"+ {field}" in expr)
     is_dec_expr = mentions_field and (" - " in expr or f"{field} -" in expr)
 
+    if is_inc_expr and is_dec_expr:
+        return "unknown", f"modeled expression `{expr}` mixes increment and decrement"
     if is_inc_expr:
-        return has_inc and not (has_dec and not has_inc)
+        if has_inc and not (has_dec and not has_inc):
+            return "pass", "increment polarity matches"
+        return "fail", f"expected increment on `{field}` matching `{expr}`"
     if is_dec_expr:
-        return has_dec and not (has_inc and not has_dec)
+        if has_dec and not (has_inc and not has_dec):
+            return "pass", "decrement polarity matches"
+        return "fail", f"expected decrement on `{field}` matching `{expr}`"
     if expr in ("true", "false"):
-        return any(re.search(rf"\b{expr}\b", ln) for ln in relevant)
+        if any(re.search(rf"\b{expr}\b", ln) for ln in relevant):
+            return "pass", f"boolean assignment matches `{expr}`"
+        return "fail", f"boolean assignment does not match `{expr}`"
     if re.fullmatch(r"-?\d+", expr):
         target_num = int(expr)
+        saw_non_literal = False
         for ln in relevant:
             if "=" in ln and "+=" not in ln and "-=" not in ln:
                 rhs = ln.split("=", 1)[1].strip().rstrip(";").strip()
                 if re.fullmatch(r"-?\d+", rhs):
-                    return int(rhs) == target_num
-    return True
+                    if int(rhs) == target_num:
+                        return "pass", f"constant assignment matches `{target_num}`"
+                    return "fail", f"constant assignment `{rhs}` contradicts `{target_num}`"
+                saw_non_literal = True
+        if saw_non_literal:
+            return "unknown", f"non-literal assignment cannot be statically proved equal to `{target_num}`"
+        return "fail", f"no direct assignment matching `{target_num}`"
+
+    if any(op in expr for op in ("*", "/", "%", "<<", ">>", "?", ":")):
+        return "unknown", f"complex modeled O3 expression `{expr}` requires manual/SMT proof"
+
+    return "pass", "field mutation observed"
+
+
+def o3_polarity_matches(code_slice: str, field: str, modeled_expr: str) -> bool:
+    """Verify field mutation and operation polarity against modeled SCIR update expression."""
+    verdict, _reason = evaluate_o3_guard(code_slice, field, modeled_expr)
+    return verdict == "pass"
 
 
 class O3DataGuardPlugin:
@@ -114,9 +157,27 @@ class O3DataGuardPlugin:
         skeleton = Path(skeleton_dir).expanduser().resolve()
         filled = Path(filled_dir).expanduser().resolve()
 
+        explicit_cmap = Path(codegen_map_path).expanduser().resolve() if codegen_map_path is not None else None
+        if explicit_cmap is not None and not explicit_cmap.is_file():
+            return StaticVerificationReport(
+                status="unknown",
+                plugin=self.name,
+                checks={"data_guards": False},
+                violations=[
+                    StaticViolation(
+                        plugin=self.name,
+                        obligation="O3_data_guard",
+                        kind="missing_o3_input",
+                        message=f"requested codegen map `{explicit_cmap}` does not exist; O3 data guards could not run",
+                    )
+                ],
+                metadata={"checked_obligations": 0, "data_guard_status": "missing_input"},
+                error=f"missing codegen map `{explicit_cmap}`",
+            )
+
         cmap_file = (
-            Path(codegen_map_path).expanduser().resolve()
-            if codegen_map_path is not None and Path(codegen_map_path).is_file()
+            explicit_cmap
+            if explicit_cmap is not None
             else (
                 filled / "codegen_filled.json"
                 if (filled / "codegen_filled.json").is_file()
@@ -124,11 +185,31 @@ class O3DataGuardPlugin:
             )
         )
         if not cmap_file.is_file():
+            has_anchor_markers = any(
+                FN_HOLE_MARKER_RE.search(rs.read_text(encoding="utf-8", errors="replace"))
+                for rs in sorted((filled / "src").glob("*.rs"))
+            ) if (filled / "src").is_dir() else False
+            if has_anchor_markers:
+                return StaticVerificationReport(
+                    status="unknown",
+                    plugin=self.name,
+                    checks={"data_guards": False},
+                    violations=[
+                        StaticViolation(
+                            plugin=self.name,
+                            obligation="O3_data_guard",
+                            kind="missing_o3_input",
+                            message="Anchor markers present in crate without codegen_filled.json/codegen.json; O3 data guards unknown",
+                        )
+                    ],
+                    metadata={"checked_obligations": 0, "data_guard_status": "missing_input"},
+                    error="missing codegen map for Anchor O3 data guards",
+                )
             return StaticVerificationReport(
                 status="pass",
                 plugin=self.name,
                 checks={"data_guards": True},
-                metadata={"checked_obligations": 0},
+                metadata={"checked_obligations": 0, "data_guard_status": "not_applicable"},
             )
 
         cmap = json.loads(cmap_file.read_text(encoding="utf-8"))
@@ -147,6 +228,7 @@ class O3DataGuardPlugin:
         hole_meta = hole_meta_index(cmap)
 
         violations: list[StaticViolation] = []
+        unknown_violations: list[StaticViolation] = []
         file_cache: dict[str, str | None] = {}
         eff_targets = set(target_anchors) if target_anchors is not None else self.target_anchors
         checked_count = 0
@@ -189,7 +271,26 @@ class O3DataGuardPlugin:
                 continue
 
             slice_text, line_no = _extract_anchor_slice(src, anchor_id, rng)
-            if slice_text is None or not o3_polarity_matches(slice_text, target_field, expr):
+            if slice_text is None:
+                violations.append(
+                    StaticViolation(
+                        plugin=self.name,
+                        obligation="O3_data_guard",
+                        kind="missing_or_contradictory_update",
+                        message=(
+                            f"O3 data-guard `{ob.get('id')}` missing anchor slice `{anchor_id}` "
+                            f"(`{ob.get('module')}::{ob.get('function')}` sid `{sid}`)"
+                        ),
+                        hole_id=anchor_id or None,
+                        sid=str(sid) if sid else None,
+                        req_clauses=reqs,
+                        rust_span=f"{rel_file}:{line_no}:1",
+                    )
+                )
+                continue
+
+            verdict, reason = evaluate_o3_guard(slice_text, target_field, expr)
+            if verdict == "fail":
                 violations.append(
                     StaticViolation(
                         plugin=self.name,
@@ -198,7 +299,23 @@ class O3DataGuardPlugin:
                         message=(
                             f"O3 data-guard `{ob.get('id')}` in anchor `{anchor_id}` "
                             f"(`{ob.get('module')}::{ob.get('function')}` sid `{sid}`) "
-                            f"does not reflect `{target_field}` := `{expr}`"
+                            f"does not reflect `{target_field}` := `{expr}` ({reason})"
+                        ),
+                        hole_id=anchor_id or None,
+                        sid=str(sid) if sid else None,
+                        req_clauses=reqs,
+                        rust_span=f"{rel_file}:{line_no}:1",
+                    )
+                )
+            elif verdict == "unknown":
+                unknown_violations.append(
+                    StaticViolation(
+                        plugin=self.name,
+                        obligation="O3_data_guard",
+                        kind="o3_guard_unknown",
+                        message=(
+                            f"O3 data-guard `{ob.get('id')}` in anchor `{anchor_id}` "
+                            f"cannot be verified statically ({reason})"
                         ),
                         hole_id=anchor_id or None,
                         sid=str(sid) if sid else None,
@@ -207,10 +324,22 @@ class O3DataGuardPlugin:
                     )
                 )
 
+        if violations:
+            status = "fail_refinement"
+        elif unknown_violations:
+            status = "unknown"
+        else:
+            status = "pass"
+        all_violations = violations + unknown_violations
         return StaticVerificationReport(
-            status="pass" if not violations else "fail_refinement",
+            status=status,
             plugin=self.name,
-            violations=violations,
-            checks={"data_guards": not violations},
-            metadata={"checked_obligations": checked_count},
+            violations=all_violations,
+            checks={"data_guards": not all_violations},
+            metadata={
+                "checked_obligations": checked_count,
+                "unknown_obligations": len(unknown_violations),
+                "data_guard_status": status,
+            },
+            error=(unknown_violations[0].message if status == "unknown" and unknown_violations else None),
         )

@@ -89,12 +89,37 @@ class StaticVerifierPlugin(Protocol):
     ) -> StaticVerificationReport: ...
 
 
+_KNOWN_VERIFIER_STATUSES = frozenset(
+    {
+        "pass",
+        "fail_skeleton",
+        "fail_hole",
+        "fail_refinement",
+        "fail",
+        "invalid",
+        "error",
+        "unknown",
+        "not_run",
+        "skipped",
+    }
+)
+
+
 def aggregate_statuses(statuses: list[str]) -> str:
-    """Aggregate plugin statuses without ever downgrading failures or unknowns."""
-    for status in ("fail_skeleton", "fail_hole", "fail_refinement", "error", "unknown"):
-        if status in statuses:
+    """Aggregate plugin statuses conservatively; never default empty or unknown enums to pass."""
+    if not statuses:
+        return "unknown"
+    normalized = [str(s).strip().lower() for s in statuses]
+    for status in ("fail_skeleton", "fail_hole", "fail_refinement", "fail", "invalid", "error", "unknown"):
+        if status in normalized:
             return status
-    return "pass"
+    if any(s in {"not_run", "skipped"} for s in normalized):
+        return "unknown"
+    if any(s not in _KNOWN_VERIFIER_STATUSES for s in normalized):
+        return "unknown"
+    if all(s == "pass" for s in normalized):
+        return "pass"
+    return "unknown"
 
 
 class CompositeStaticVerifier:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import shutil
 from pathlib import Path
@@ -392,32 +393,99 @@ def _run_stage3_4_epoch(
         rep_rec["result"] = static_report.status
 
     if static_report.status == "pass":
+        checks_exec = [
+            str(pr["plugin"])
+            for pr in (static_report.plugin_reports or [])
+            if isinstance(pr, dict) and pr.get("plugin")
+        ]
         if run_dynamic_conform:
             effective_mode = (last_codegen_filled or {}).get("mode") or codegen_mode
             if effective_mode == "anchor":
                 result.dynamic_report = {
                     "skipped": True,
                     "mode": "anchor",
+                    "dynamic_conformance_status": "not_applicable_anchor",
                     "reason": "Anchor Safe Rust emits zero-instrumentation std::sync primitives without cir_trace",
                 }
-            else:
-                traces = collect_traces(
-                    filled_dir,
-                    native_runs=native_runs,
-                    miri_seeds=miri_seeds,
-                    run_miri=miri_seeds > 0,
-                    calls_dir=epoch_dir / "dynamic-traces",
+                result.verification_scope = "static_only_dynamic_skipped"
+                result.checks_executed = checks_exec
+                result.checks_skipped = ["dynamic_conformance"]
+                result.dynamic_conformance_status = "not_applicable_anchor"
+                return "verified_static_only", None, None, last_codegen_filled, last_static_report
+            if int(native_runs) + int(miri_seeds) <= 0:
+                result.dynamic_report = {
+                    "verdict": "invalid_config",
+                    "passed": False,
+                    "requested": True,
+                    "required": True,
+                    "bounded_finite_traces_only": True,
+                    "traces_planned": 0,
+                    "traces_attempted": 0,
+                    "traces_total": 0,
+                    "conformant": 0,
+                    "violation": 0,
+                    "timeout": 0,
+                    "hang_suspect": 0,
+                    "missing": 0,
+                    "parse_or_tool_error": 0,
+                    "reason": "run_dynamic_conform=True requires native_runs + miri_seeds >= 1",
+                }
+                result.verification_scope = "static_and_dynamic"
+                result.checks_executed = checks_exec
+                result.checks_skipped = ["dynamic_conformance"]
+                result.dynamic_conformance_status = "invalid_config"
+                return (
+                    "failed",
+                    "dynamic conformance requested with native_runs + miri_seeds <= 0",
+                    None,
+                    last_codegen_filled,
+                    last_static_report,
                 )
-                dyn = conform_all(verified_cir_path, traces, binary=client.binary)
-                result.dynamic_report = dyn
-                if dyn.get("violation", 0) > 0:
-                    return (
-                        "failed",
-                        f"dynamic conformance reported {dyn['violation']} violation(s)",
-                        None,
-                        last_codegen_filled,
-                        last_static_report,
+            traces = collect_traces(
+                filled_dir,
+                native_runs=native_runs,
+                miri_seeds=miri_seeds,
+                run_miri=miri_seeds > 0,
+                calls_dir=epoch_dir / "dynamic-traces",
+            )
+            dyn = conform_all(
+                verified_cir_path,
+                traces,
+                binary=client.binary,
+                planned_native_runs=native_runs,
+                planned_miri_seeds=miri_seeds,
+                requested=True,
+                required=True,
+            )
+            result.dynamic_report = dyn
+            result.verification_scope = "static_and_dynamic"
+            result.checks_executed = checks_exec + ["dynamic_conformance"]
+            result.checks_skipped = []
+            dyn_verdict = str(dyn.get("verdict") or ("pass" if dyn.get("passed") else "fail"))
+            if not dyn.get("passed"):
+                result.dynamic_conformance_status = dyn_verdict
+                out_status = "unknown" if dyn_verdict in ("insufficient_evidence", "incomplete") else "failed"
+                reason = (
+                    f"dynamic conformance reported {dyn.get('violation', 0)} violation(s)"
+                    if dyn.get("violation", 0) > 0
+                    else (
+                        f"dynamic conformance did not pass (verdict={dyn_verdict}, conformant={dyn.get('conformant', 0)}/{dyn.get('traces_total', 0)}, "
+                        f"timeout={dyn.get('timeout', 0)}, missing={dyn.get('missing', 0)}, error={dyn.get('parse_or_tool_error', 0)})"
                     )
+                )
+                return (
+                    out_status,
+                    reason,
+                    None,
+                    last_codegen_filled,
+                    last_static_report,
+                )
+            result.dynamic_conformance_status = "pass"
+            return "verified", None, None, last_codegen_filled, last_static_report
+        result.verification_scope = "static_only"
+        result.checks_executed = checks_exec
+        result.checks_skipped = ["dynamic_conformance"]
+        result.dynamic_conformance_status = "not_requested"
         return "verified", None, None, last_codegen_filled, last_static_report
 
     if static_report.status == "unknown":
@@ -482,6 +550,8 @@ def build_approved_plan(
     scir_provider: CandidateProvider | None = None,
     repair_provider: CandidateProvider | None = None,
     blueprint_provider: CandidateProvider | None = None,
+    approval_source: str = "user_explicit",
+    approved_by: str = "cli",
 ) -> E2EResult:
     """Compile and verify Rust skeleton + filled crate from a Verified PlanBundle (Stage 3-4)."""
     loaded_plan = plan if isinstance(plan, PlanBundle) else PlanBundle.load(plan)
@@ -500,17 +570,69 @@ def build_approved_plan(
     def _write_res() -> None:
         write_json(run_dir / "e2e_result.json", result.as_dict())
 
-    expected_hash = loaded_plan.compute_hash()
-    if loaded_plan.plan_hash and loaded_plan.plan_hash != expected_hash:
+    if int(loaded_plan.plan_schema_version) < 2:
         result.error = (
-            "Plan integrity hash mismatch: contract or SCIR changed outside Plan Mode; "
-            "re-run plan/revise before building."
+            "Legacy PlanBundle schema v1 cannot be built directly: upgrade with "
+            "migrate_legacy_plan_bundle() and re-verify/approve before building."
+        )
+        _write_res()
+        return result
+
+    if loaded_plan.needs_reverification:
+        result.error = (
+            "Plan requires re-verification (needs_reverification=True): call reverify_plan_bundle() "
+            "with a real ConcirClient before approving or building."
+        )
+        _write_res()
+        return result
+
+    if not loaded_plan.plan_hash:
+        result.error = "Plan integrity error: missing plan_hash (re-run plan/revise before building)."
+        _write_res()
+        return result
+
+    expected_hash = loaded_plan.compute_hash()
+    if loaded_plan.plan_hash != expected_hash:
+        result.error = (
+            "Plan integrity hash mismatch: contract, intent, SCIR, lowered CIR, or proof changed "
+            "outside Plan Mode; re-run plan/revise before building."
+        )
+        _write_res()
+        return result
+
+    if loaded_plan.effective_cir() is None:
+        result.error = "Plan integrity error: missing lowered_cir/repaired_cir; run Plan Mode verification before building."
+        _write_res()
+        return result
+
+    if str(loaded_plan.proof_summary.status).upper() != "PASS" or not loaded_plan.proof_summary.complete:
+        result.error = (
+            f"Plan proof summary is not complete PASS (status={loaded_plan.proof_summary.status}, "
+            f"complete={loaded_plan.proof_summary.complete}); cannot build."
+        )
+        _write_res()
+        return result
+
+    if loaded_plan.needs_plan_reapproval:
+        result.status = "needs_plan_reapproval"
+        result.error = (
+            "Plan has unacknowledged requirement changes (needs_plan_reapproval=True); "
+            "review requirement_diff and approve explicitly before building."
         )
         _write_res()
         return result
 
     if approve and not loaded_plan.approved:
-        loaded_plan = approve_plan(loaded_plan)
+        try:
+            loaded_plan = approve_plan(
+                loaded_plan,
+                approval_source=approval_source,
+                approved_by=approved_by,
+            )
+        except ValueError as exc:
+            result.error = str(exc)
+            _write_res()
+            return result
         if loaded_plan.out_dir and Path(loaded_plan.out_dir).is_dir():
             loaded_plan.save(loaded_plan.out_dir)
 
@@ -565,11 +687,17 @@ def build_approved_plan(
             formalization={
                 "intent_contract": active_plan.intent.as_dict(),
                 "plan_hash": active_plan.plan_hash,
+                "previous_plan_hash": active_plan.previous_plan_hash,
                 "approved": active_plan.approved,
+                "approval_source": active_plan.approval_source,
+                "approved_by": active_plan.approved_by,
+                "task_identity_id": active_plan.task_identity_id,
+                "verification_config": active_plan.verification_config,
                 "proof_summary": active_plan.proof_summary.as_dict(),
             },
             nl_explanations=active_plan.contract_explanation,
             subtask_reports=result.subtask_reports,
+            epoch_records=result.epoch_records,
             client=client,
         )
         manifest_path = write_json(run_dir / "traceability_manifest.json", manifest)
@@ -585,7 +713,16 @@ def build_approved_plan(
         epoch_dir = run_dir / f"epoch-{epoch}"
         epoch_dir.mkdir(parents=True, exist_ok=True)
 
-        active_cir = active_plan.lowered_cir or active_plan.scir
+        # Isolate per-epoch verification evidence so failed later epochs cannot leak prior PASS artifacts.
+        result.static_report = None
+        result.dynamic_report = None
+        result.subtask_reports = []
+        last_codegen_filled = None
+        last_static_report = None
+
+        active_cir = active_plan.effective_cir()
+        if active_cir is None:
+            return _finalize("failed", f"PlanBundle epoch {epoch} has no lowered_cir/repaired_cir")
         last_verified_program_dict = active_cir
         last_trace_map = active_plan.trace_map
         verified_cir_path = write_json(epoch_dir / "verified.cir.json", active_cir)
@@ -623,10 +760,19 @@ def build_approved_plan(
             subtasks=active_plan.intent.subtasks,
             taskwise=taskwise,
         )
-        if cg_filled is not None:
-            last_codegen_filled = cg_filled
-        if st_report is not None:
-            last_static_report = st_report
+        last_codegen_filled = cg_filled
+        last_static_report = st_report
+        result.epoch_records.append(
+            {
+                "epoch": epoch,
+                "status": status,
+                "error": err,
+                "plan_hash": active_plan.plan_hash,
+                "static_report": copy.deepcopy(result.static_report),
+                "dynamic_report": copy.deepcopy(result.dynamic_report),
+                "subtask_reports": copy.deepcopy(result.subtask_reports),
+            }
+        )
 
         if status != "escalate":
             return _finalize(status, err)
@@ -641,9 +787,9 @@ def build_approved_plan(
 
         feedback_msg = (
             "Post-codegen static verification could not resolve violations within SeqHole/TypeHole "
-            f"boundaries ({esc.source}): {esc.reason}. Revise the SCIR model/assumptions accordingly."
+            f"boundaries ({esc.source}): {esc.reason}. Revise the SCIR design/subtasks without weakening mandatory goals or strengthening environment assumptions."
         )
-        active_plan = revise_plan(
+        revised = revise_plan(
             active_plan,
             feedback_msg,
             client=client,
@@ -654,8 +800,28 @@ def build_approved_plan(
             scir_provider=scir_provider,
             repair_provider=repair_provider,
             blueprint_provider=blueprint_provider,
-            approve=True,
+            approve=False,
+            allow_requirement_change=False,
         )
+        req_diff = revised.requirement_diff or {}
+        if revised.needs_plan_reapproval or not bool(req_diff.get("preserves_requirements", True)):
+            active_plan = revised
+            return _finalize(
+                "needs_plan_reapproval",
+                "Auto-replan proposed requirement/assumption changes; halted for explicit user re-approval.",
+            )
+        try:
+            active_plan = approve_plan(
+                revised,
+                approval_source="automated_replan_preserving",
+                approved_by="pipeline",
+            )
+        except ValueError as exc:
+            active_plan = revised
+            return _finalize(
+                "needs_plan_reapproval",
+                f"Auto-replan did not achieve approvable PASS state: {exc}",
+            )
 
     return _finalize("failed", "build terminated without verification")
 
@@ -719,6 +885,7 @@ def run_e2e_pipeline(
                 no_por=no_por,
                 enable_deterministic_repair=enable_deterministic_repair,
                 approve=True,
+                unattended=True,
             )
         except Exception as exc:  # noqa: BLE001
             fail_res = E2EResult(
@@ -742,6 +909,8 @@ def run_e2e_pipeline(
             max_escalations=max_escalations,
             require_approval=True,
             approve=True,
+            approval_source="automated_e2e",
+            approved_by="pipeline",
             auto_escalate_replan=True,
             run_dynamic_conform=run_dynamic_conform,
             native_runs=native_runs,
@@ -841,6 +1010,7 @@ def run_e2e_pipeline(
             req_net_check=result.req_net_check,
             design_refinement=result.design_refinement,
             subtask_reports=result.subtask_reports,
+            epoch_records=result.epoch_records,
             client=client,
         )
         manifest_path = write_json(run_dir / "traceability_manifest.json", manifest)
@@ -854,6 +1024,20 @@ def run_e2e_pipeline(
     for epoch in range(max_escalations + 1):
         epoch_dir = run_dir / f"epoch-{epoch}"
         epoch_dir.mkdir(parents=True, exist_ok=True)
+
+        # Isolate per-epoch verification evidence so prior epoch outputs never carry over on failure.
+        result.static_report = None
+        result.dynamic_report = None
+        result.subtask_reports = []
+        result.model_report = None
+        result.design_refinement = None
+        result.verified_cir_path = None
+        result.trace_map_path = None
+        last_verified_program_dict = None
+        last_verified_text = None
+        last_trace_map = None
+        last_codegen_filled = None
+        last_static_report = None
 
         verified_cir_path: Path | None = None
         verified_program_dict: dict[str, Any] | None = None
@@ -1017,6 +1201,17 @@ def run_e2e_pipeline(
                 cir_feedback["triage"] = triage.as_dict()
 
         if verified_cir_path is None or verified_program_dict is None:
+            result.epoch_records.append(
+                {
+                    "epoch": epoch,
+                    "status": "failed",
+                    "error": f"Stage 2 CIR verification did not reach complete PASS within {max_cir_rounds} rounds (epoch {epoch})",
+                    "model_report": copy.deepcopy(result.model_report),
+                    "static_report": None,
+                    "dynamic_report": None,
+                    "subtask_reports": [],
+                }
+            )
             return _finalize(
                 "failed",
                 f"Stage 2 CIR verification did not reach complete PASS within {max_cir_rounds} rounds (epoch {epoch})",
@@ -1050,10 +1245,19 @@ def run_e2e_pipeline(
             subtasks=None,
             taskwise=taskwise,
         )
-        if cg_filled is not None:
-            last_codegen_filled = cg_filled
-        if st_report is not None:
-            last_static_report = st_report
+        last_codegen_filled = cg_filled
+        last_static_report = st_report
+        result.epoch_records.append(
+            {
+                "epoch": epoch,
+                "status": status,
+                "error": err,
+                "model_report": copy.deepcopy(result.model_report),
+                "static_report": copy.deepcopy(result.static_report),
+                "dynamic_report": copy.deepcopy(result.dynamic_report),
+                "subtask_reports": copy.deepcopy(result.subtask_reports),
+            }
+        )
 
         if status != "escalate":
             return _finalize(status, err)

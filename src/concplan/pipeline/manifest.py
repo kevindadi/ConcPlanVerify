@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -61,6 +62,11 @@ class E2EResult:
     req_net_check: dict[str, Any] | None = None
     design_refinement: dict[str, Any] | None = None
     subtask_reports: list[dict[str, Any]] = field(default_factory=list)
+    epoch_records: list[dict[str, Any]] = field(default_factory=list)
+    verification_scope: str | None = None
+    checks_executed: list[str] = field(default_factory=list)
+    checks_skipped: list[str] = field(default_factory=list)
+    dynamic_conformance_status: str | None = None
     error: str | None = None
 
     @property
@@ -96,6 +102,16 @@ class E2EResult:
             out["design_refinement"] = self.design_refinement
         if self.subtask_reports:
             out["subtask_reports"] = list(self.subtask_reports)
+        if self.epoch_records:
+            out["epoch_records"] = copy.deepcopy(self.epoch_records)
+        if self.verification_scope is not None:
+            out["verification_scope"] = self.verification_scope
+        if self.checks_executed:
+            out["checks_executed"] = list(self.checks_executed)
+        if self.checks_skipped:
+            out["checks_skipped"] = list(self.checks_skipped)
+        if self.dynamic_conformance_status is not None:
+            out["dynamic_conformance_status"] = self.dynamic_conformance_status
         if self.plan_dir is not None:
             out["plan_dir"] = self.plan_dir
         if self.llm_trace_dir is not None:
@@ -122,6 +138,7 @@ def build_traceability_manifest(
     req_net_check: dict[str, Any] | None = None,
     design_refinement: dict[str, Any] | None = None,
     subtask_reports: list[dict[str, Any]] | None = None,
+    epoch_records: list[dict[str, Any]] | None = None,
     client: ConcirClient | None = None,
 ) -> dict[str, Any]:
     """Assemble ``concir-traceability-manifest/1`` linking clauses -> contract -> CIR -> holes -> Rust -> verdicts."""
@@ -443,4 +460,45 @@ def build_traceability_manifest(
         out_manifest["design_refinement"] = design_refinement
     if subtask_reports:
         out_manifest["subtask_refinement"] = list(subtask_reports)
+    if epoch_records:
+        out_manifest["epoch_records"] = copy.deepcopy(epoch_records)
+    checks_executed: list[str] = []
+    checks_skipped: list[str] = []
+    if model_report is not None:
+        checks_executed.append("model_check")
+    if static_report is not None:
+        for pr in static_report.plugin_reports or []:
+            if isinstance(pr, dict) and pr.get("plugin"):
+                checks_executed.append(str(pr["plugin"]))
+        st_checks = (static_report.metadata or {}).get("check_statuses") or {}
+        if isinstance(st_checks, dict) and st_checks.get("data_guards") == "not_run":
+            checks_skipped.append("spn_mir_data_guards")
+    if dynamic_report is not None:
+        if dynamic_report.get("skipped"):
+            checks_skipped.append("dynamic_conformance")
+            dyn_status = str(dynamic_report.get("dynamic_conformance_status") or "skipped")
+        elif str(dynamic_report.get("verdict") or "") == "invalid_config":
+            checks_skipped.append("dynamic_conformance")
+            dyn_status = "invalid_config"
+        else:
+            checks_executed.append("dynamic_conformance")
+            if dynamic_report.get("verdict"):
+                dyn_status = str(dynamic_report["verdict"])
+            elif dynamic_report.get("violation", 0) > 0:
+                dyn_status = "fail"
+            elif dynamic_report.get("passed"):
+                dyn_status = "pass"
+            else:
+                dyn_status = "incomplete"
+    else:
+        checks_skipped.append("dynamic_conformance")
+        dyn_status = "not_requested"
+    out_manifest["verification_scope"] = (
+        "static_only_dynamic_skipped"
+        if status == "verified_static_only"
+        else ("static_and_dynamic" if dynamic_report and not dynamic_report.get("skipped") else "static_only")
+    )
+    out_manifest["checks_executed"] = list(dict.fromkeys(checks_executed))
+    out_manifest["checks_skipped"] = list(dict.fromkeys(checks_skipped))
+    out_manifest["dynamic_conformance_status"] = dyn_status
     return out_manifest

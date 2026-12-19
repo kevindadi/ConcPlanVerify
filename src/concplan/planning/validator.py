@@ -126,9 +126,14 @@ def render_fallback_plan_markdown(
         ]
         for st in intent.subtasks:
             targets = ", ".join(st.target_types + st.target_functions) or "-"
+            model_status = (
+                f"Model-Verified (`{proof.status}`; pre-codegen)"
+                if str(proof.status).upper() == "PASS" and proof.complete
+                else f"Model-Unverified (`{proof.status}`; pre-codegen)"
+            )
             lines.append(
                 f"| `{st.id}` ({st.title}) | `{st.kind}` | `{targets}` | "
-                f"{st.intra_task_logic or '-'} | {st.inter_task_protocol or '-'} | Verified (`{proof.status}`) |"
+                f"{st.intra_task_logic or '-'} | {st.inter_task_protocol or '-'} | {model_status} |"
             )
 
     lines += [

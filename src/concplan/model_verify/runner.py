@@ -53,6 +53,7 @@ def verify_model_candidate(
     run_summarize: bool = False,
     req_ir_path: Path | None = None,
     no_por: bool = False,
+    skip_explore: bool = False,
 ) -> ModelVerificationOutcome:
     """Run lowering, static check, support check, optional summarize, model exploration, and optional ReqIR refinement."""
     attempt_dir.mkdir(parents=True, exist_ok=True)
@@ -184,6 +185,22 @@ def verify_model_candidate(
                 tool_wall_ms=wall_ms,
                 feedback={"stage": "summarize", "status": "fail", "summary": summarize_res.payload},
             )
+
+    if skip_explore:
+        return ModelVerificationOutcome(
+            decision="CHECK_ONLY_NO_EXPLORE",
+            accepted=False,
+            active_cir_path=active_cir_path,
+            active_program=active_program,
+            trace_map=trace_map,
+            trace_map_path=trace_map_path,
+            lower_res=lower_res,
+            check_res=check_res,
+            support_res=support_res,
+            summarize_res=summarize_res,
+            tool_wall_ms=wall_ms,
+            feedback={"stage": "explore_skipped", "reason": "skip_explore=True"},
+        )
 
     explore_res = client.explore(active_cir_path, contract_path, engine, no_por=no_por)
     wall_ms += explore_res.wall_ms

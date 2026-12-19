@@ -149,25 +149,79 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             codegen_map_path=cmap_path,
         )
         out = static_report.as_dict()
+        checks_executed = [
+            str(pr["plugin"])
+            for pr in (out.get("plugin_reports") or [])
+            if isinstance(pr, dict) and pr.get("plugin")
+        ]
+        checks_skipped: list[str] = ["spn_mir_refinement"] if ast_only else []
 
         if bool(args.get("run_dynamic_conform", False)) and static_report.status == "pass":
             if spec_path is None:
                 raise ValueError("'program' is required when 'run_dynamic_conform' is true")
-            native_runs = int(args.get("native_runs", 5))
-            miri_seeds = int(args.get("miri_seeds", 0))
-            traces = collect_traces(
-                filled_dir,
-                native_runs=native_runs,
-                miri_seeds=miri_seeds,
-                run_miri=miri_seeds > 0,
-                calls_dir=call_dir / "dynamic-traces",
-            )
-            dyn = conform_all(spec_path, traces, binary=ws.resolve_concir_binary())
-            out["dynamic_report"] = dyn
-            if dyn.get("violation", 0) > 0:
-                out["status"] = "fail_refinement"
-                out["ok"] = False
+            cmap_data: dict[str, Any] = {}
+            if cmap_path is not None and cmap_path.is_file():
+                cmap_data = json.loads(cmap_path.read_text(encoding="utf-8"))
+            elif (filled_dir / "codegen_filled.json").is_file():
+                cmap_data = json.loads((filled_dir / "codegen_filled.json").read_text(encoding="utf-8"))
+            if str(cmap_data.get("mode") or "") == "anchor":
+                out["dynamic_report"] = {
+                    "skipped": True,
+                    "mode": "anchor",
+                    "dynamic_conformance_status": "not_applicable_anchor",
+                    "reason": "Anchor Safe Rust emits zero-instrumentation std::sync primitives without cir_trace",
+                }
+                checks_skipped.append("dynamic_conformance")
+                out["verification_scope"] = "static_only_dynamic_skipped"
+                out["dynamic_conformance_status"] = "not_applicable_anchor"
+                out["status"] = "verified_static_only"
+            else:
+                native_runs = int(args.get("native_runs", 5))
+                miri_seeds = int(args.get("miri_seeds", 0))
+                if native_runs + miri_seeds <= 0:
+                    out["dynamic_report"] = {
+                        "verdict": "invalid_config",
+                        "passed": False,
+                        "bounded_finite_traces_only": True,
+                        "reason": "run_dynamic_conform=True requires native_runs + miri_seeds >= 1",
+                    }
+                    out["status"] = "invalid_config"
+                    out["ok"] = False
+                    out["dynamic_conformance_status"] = "invalid_config"
+                else:
+                    traces = collect_traces(
+                        filled_dir,
+                        native_runs=native_runs,
+                        miri_seeds=miri_seeds,
+                        run_miri=miri_seeds > 0,
+                        calls_dir=call_dir / "dynamic-traces",
+                    )
+                    dyn = conform_all(
+                        spec_path,
+                        traces,
+                        binary=ws.resolve_concir_binary(),
+                        planned_native_runs=native_runs,
+                        planned_miri_seeds=miri_seeds,
+                        requested=True,
+                        required=True,
+                    )
+                    out["dynamic_report"] = dyn
+                    checks_executed.append("dynamic_conformance")
+                    dyn_verdict = str(dyn.get("verdict") or ("pass" if dyn.get("passed") else "fail"))
+                    if not dyn.get("passed"):
+                        out["status"] = "unknown" if dyn_verdict in ("insufficient_evidence", "incomplete") else "fail_refinement"
+                        out["ok"] = False
+                        out["dynamic_conformance_status"] = dyn_verdict
+                    else:
+                        out["dynamic_conformance_status"] = "pass"
+                out["verification_scope"] = "static_and_dynamic"
+        else:
+            checks_skipped.append("dynamic_conformance")
+            out["verification_scope"] = "static_ast_o3_only" if ast_only else "static_only"
+            out["dynamic_conformance_status"] = "not_requested"
 
+        out["checks_executed"] = checks_executed
+        out["checks_skipped"] = checks_skipped
         return out
 
     return [
