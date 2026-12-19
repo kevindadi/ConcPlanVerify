@@ -180,7 +180,7 @@ class LlmClientAndModelsTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             create_llm_client(
-                ModelConfig("x", "openai", "m", "KEY", "https://example"),
+                ModelConfig("x", "unsupported_provider", "m", "KEY", "https://example"),
                 sdk_client=_FakeSdkClient(),
             )
 

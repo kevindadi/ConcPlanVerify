@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from .env import redact_secrets
 from .json_utils import write_json
 from .llm import LlmClient
 from .models import normalize_token_usage
@@ -293,7 +294,7 @@ class LlmTraceRecorder:
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             response_text=response_text,
-            error=error,
+            error=redact_secrets(error) if error is not None else None,
         )
         self._write_record_files(rec)
         self.calls.append(rec)

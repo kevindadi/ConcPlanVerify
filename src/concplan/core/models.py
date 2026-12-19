@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
+
+from .env import resolve_env_value
 
 
 @dataclass(frozen=True)
 class ModelConfig:
-    """Configuration for one OpenAI-compatible model endpoint."""
+    """Configuration for one LLM endpoint (OpenAI-compatible, Responses, or Anthropic)."""
 
     name: str
     provider: str
@@ -17,6 +19,45 @@ class ModelConfig:
     base_url: str
     reasoning_effort: str | None = None
     thinking_enabled: bool = False
+    base_url_env: str | None = None
+    model_id_env: str | None = None
+    auth_mode: str | None = None
+    endpoint_path: str | None = None
+    max_tokens: int = 4096
+    extra_headers: tuple[tuple[str, str], ...] = ()
+
+    def resolve_runtime(self) -> "ModelConfig":
+        """Resolve ``base_url`` and ``model_id`` dynamically from env vars if unset."""
+
+        resolved_base = self.base_url.strip() if self.base_url else ""
+        if not resolved_base and self.base_url_env:
+            val, _ = resolve_env_value(self.base_url_env)
+            if not val:
+                raise ValueError(
+                    f"missing base URL env var {self.base_url_env!r} for model {self.name!r}"
+                )
+            resolved_base = val
+
+        resolved_model = self.model_id.strip() if self.model_id else ""
+        if not resolved_model and self.model_id_env:
+            val, _ = resolve_env_value(self.model_id_env)
+            if not val:
+                raise ValueError(
+                    f"missing model ID env var {self.model_id_env!r} for model {self.name!r}"
+                )
+            resolved_model = val
+
+        if not resolved_base:
+            raise ValueError(
+                f"missing base_url (or base_url_env) for model {self.name!r}"
+            )
+        if not resolved_model:
+            raise ValueError(
+                f"missing model_id (or model_id_env) for model {self.name!r}"
+            )
+        if resolved_base == self.base_url and resolved_model == self.model_id:
+            return self
+        return replace(self, base_url=resolved_base, model_id=resolved_model)
 
 
 @dataclass
@@ -69,9 +110,9 @@ class Consumption:
 def normalize_token_usage(usage: dict[str, Any] | None) -> tuple[int, int]:
     """Map provider ``usage`` payloads onto ``(input_tokens, output_tokens)``.
 
-    DeepSeek's Chat Completions endpoint reports ``prompt_tokens`` and
-    ``completion_tokens``; Qwen's Responses endpoint reports ``input_tokens``
-    and ``output_tokens``. Missing or malformed fields count as zero.
+    Supports OpenAI Chat Completions (``prompt_tokens`` / ``completion_tokens``),
+    OpenAI Responses (``input_tokens`` / ``output_tokens``), and Anthropic Messages
+    (``input_tokens`` / ``output_tokens``). Missing or malformed fields count as zero.
     """
 
     if not usage:
