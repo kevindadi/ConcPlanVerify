@@ -1,0 +1,47 @@
+{
+  "schema": "concplan-remote-experiment/1",
+  "base_url_env": "CONCPLAN_BASE_URL",
+  "api_key_env": "CONCPLAN_API_KEY",
+  "task_suite": "r4_fixtures",
+  "arms": [
+    "A0_direct_gen",
+    "A5_v8_full",
+    "A6_v8_no_explore",
+    "A7_v8_no_req_preservation",
+    "A8_v8_no_localization"
+  ],
+  "reps": 1,
+  "min_free_disk_gb": 2.0,
+  "max_consecutive_failures": 6,
+  "tool_version": "v8-r4",
+  "data_source_kind": "remote_live_api",
+  "timeouts": {
+    "request_timeout_s": 180.0,
+    "total_request_timeout_s": 420.0,
+    "cell_timeout_s": 900.0,
+    "concir_timeout_s": 120.0
+  },
+  "retries": {
+    "max_retries": 3,
+    "backoff_base_s": 1.5,
+    "backoff_max_s": 30.0,
+    "max_intent_rounds": 3,
+    "max_scir_rounds": 4
+  },
+  "models": [
+    {
+      "alias": "responses_model",
+      "model_id_env": "MODEL_RESPONSES_PRIMARY",
+      "provider": "responses",
+      "auth_mode": "bearer",
+      "max_tokens": 4096
+    },
+    {
+      "alias": "anthropic_model",
+      "model_id_env": "MODEL_ANTHROPIC_PRIMARY",
+      "provider": "anthropic",
+      "auth_mode": "x-api-key",
+      "max_tokens": 4096
+    }
+  ]
+}
