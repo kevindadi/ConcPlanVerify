@@ -23,7 +23,7 @@ $SshBase = @("-o", "BatchMode=yes", "-o", "ConnectTimeout=15")
 function Invoke-RemoteBash {
     param([string]$Script)
     $lf = $Script -replace "`r`n", "`n"
-    $lf | & ssh @SshBase $RemoteHost "bash -s"
+    $lf | & ssh @SshBase $RemoteHost "tr -d '\r' | bash -s"
     if ($LASTEXITCODE -ne 0) {
         throw "Remote command failed with exit code $LASTEXITCODE"
     }
@@ -49,7 +49,7 @@ switch ($Action) {
         $localScript = Join-Path $PSScriptRoot "remote_setup.sh"
         $content = (Get-Content -Raw -Encoding UTF8 $localScript) -replace "`r`n", "`n"
         $spnFlag = if ($BuildSpn) { "--build-spn" } else { "" }
-        $content | & ssh @SshBase $RemoteHost "bash -s -- $spnFlag"
+        $content | & ssh @SshBase $RemoteHost "tr -d '\r' | bash -s -- $spnFlag"
         if ($LASTEXITCODE -ne 0) { throw "Remote setup failed (exit=$LASTEXITCODE)" }
     }
     "sync" {
