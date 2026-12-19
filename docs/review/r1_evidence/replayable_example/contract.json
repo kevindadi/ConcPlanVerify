@@ -1,0 +1,44 @@
+{
+  "name": "transfer_contract",
+  "properties": [
+    {
+      "kind": "deadlock_free",
+      "id": "p_dl",
+      "req": [
+        "G1"
+      ]
+    },
+    {
+      "kind": "ctl",
+      "id": "p_live",
+      "req": [
+        "G2"
+      ],
+      "formula": {
+        "op": "ag",
+        "arg": {
+          "op": "implies",
+          "lhs": {
+            "op": "atom",
+            "atom": {
+              "kind": "var_cmp",
+              "resource": "main::total",
+              "op": ">=",
+              "value": 0
+            }
+          },
+          "rhs": {
+            "op": "af",
+            "arg": {
+              "op": "atom",
+              "atom": {
+                "kind": "function_completed",
+                "function": "main::w1"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

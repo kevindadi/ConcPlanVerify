@@ -1,0 +1,144 @@
+{
+  "schema": "concir-refinement-report/1",
+  "outcome": "pass",
+  "relation": "stuttering_refinement",
+  "checks": {
+    "hole_purity": true,
+    "weak_simulation": true,
+    "deadlock_free": true,
+    "lock_divergence_free": true,
+    "preserved_goals": true,
+    "data_guards": true
+  },
+  "check_statuses": {
+    "data_guards": "not_run",
+    "deadlock_free": "pass",
+    "hole_purity": "pass",
+    "lock_divergence_free": "pass",
+    "preserved_goals": "pass",
+    "weak_simulation": "pass"
+  },
+  "obligation_results": [
+    {
+      "id": "G1",
+      "kind": "deadlock_free",
+      "status": "pass",
+      "scope": "impl",
+      "complete": true,
+      "req": [
+        "G1"
+      ],
+      "evidence_ref": "impl:check_deadlock_free(states=290)",
+      "detail": "no reachable deadlock state in implementation net"
+    },
+    {
+      "id": "G2",
+      "kind": "always_reachable",
+      "status": "pass",
+      "scope": "impl",
+      "complete": true,
+      "req": [
+        "G2"
+      ],
+      "evidence_ref": "impl:backward_bfs(goal_states=[110, 111, 123, 124, 125, 136, 137, 138],covered=290/290)",
+      "detail": "impl always_reachable status=pass (covered 290/290 product states)",
+      "witness_states": [
+        110,
+        111,
+        123,
+        124,
+        125,
+        136,
+        137,
+        138
+      ],
+      "backward_reachable_product_states": 290,
+      "total_product_states": 290
+    },
+    {
+      "id": "G3",
+      "kind": "before_completion",
+      "status": "pass",
+      "scope": "impl",
+      "complete": true,
+      "req": [
+        "G3"
+      ],
+      "evidence_ref": "impl:witness_path(states=[0, 1, 2, 3, 4, 5, 6, 7, 9, 12, ..., 110] (len=21))",
+      "detail": "impl before_completion status=pass",
+      "witness_states": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        9,
+        12,
+        16,
+        21,
+        27,
+        34,
+        42,
+        51,
+        61,
+        72,
+        84,
+        97,
+        110
+      ],
+      "total_product_states": 290
+    },
+    {
+      "id": "G4",
+      "kind": "before_completion",
+      "status": "pass",
+      "scope": "impl",
+      "complete": true,
+      "req": [
+        "G4"
+      ],
+      "evidence_ref": "impl:witness_path(states=[0, 1, 2, 3, 4, 5, 6, 7, 8, 11, ..., 122] (len=22))",
+      "detail": "impl before_completion status=pass",
+      "witness_states": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        11,
+        15,
+        20,
+        26,
+        33,
+        41,
+        50,
+        60,
+        71,
+        83,
+        96,
+        109,
+        122
+      ],
+      "total_product_states": 290
+    }
+  ],
+  "verification_scope": {
+    "contract_temporal_properties": "impl_checked",
+    "o1_hole_purity": "impl_checked",
+    "o2_weak_simulation_deadlock": "impl_checked",
+    "o3_data_guards": "not_run",
+    "preserved_goals": "no_preserved_clauses_in_contract"
+  },
+  "extraction_warnings": [],
+  "impl_net_valid": true,
+  "spec_states": 89,
+  "impl_states": 290,
+  "violations": []
+}

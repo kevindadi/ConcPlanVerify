@@ -1,0 +1,231 @@
+{
+  "program": "account_transfer_plan",
+  "version": "5.0.0",
+  "modules": [
+    {
+      "name": "main",
+      "provides": {
+        "resources": [
+          "lock_a",
+          "lock_b",
+          "total"
+        ],
+        "functions": [
+          "main",
+          "w1",
+          "w2"
+        ],
+        "types": []
+      },
+      "requires": {
+        "resources": [],
+        "functions": [],
+        "types": []
+      },
+      "resources": [
+        {
+          "name": "lock_a",
+          "kind": "sync",
+          "type": "Mutex",
+          "mode": "Sync",
+          "req": [
+            "G1"
+          ]
+        },
+        {
+          "name": "lock_b",
+          "kind": "sync",
+          "type": "Mutex",
+          "mode": "Sync",
+          "req": [
+            "G1"
+          ]
+        },
+        {
+          "name": "total",
+          "kind": "var",
+          "type": "Var",
+          "base": {
+            "Int": [
+              0,
+              10
+            ]
+          },
+          "init": 2,
+          "req": [
+            "G1"
+          ]
+        }
+      ],
+      "protection": [
+        {
+          "var": "total",
+          "lock": "lock_a"
+        }
+      ],
+      "functions": [
+        {
+          "name": "main",
+          "kind": "normal",
+          "body": [
+            {
+              "sid": "s1",
+              "req": [
+                "G1",
+                "G2"
+              ],
+              "kind": "scope",
+              "funcs": [
+                "main::w1",
+                "main::w2"
+              ]
+            },
+            {
+              "sid": "s2",
+              "req": [
+                "G1",
+                "G2"
+              ],
+              "kind": "return"
+            }
+          ]
+        },
+        {
+          "name": "w1",
+          "kind": "normal",
+          "form": "closure",
+          "body": [
+            {
+              "sid": "s1",
+              "req": [
+                "G1",
+                "G2"
+              ],
+              "kind": "mutex_lock",
+              "resource": "main::lock_a"
+            },
+            {
+              "sid": "s2",
+              "req": [
+                "G1",
+                "G2"
+              ],
+              "kind": "mutex_lock",
+              "resource": "main::lock_b"
+            },
+            {
+              "sid": "s3",
+              "req": [
+                "G1",
+                "G2",
+                "G3"
+              ],
+              "kind": "seq_hole",
+              "id": "h_w1",
+              "desc": "Pure step for w1",
+              "reads": [],
+              "writes": [],
+              "expected_type": "i64"
+            },
+            {
+              "sid": "s4",
+              "req": [
+                "G1",
+                "G2"
+              ],
+              "kind": "mutex_unlock",
+              "resource": "main::lock_b"
+            },
+            {
+              "sid": "s5",
+              "req": [
+                "G1",
+                "G2"
+              ],
+              "kind": "mutex_unlock",
+              "resource": "main::lock_a"
+            },
+            {
+              "sid": "s6",
+              "req": [
+                "G1",
+                "G2"
+              ],
+              "kind": "return"
+            }
+          ]
+        },
+        {
+          "name": "w2",
+          "kind": "normal",
+          "form": "closure",
+          "body": [
+            {
+              "sid": "s1",
+              "req": [
+                "G1",
+                "G2"
+              ],
+              "kind": "mutex_lock",
+              "resource": "main::lock_b"
+            },
+            {
+              "sid": "s2",
+              "req": [
+                "G1",
+                "G2"
+              ],
+              "kind": "mutex_lock",
+              "resource": "main::lock_a"
+            },
+            {
+              "sid": "s3",
+              "req": [
+                "G1",
+                "G2",
+                "G3"
+              ],
+              "kind": "seq_hole",
+              "id": "h_w2",
+              "desc": "Pure step for w2",
+              "reads": [],
+              "writes": [],
+              "expected_type": "i64"
+            },
+            {
+              "sid": "s4",
+              "req": [
+                "G1",
+                "G2"
+              ],
+              "kind": "mutex_unlock",
+              "resource": "main::lock_a"
+            },
+            {
+              "sid": "s5",
+              "req": [
+                "G1",
+                "G2"
+              ],
+              "kind": "mutex_unlock",
+              "resource": "main::lock_b"
+            },
+            {
+              "sid": "s6",
+              "req": [
+                "G1",
+                "G2"
+              ],
+              "kind": "return"
+            }
+          ]
+        }
+      ],
+      "req": [
+        "G1",
+        "G2"
+      ]
+    }
+  ],
+  "entry": "main::main"
+}

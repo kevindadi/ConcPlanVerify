@@ -1,0 +1,1277 @@
+{
+  "schema": "concir-experiment-matrix/1",
+  "catalog_id": "v8_examples",
+  "evaluator_version": "concplan-frozen-evaluator/r1",
+  "planned_cells": 60,
+  "arms": [
+    {
+      "arm_id": "A0_direct_gen",
+      "label": "Direct one-shot generation",
+      "generation_feedback_channels": [],
+      "generation_gates_enabled": {
+        "explore": false,
+        "req_preservation": false,
+        "localization": false
+      },
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "budget_policy": {
+        "max_model_calls": 1,
+        "max_repair_rounds": 0
+      },
+      "stopping_rule": "first_emitted_candidate",
+      "retry_policy": {
+        "transport_retries": 2
+      },
+      "billing_rule": "sum_known_input_and_output_tokens_separately_track_reasoning_and_missing",
+      "ablation_note": "Baseline without feedback; scored by same frozen post-hoc evaluator."
+    },
+    {
+      "arm_id": "A1_self_check",
+      "label": "Self-check iterative refinement",
+      "generation_feedback_channels": [
+        "self_critique"
+      ],
+      "generation_gates_enabled": {
+        "explore": false,
+        "req_preservation": false,
+        "localization": false
+      },
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "budget_policy": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "stopping_rule": "self_approved_or_budget_exhausted",
+      "retry_policy": {
+        "transport_retries": 2
+      },
+      "billing_rule": "sum_known_input_and_output_tokens_separately_track_reasoning_and_missing",
+      "ablation_note": "Self-critique only during generation."
+    },
+    {
+      "arm_id": "A2_tool_feedback",
+      "label": "Compiler + runtime test feedback",
+      "generation_feedback_channels": [
+        "cargo_compiler",
+        "unit_test_runtime"
+      ],
+      "generation_gates_enabled": {
+        "explore": false,
+        "req_preservation": false,
+        "localization": false
+      },
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "budget_policy": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "stopping_rule": "cargo_and_tests_pass_or_budget_exhausted",
+      "retry_policy": {
+        "transport_retries": 2
+      },
+      "billing_rule": "sum_known_input_and_output_tokens_separately_track_reasoning_and_missing",
+      "ablation_note": "Standard compile/test loop without formal model exploration."
+    },
+    {
+      "arm_id": "A3_nl_conc_plan",
+      "label": "Natural-language concurrent planning (unverified)",
+      "generation_feedback_channels": [
+        "nl_design_review"
+      ],
+      "generation_gates_enabled": {
+        "explore": false,
+        "req_preservation": true,
+        "localization": false
+      },
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "budget_policy": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "stopping_rule": "nl_plan_and_code_emitted",
+      "retry_policy": {
+        "transport_retries": 2
+      },
+      "billing_rule": "sum_known_input_and_output_tokens_separately_track_reasoning_and_missing",
+      "ablation_note": "Planning decomposition in NL without bounded state exploration."
+    },
+    {
+      "arm_id": "A4_req_feedback_only",
+      "label": "Frozen requirement feedback only (no localization)",
+      "generation_feedback_channels": [
+        "overall_requirement_verdict"
+      ],
+      "generation_gates_enabled": {
+        "explore": true,
+        "req_preservation": true,
+        "localization": false
+      },
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "budget_policy": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "stopping_rule": "evaluator_or_verifier_pass_or_budget",
+      "retry_policy": {
+        "transport_retries": 2
+      },
+      "billing_rule": "sum_known_input_and_output_tokens_separately_track_reasoning_and_missing",
+      "ablation_note": "Pass/fail requirement verdict without clause/span localization."
+    },
+    {
+      "arm_id": "A5_v8_full",
+      "label": "Full v8 ConcPlanVerify pipeline",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "generation_gates_enabled": {
+        "explore": true,
+        "req_preservation": true,
+        "localization": true
+      },
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "budget_policy": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "stopping_rule": "plan_approved_and_static_refinement_pass",
+      "retry_policy": {
+        "transport_retries": 2
+      },
+      "billing_rule": "sum_known_input_and_output_tokens_separately_track_reasoning_and_missing",
+      "ablation_note": "Full pipeline; post-hoc scorer remains independent from internal PlanBundle gate."
+    },
+    {
+      "arm_id": "A6_v8_no_explore",
+      "label": "v8 ablation without bounded state-space exploration",
+      "generation_feedback_channels": [
+        "static_validate",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "generation_gates_enabled": {
+        "explore": false,
+        "req_preservation": true,
+        "localization": true
+      },
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "budget_policy": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "stopping_rule": "static_refinement_pass_without_explore_gate",
+      "retry_policy": {
+        "transport_retries": 2
+      },
+      "billing_rule": "sum_known_input_and_output_tokens_separately_track_reasoning_and_missing",
+      "ablation_note": "Disables generation-time exploration gate ONLY; post-hoc evaluator unchanged."
+    },
+    {
+      "arm_id": "A7_v8_no_req_preservation",
+      "label": "v8 ablation without backtrack requirement-preservation diff gate",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "generation_gates_enabled": {
+        "explore": true,
+        "req_preservation": false,
+        "localization": true
+      },
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "budget_policy": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "stopping_rule": "plan_and_static_refinement_pass",
+      "retry_policy": {
+        "transport_retries": 2
+      },
+      "billing_rule": "sum_known_input_and_output_tokens_separately_track_reasoning_and_missing",
+      "ablation_note": "Disables generation-time requirement preservation gate ONLY; post-hoc evaluator still checks full frozen contract."
+    },
+    {
+      "arm_id": "A8_v8_no_localization",
+      "label": "v8 ablation without span/clause/witness localization",
+      "generation_feedback_channels": [
+        "scir_explore_unlocalized",
+        "req_diff_gate"
+      ],
+      "generation_gates_enabled": {
+        "explore": true,
+        "req_preservation": true,
+        "localization": false
+      },
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "budget_policy": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "stopping_rule": "plan_and_static_refinement_pass",
+      "retry_policy": {
+        "transport_retries": 2
+      },
+      "billing_rule": "sum_known_input_and_output_tokens_separately_track_reasoning_and_missing",
+      "ablation_note": "Disables localization/diagnostic hints during generation ONLY; post-hoc evaluator unchanged."
+    },
+    {
+      "arm_id": "A9_external_agent",
+      "label": "External autonomous coding agent (artifact import only)",
+      "generation_feedback_channels": [
+        "external_agent_workspace"
+      ],
+      "generation_gates_enabled": {
+        "explore": false,
+        "req_preservation": false,
+        "localization": false
+      },
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "budget_policy": {
+        "recorded_by_agent_harness": true
+      },
+      "stopping_rule": "external_agent_termination",
+      "retry_policy": {
+        "none_added_by_harness": true
+      },
+      "billing_rule": "external_agent_reported_tokens_and_wall_ms",
+      "ablation_note": "Must import genuine external agent traces & artifacts; leaves status='not_executed' when absent."
+    }
+  ],
+  "cells": [
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "account_transfer",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A0_direct_gen",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [],
+      "budget_cap": {
+        "max_model_calls": 1,
+        "max_repair_rounds": 0
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "account_transfer",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A1_self_check",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "self_critique"
+      ],
+      "budget_cap": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "account_transfer",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A2_tool_feedback",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "cargo_compiler",
+        "unit_test_runtime"
+      ],
+      "budget_cap": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "account_transfer",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A3_nl_conc_plan",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "nl_design_review"
+      ],
+      "budget_cap": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "account_transfer",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A4_req_feedback_only",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "overall_requirement_verdict"
+      ],
+      "budget_cap": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "account_transfer",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A5_v8_full",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "account_transfer",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A6_v8_no_explore",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "static_validate",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "account_transfer",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A7_v8_no_req_preservation",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "account_transfer",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A8_v8_no_localization",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore_unlocalized",
+        "req_diff_gate"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "account_transfer",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A9_external_agent",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "external_agent_workspace"
+      ],
+      "budget_cap": {
+        "recorded_by_agent_harness": true
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "batch_barrier",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A0_direct_gen",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [],
+      "budget_cap": {
+        "max_model_calls": 1,
+        "max_repair_rounds": 0
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "batch_barrier",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A1_self_check",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "self_critique"
+      ],
+      "budget_cap": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "batch_barrier",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A2_tool_feedback",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "cargo_compiler",
+        "unit_test_runtime"
+      ],
+      "budget_cap": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "batch_barrier",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A3_nl_conc_plan",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "nl_design_review"
+      ],
+      "budget_cap": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "batch_barrier",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A4_req_feedback_only",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "overall_requirement_verdict"
+      ],
+      "budget_cap": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "batch_barrier",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A5_v8_full",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "batch_barrier",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A6_v8_no_explore",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "static_validate",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "batch_barrier",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A7_v8_no_req_preservation",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "batch_barrier",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A8_v8_no_localization",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore_unlocalized",
+        "req_diff_gate"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "batch_barrier",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A9_external_agent",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "external_agent_workspace"
+      ],
+      "budget_cap": {
+        "recorded_by_agent_harness": true
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "config_cache",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A0_direct_gen",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [],
+      "budget_cap": {
+        "max_model_calls": 1,
+        "max_repair_rounds": 0
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "config_cache",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A1_self_check",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "self_critique"
+      ],
+      "budget_cap": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "config_cache",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A2_tool_feedback",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "cargo_compiler",
+        "unit_test_runtime"
+      ],
+      "budget_cap": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "config_cache",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A3_nl_conc_plan",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "nl_design_review"
+      ],
+      "budget_cap": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "config_cache",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A4_req_feedback_only",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "overall_requirement_verdict"
+      ],
+      "budget_cap": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "config_cache",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A5_v8_full",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "config_cache",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A6_v8_no_explore",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "static_validate",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "config_cache",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A7_v8_no_req_preservation",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "config_cache",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A8_v8_no_localization",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore_unlocalized",
+        "req_diff_gate"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "config_cache",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A9_external_agent",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "external_agent_workspace"
+      ],
+      "budget_cap": {
+        "recorded_by_agent_harness": true
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "connection_pool",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A0_direct_gen",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [],
+      "budget_cap": {
+        "max_model_calls": 1,
+        "max_repair_rounds": 0
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "connection_pool",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A1_self_check",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "self_critique"
+      ],
+      "budget_cap": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "connection_pool",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A2_tool_feedback",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "cargo_compiler",
+        "unit_test_runtime"
+      ],
+      "budget_cap": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "connection_pool",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A3_nl_conc_plan",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "nl_design_review"
+      ],
+      "budget_cap": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "connection_pool",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A4_req_feedback_only",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "overall_requirement_verdict"
+      ],
+      "budget_cap": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "connection_pool",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A5_v8_full",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "connection_pool",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A6_v8_no_explore",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "static_validate",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "connection_pool",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A7_v8_no_req_preservation",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "connection_pool",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A8_v8_no_localization",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore_unlocalized",
+        "req_diff_gate"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "connection_pool",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A9_external_agent",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "external_agent_workspace"
+      ],
+      "budget_cap": {
+        "recorded_by_agent_harness": true
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "task_handoff",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A0_direct_gen",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [],
+      "budget_cap": {
+        "max_model_calls": 1,
+        "max_repair_rounds": 0
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "task_handoff",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A1_self_check",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "self_critique"
+      ],
+      "budget_cap": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "task_handoff",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A2_tool_feedback",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "cargo_compiler",
+        "unit_test_runtime"
+      ],
+      "budget_cap": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "task_handoff",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A3_nl_conc_plan",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "nl_design_review"
+      ],
+      "budget_cap": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "task_handoff",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A4_req_feedback_only",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "overall_requirement_verdict"
+      ],
+      "budget_cap": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "task_handoff",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A5_v8_full",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "task_handoff",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A6_v8_no_explore",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "static_validate",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "task_handoff",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A7_v8_no_req_preservation",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "task_handoff",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A8_v8_no_localization",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore_unlocalized",
+        "req_diff_gate"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "task_handoff",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A9_external_agent",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "external_agent_workspace"
+      ],
+      "budget_cap": {
+        "recorded_by_agent_harness": true
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "visit_counter",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A0_direct_gen",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [],
+      "budget_cap": {
+        "max_model_calls": 1,
+        "max_repair_rounds": 0
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "visit_counter",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A1_self_check",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "self_critique"
+      ],
+      "budget_cap": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "visit_counter",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A2_tool_feedback",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "cargo_compiler",
+        "unit_test_runtime"
+      ],
+      "budget_cap": {
+        "max_model_calls": 4,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "visit_counter",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A3_nl_conc_plan",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "nl_design_review"
+      ],
+      "budget_cap": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "visit_counter",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A4_req_feedback_only",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "overall_requirement_verdict"
+      ],
+      "budget_cap": {
+        "max_model_calls": 6,
+        "max_repair_rounds": 2
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "visit_counter",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A5_v8_full",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "visit_counter",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A6_v8_no_explore",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "static_validate",
+        "req_diff_gate",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "visit_counter",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A7_v8_no_req_preservation",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore",
+        "spn_mir_refinement",
+        "o3_data_guard"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "visit_counter",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A8_v8_no_localization",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "scir_explore_unlocalized",
+        "req_diff_gate"
+      ],
+      "budget_cap": {
+        "max_model_calls": 8,
+        "max_repair_rounds": 3,
+        "max_escalations": 1
+      },
+      "status": "planned"
+    },
+    {
+      "catalog_id": "v8_examples",
+      "task_id": "visit_counter",
+      "model_id": "offline_scripted_fixture",
+      "arm_id": "A9_external_agent",
+      "rep": 0,
+      "post_hoc_evaluator_version": "concplan-frozen-evaluator/r1",
+      "generation_feedback_channels": [
+        "external_agent_workspace"
+      ],
+      "budget_cap": {
+        "recorded_by_agent_harness": true
+      },
+      "status": "planned"
+    }
+  ]
+}

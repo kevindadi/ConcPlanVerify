@@ -1,0 +1,66 @@
+{
+  "mode": "anchor",
+  "program": "generated",
+  "sids": {},
+  "holes": [],
+  "fn_holes": [
+    {
+      "id": "fn_main_w1",
+      "module": "main",
+      "function": "w1",
+      "fqn": "main::w1",
+      "file": "src/main.rs",
+      "start_line": 25,
+      "end_line": 33,
+      "signature": "pub(crate) fn cf_w1(shared: std::sync::Arc<crate::Shared>)",
+      "protocol_steps": [
+        "s1: mutex_lock(main::a)",
+        "s2: mutex_lock(main::b)",
+        "s3: mutex_unlock(main::b)",
+        "s4: mutex_unlock(main::a)"
+      ]
+    },
+    {
+      "id": "fn_main_w2",
+      "module": "main",
+      "function": "w2",
+      "fqn": "main::w2",
+      "file": "src/main.rs",
+      "start_line": 34,
+      "end_line": 42,
+      "signature": "pub(crate) fn cf_w2(shared: std::sync::Arc<crate::Shared>)",
+      "protocol_steps": [
+        "s1: mutex_lock(main::a)",
+        "s2: mutex_lock(main::b)",
+        "s3: mutex_unlock(main::b)",
+        "s4: mutex_unlock(main::a)"
+      ]
+    }
+  ],
+  "tags": [],
+  "resources": [
+    {
+      "fqn": "main::a",
+      "field": "r_main__a",
+      "kind": "Mutex"
+    },
+    {
+      "fqn": "main::b",
+      "field": "r_main__b",
+      "kind": "Mutex"
+    }
+  ],
+  "hole_ranges": {},
+  "fn_hole_ranges": {
+    "fn_main_w1": {
+      "file": "src/main.rs",
+      "start_line": 25,
+      "end_line": 34
+    },
+    "fn_main_w2": {
+      "file": "src/main.rs",
+      "start_line": 35,
+      "end_line": 44
+    }
+  }
+}

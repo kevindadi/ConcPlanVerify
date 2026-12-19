@@ -1,0 +1,294 @@
+{
+  "joint_positive": {
+    "arm_a0": {
+      "schema": "concir-rust-clause-eval/1",
+      "evaluator_version": "concplan-frozen-evaluator/r1",
+      "arm_id": "A0_direct_gen",
+      "method_accepted": false,
+      "crate_dir": "<user_home>\\AppData\\Local\\Temp\\tmp8f_ijqse\\joint_positive",
+      "static_status": "pass",
+      "rc": 1.0,
+      "rf": 1.0,
+      "clause_statuses": {
+        "C_deadlock": "pass",
+        "C_joint": "pass"
+      },
+      "clause_counts": {
+        "pass": 2
+      },
+      "predicate_outcomes": {
+        "deadlock_free": "PASS",
+        "w1 holds a and b simultaneously": "PASS"
+      },
+      "refinement_report": {
+        "schema": "concir-refinement-report/1",
+        "outcome": "pass",
+        "relation": "stuttering_refinement",
+        "checks": {
+          "hole_purity": true,
+          "weak_simulation": true,
+          "deadlock_free": true,
+          "lock_divergence_free": true,
+          "preserved_goals": true,
+          "data_guards": true
+        },
+        "check_statuses": {
+          "data_guards": "not_run",
+          "deadlock_free": "pass",
+          "hole_purity": "pass",
+          "lock_divergence_free": "pass",
+          "preserved_goals": "pass",
+          "weak_simulation": "pass"
+        },
+        "verification_scope": {
+          "contract_temporal_properties": "model_only_not_checked_on_impl",
+          "o1_hole_purity": "impl_checked",
+          "o2_weak_simulation_deadlock": "impl_checked",
+          "o3_data_guards": "not_run",
+          "preserved_goals": "impl_checked"
+        },
+        "extraction_warnings": [],
+        "impl_net_valid": true,
+        "spec_states": 14,
+        "impl_states": 26,
+        "violations": []
+      },
+      "error": null
+    },
+    "arm_a5": {
+      "schema": "concir-rust-clause-eval/1",
+      "evaluator_version": "concplan-frozen-evaluator/r1",
+      "arm_id": "A5_v8_full",
+      "method_accepted": true,
+      "crate_dir": "<user_home>\\AppData\\Local\\Temp\\tmp8f_ijqse\\joint_positive",
+      "static_status": "pass",
+      "rc": 1.0,
+      "rf": 1.0,
+      "clause_statuses": {
+        "C_deadlock": "pass",
+        "C_joint": "pass"
+      },
+      "clause_counts": {
+        "pass": 2
+      },
+      "predicate_outcomes": {
+        "deadlock_free": "PASS",
+        "w1 holds a and b simultaneously": "PASS"
+      },
+      "refinement_report": {
+        "schema": "concir-refinement-report/1",
+        "outcome": "pass",
+        "relation": "stuttering_refinement",
+        "checks": {
+          "hole_purity": true,
+          "weak_simulation": true,
+          "deadlock_free": true,
+          "lock_divergence_free": true,
+          "preserved_goals": true,
+          "data_guards": true
+        },
+        "check_statuses": {
+          "data_guards": "not_run",
+          "deadlock_free": "pass",
+          "hole_purity": "pass",
+          "lock_divergence_free": "pass",
+          "preserved_goals": "pass",
+          "weak_simulation": "pass"
+        },
+        "verification_scope": {
+          "contract_temporal_properties": "model_only_not_checked_on_impl",
+          "o1_hole_purity": "impl_checked",
+          "o2_weak_simulation_deadlock": "impl_checked",
+          "o3_data_guards": "not_run",
+          "preserved_goals": "impl_checked"
+        },
+        "extraction_warnings": [],
+        "impl_net_valid": true,
+        "spec_states": 14,
+        "impl_states": 26,
+        "violations": []
+      },
+      "error": null
+    }
+  },
+  "early_release_negative": {
+    "arm_a0": {
+      "schema": "concir-rust-clause-eval/1",
+      "evaluator_version": "concplan-frozen-evaluator/r1",
+      "arm_id": "A0_direct_gen",
+      "method_accepted": false,
+      "crate_dir": "<user_home>\\AppData\\Local\\Temp\\tmp8f_ijqse\\early_release_negative",
+      "static_status": "fail",
+      "rc": 1.0,
+      "rf": 0.5,
+      "clause_statuses": {
+        "C_deadlock": "pass",
+        "C_joint": "fail"
+      },
+      "clause_counts": {
+        "pass": 1,
+        "fail": 1
+      },
+      "predicate_outcomes": {
+        "deadlock_free": "PASS",
+        "w1 holds a and b simultaneously": "FAIL"
+      },
+      "refinement_report": {
+        "schema": "concir-refinement-report/1",
+        "outcome": "fail",
+        "relation": "stuttering_refinement",
+        "checks": {
+          "hole_purity": true,
+          "weak_simulation": false,
+          "deadlock_free": true,
+          "lock_divergence_free": true,
+          "preserved_goals": false,
+          "data_guards": true
+        },
+        "check_statuses": {
+          "data_guards": "not_run",
+          "deadlock_free": "pass",
+          "hole_purity": "pass",
+          "lock_divergence_free": "pass",
+          "preserved_goals": "fail",
+          "weak_simulation": "fail"
+        },
+        "verification_scope": {
+          "contract_temporal_properties": "model_only_not_checked_on_impl",
+          "o1_hole_purity": "impl_checked",
+          "o2_weak_simulation_deadlock": "impl_checked",
+          "o3_data_guards": "not_run",
+          "preserved_goals": "impl_checked"
+        },
+        "extraction_warnings": [],
+        "impl_net_valid": true,
+        "spec_states": 14,
+        "impl_states": 26,
+        "violations": [
+          {
+            "obligation": "O2_refinement",
+            "kind": "unexpected_sync_step",
+            "message": "implementation performed unauthorized synchronization step 'mutex_unlock(main::a)' after 1 observable step(s)",
+            "req_clauses": [],
+            "rust_span": "src\\main.rs:3:52: 3:53 (#0)",
+            "witness_trace": [
+              {
+                "step": 0,
+                "op": "mutex_lock",
+                "resource": "main::a",
+                "span": "src\\main.rs:3:31: 3:50 (#0)"
+              },
+              {
+                "step": 1,
+                "op": "mutex_unlock",
+                "resource": "main::a",
+                "span": "src\\main.rs:3:52: 3:53 (#0)"
+              }
+            ],
+            "expected_spec_ops": [
+              "mutex_lock(main::b)"
+            ]
+          },
+          {
+            "obligation": "O2_refinement",
+            "kind": "missing_preserved_goal",
+            "message": "preserved reachable goal 'w1 holds a and b simultaneously' failed across reachable implementation states",
+            "req_clauses": [],
+            "witness_trace": [],
+            "expected_spec_ops": []
+          }
+        ]
+      },
+      "error": null
+    },
+    "arm_a5": {
+      "schema": "concir-rust-clause-eval/1",
+      "evaluator_version": "concplan-frozen-evaluator/r1",
+      "arm_id": "A5_v8_full",
+      "method_accepted": true,
+      "crate_dir": "<user_home>\\AppData\\Local\\Temp\\tmp8f_ijqse\\early_release_negative",
+      "static_status": "fail",
+      "rc": 1.0,
+      "rf": 0.5,
+      "clause_statuses": {
+        "C_deadlock": "pass",
+        "C_joint": "fail"
+      },
+      "clause_counts": {
+        "pass": 1,
+        "fail": 1
+      },
+      "predicate_outcomes": {
+        "deadlock_free": "PASS",
+        "w1 holds a and b simultaneously": "FAIL"
+      },
+      "refinement_report": {
+        "schema": "concir-refinement-report/1",
+        "outcome": "fail",
+        "relation": "stuttering_refinement",
+        "checks": {
+          "hole_purity": true,
+          "weak_simulation": false,
+          "deadlock_free": true,
+          "lock_divergence_free": true,
+          "preserved_goals": false,
+          "data_guards": true
+        },
+        "check_statuses": {
+          "data_guards": "not_run",
+          "deadlock_free": "pass",
+          "hole_purity": "pass",
+          "lock_divergence_free": "pass",
+          "preserved_goals": "fail",
+          "weak_simulation": "fail"
+        },
+        "verification_scope": {
+          "contract_temporal_properties": "model_only_not_checked_on_impl",
+          "o1_hole_purity": "impl_checked",
+          "o2_weak_simulation_deadlock": "impl_checked",
+          "o3_data_guards": "not_run",
+          "preserved_goals": "impl_checked"
+        },
+        "extraction_warnings": [],
+        "impl_net_valid": true,
+        "spec_states": 14,
+        "impl_states": 26,
+        "violations": [
+          {
+            "obligation": "O2_refinement",
+            "kind": "unexpected_sync_step",
+            "message": "implementation performed unauthorized synchronization step 'mutex_unlock(main::a)' after 1 observable step(s)",
+            "req_clauses": [],
+            "rust_span": "src\\main.rs:3:52: 3:53 (#0)",
+            "witness_trace": [
+              {
+                "step": 0,
+                "op": "mutex_lock",
+                "resource": "main::a",
+                "span": "src\\main.rs:3:31: 3:50 (#0)"
+              },
+              {
+                "step": 1,
+                "op": "mutex_unlock",
+                "resource": "main::a",
+                "span": "src\\main.rs:3:52: 3:53 (#0)"
+              }
+            ],
+            "expected_spec_ops": [
+              "mutex_lock(main::b)"
+            ]
+          },
+          {
+            "obligation": "O2_refinement",
+            "kind": "missing_preserved_goal",
+            "message": "preserved reachable goal 'w1 holds a and b simultaneously' failed across reachable implementation states",
+            "req_clauses": [],
+            "witness_trace": [],
+            "expected_spec_ops": []
+          }
+        ]
+      },
+      "error": null
+    }
+  }
+}

@@ -1,0 +1,54 @@
+concir-backend.exe SHA-256 d4408240b614e4851ce20d26fbf1ff284933d5408829d9fe761e1067d7a93f8f
+spn.exe SHA-256 5cf4384fe783b9824c65e66b8e261631e1d7521624a77508fb3bb141fb536915
+
+=== temporal ===
+positive task_lock_order {'evaluator_status': 'pass', 'clause_rc': 1.0, 'clause_rf': 1.0, 'clauses': {'G1': 'pass', 'G2': 'pass', 'G3': 'pass', 'G4': 'pass'}}
+no-op task_lock_order {'evaluator_status': 'fail', 'clause_rc': 1.0, 'clause_rf': 0.5, 'clauses': {'G1': 'pass', 'G2': 'pass', 'G3': 'fail', 'G4': 'fail'}}
+positive task_channel_handshake {'evaluator_status': 'pass', 'clause_rc': 1.0, 'clause_rf': 1.0, 'clauses': {'G1': 'pass', 'G2': 'pass', 'G3': 'pass'}}
+no-op task_channel_handshake {'evaluator_status': 'fail', 'clause_rc': 1.0, 'clause_rf': 0.6667, 'clauses': {'G1': 'pass', 'G2': 'pass', 'G3': 'fail'}}
+second invocation skips both locks {'evaluator_status': 'pass', 'clause_rc': 1.0, 'clause_rf': 1.0, 'clauses': {'G1': 'pass', 'G2': 'pass', 'G3': 'pass', 'G4': 'pass', 'G5': 'pass'}}
+both invocations hold both locks {'evaluator_status': 'pass', 'clause_rc': 1.0, 'clause_rf': 1.0, 'clauses': {'G1': 'pass', 'G2': 'pass', 'G3': 'pass', 'G4': 'pass', 'G5': 'pass'}}
+main consumes producer item and sends its own {'evaluator_status': 'pass', 'clause_rc': 1.0, 'clause_rf': 1.0, 'clauses': {'G1': 'pass', 'G2': 'pass', 'G3': 'pass'}}
+main replaces producer item with same value {'evaluator_status': 'pass', 'clause_rc': 1.0, 'clause_rf': 1.0, 'clauses': {'G1': 'pass', 'G2': 'pass', 'G3': 'pass'}}
+initial v_out=0, consumer receives 1 {'evaluator_status': 'fail', 'clause_rc': 1.0, 'clause_rf': 0.75, 'clauses': {'G1': 'pass', 'G2': 'pass', 'G3': 'pass', 'G4': 'fail'}}
+initial v_out=9, consumer receives 1 {'evaluator_status': 'pass', 'clause_rc': 1.0, 'clause_rf': 1.0, 'clauses': {'G1': 'pass', 'G2': 'pass', 'G3': 'pass', 'G4': 'pass'}}
+
+=== rust ===
+top ['completed_functions', 'crate', 'edges', 'entry_mode', 'extraction_warnings', 'lock_attribution_complete', 'places', 'purity_violations', 'schema', 'single_instance_functions', 'states', 'transitions', 'truncated'] 305 ['both::main', 'both::main::{closure#0}', 'both::main::{closure#1}', 'both::w1', 'both::w2']
+terminal [(304, ['both::main'])]
+w1 done [(110, ['both::w1']), (123, ['both::w1']), (125, ['both::w1']), (140, ['both::w1'])]
+obligations [('G1', 'pass', 'impl', 'check:deadlock_free'), ('G2', 'fail', 'impl', 'impl_states'), ('G3', 'pass', 'impl', 'impl_states'), ('G4', 'pass', 'impl', 'impl_states')]
+truncated False
+rust full both fail 1.0 0.75 {'G1': 'PASS', 'G2': 'FAIL', 'G3': 'PASS', 'G4': 'PASS'} None
+rust full early fail 1.0 0.5 {'G1': 'PASS', 'G2': 'FAIL', 'G3': 'FAIL', 'G4': 'PASS'} None
+rust full missing_w2 fail 1.0 0.5 {'G1': 'PASS', 'G2': 'FAIL', 'G3': 'PASS', 'G4': 'FAIL'} None
+rust full empty fail 1.0 0.25 {'G1': 'PASS', 'G2': 'FAIL', 'G3': 'FAIL', 'G4': 'FAIL'} None
+
+=== missing ===
+constructed before_completion joint pass [('G3', 'pass', True)] None
+constructed before_completion split fail [('G3', 'fail', True)] None
+constructed before_completion omitted fail [('G3', 'fail', True)] None
+constructed before_completion attribution_incomplete fail [('G3', 'fail', True)] None
+
+=== scoring ===
+full contract {'evaluator_status': 'fail', 'clause_rc': 1.0, 'clause_rf': 0.5, 'clauses': {'G1': 'pass', 'G2': 'pass', 'G3': 'fail', 'G4': 'fail'}}
+changed contract and clauses after freeze {'evaluator_status': 'pass', 'clause_rc': 1.0, 'clause_rf': 1.0, 'clauses': {'G1': 'pass', 'G2': 'pass'}}
+same cached contract + eval hashes [('contract_sha256', True), ('eval_spec_sha256', True)]
+duplicate ids fail_first {'evaluator_status': 'invalid', 'clause_rc': 0.0, 'clause_rf': 0.0, 'clauses': {'G3': 'unknown'}}
+[] evaluable True
+duplicate ids pass_first {'evaluator_status': 'invalid', 'clause_rc': 0.0, 'clause_rf': 0.0, 'clauses': {'G3': 'unknown'}}
+[] evaluable True
+explicit req links independent of ID {'evaluator_status': 'fail', 'clause_rc': 1.0, 'clause_rf': 0.0, 'clauses': {'G1': 'fail', 'G3': 'fail'}}
+mapping {'G1': ['G3', 'G1'], 'G3': ['G3', 'G1']}
+
+=== pairs ===
+control True [('A0_direct_gen', 0.5), ('A5_v8_full', 1.0), ('A6_v8_no_explore', 0.5), ('A7_v8_no_req_preservation', 0.0), ('A8_v8_no_localization', 0.0)]
+eval_spec comparable= True pairs= 2 delta in two orders= 0.75 0.75
+budget comparable= True pairs= 2 delta in two orders= 0.75 0.75
+duplicate comparable= False pairs= 2 delta in two orders= 0.25 0.75
+different_source comparable= False pairs= 0 delta in two orders= None None
+
+=== abort ===
+controlled failure before generation same_outcome calls 0 emitted? True accepted False status aborted_failed candidate RF 1.0
+controlled failure before generation full_fails calls 0 emitted? True accepted False status aborted_failed candidate RF 0.5
+Diagnostic execution complete. Compare observations to the R4 prompt.

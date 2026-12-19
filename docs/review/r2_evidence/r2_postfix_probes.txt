@@ -1,0 +1,44 @@
+Backend: E:\local-repos\ConcPlanVerify\backends\concir\target\release\concir-backend.exe 35b16c7cc2c95c5ee8f9a6073d4b1f96246f07cab3cc1dfde32902b746dcbf02
+
+=== planning ===
+unchanged True []
+AG_EF_to_EF False ['modified_contract_properties=p_live']
+remove-preserved False ['removed_or_weakened_preserved=1']
+remove-mapping False ['broken_requirement_mappings=G2']
+weaken-source False ['weakened_mandatory_goals=1']
+change-req False ['broken_requirement_mappings=G2']
+reduce-bounds False ['bound_conflicts=max_threads']
+change-owner False ['modified_contract_properties=p_live']
+original hash match True
+edited md hash match False Different implementation instructions
+ValueError PlanBundle requires re-verification via reverify_plan_bundle() before approval
+
+=== impl_net ===
+holds_all model fail impl fail checks {'data_guards': 'not_run', 'deadlock_free': 'pass', 'hole_purity': 'pass', 'lock_divergence_free': 'pass', 'preserved_goals': 'fail', 'weak_simulation': 'pass'} violations ['missing_preserved_goal'] None
+never_holds_all model pass impl pass checks {'data_guards': 'not_run', 'deadlock_free': 'pass', 'hole_purity': 'pass', 'lock_divergence_free': 'pass', 'preserved_goals': 'pass', 'weak_simulation': 'pass'} violations [] None
+truncated model pass impl unknown checks {'data_guards': 'not_run', 'deadlock_free': 'unknown', 'hole_purity': 'pass', 'lock_divergence_free': 'unknown', 'preserved_goals': 'unknown', 'weak_simulation': 'unknown'} violations [] None
+no_evidence model fail impl unknown checks {'data_guards': 'not_run', 'deadlock_free': 'pass', 'hole_purity': 'pass', 'lock_divergence_free': 'pass', 'preserved_goals': 'unknown', 'weak_simulation': 'pass'} violations [] None
+missing_initial model pass impl invalid checks {'data_guards': 'not_run', 'deadlock_free': 'not_run', 'hole_purity': 'not_run', 'lock_divergence_free': 'not_run', 'preserved_goals': 'not_run', 'weak_simulation': 'fail'} violations ['invalid_impl_net'] None
+double_initial model pass impl invalid checks {'data_guards': 'not_run', 'deadlock_free': 'not_run', 'hole_purity': 'not_run', 'lock_divergence_free': 'not_run', 'preserved_goals': 'not_run', 'weak_simulation': 'fail'} violations ['invalid_impl_net'] None
+negative model pass impl fail checks {'data_guards': 'not_run', 'deadlock_free': 'pass', 'hole_purity': 'pass', 'lock_divergence_free': 'pass', 'preserved_goals': 'fail', 'weak_simulation': 'pass'} violations ['missing_preserved_goal'] None
+
+=== dynamic_mock ===
+empty unknown insufficient_evidence {'verdict': 'insufficient_evidence', 'passed': False, 'requested': True, 'required': True, 'bounded_finite_traces_only': True, 'traces_planned': 1, 'traces_attempted': 0, 'traces_total': 0, 'conformant': 0, 'violation': 0, 'timeout': 0, 'hang_suspect': 0, 'missing': 0, 'parse_or_tool_error': 0, 'coverage': {'sids_seen': 0, 'sids_total': 0}, 'details': []}
+only_timeout unknown insufficient_evidence {'verdict': 'insufficient_evidence', 'passed': False, 'requested': True, 'required': True, 'bounded_finite_traces_only': True, 'traces_planned': 1, 'traces_attempted': 1, 'traces_total': 1, 'conformant': 0, 'violation': 0, 'timeout': 1, 'hang_suspect': 0, 'missing': 0, 'parse_or_tool_error': 0, 'coverage': {'sids_seen': 0, 'sids_total': 0}, 'details': [{'kind': 'native', 'index': 0, 'status': 'timeout', 'hang_suspect': False}]}
+only_missing unknown insufficient_evidence {'verdict': 'insufficient_evidence', 'passed': False, 'requested': True, 'required': True, 'bounded_finite_traces_only': True, 'traces_planned': 1, 'traces_attempted': 1, 'traces_total': 1, 'conformant': 0, 'violation': 0, 'timeout': 0, 'hang_suspect': 0, 'missing': 1, 'parse_or_tool_error': 0, 'coverage': {'sids_seen': 0, 'sids_total': 0}, 'details': [{'kind': 'native', 'index': 0, 'status': 'missing_trace'}]}
+
+=== matrix ===
+planned {'schema': 'concir-experiment-matrix/1', 'catalog_id': 'v8_examples', 'evaluator_version': 'concplan-frozen-evaluator/r1', 'planned_cells': '60', 'arms': 10, 'cells': 60} records 10
+empty 0 {'fair': False, 'comparable': False, 'manifest_complete': False, 'missing_cell_count': 0, 'missing_cells': [], 'unexecuted_arms': [], 'arm_count': 0, 'errors': ['empty experiment records; cannot compare arms', 'requires >= 2 distinct arms to compare (found 0)'], 'warnings': [], 'evaluator_versions': [], 'tool_versions': [], 'data_source_kinds': []}
+singleton 1 {'fair': False, 'comparable': False, 'manifest_complete': False, 'missing_cell_count': 0, 'missing_cells': [], 'unexecuted_arms': [], 'arm_count': 1, 'errors': ['requires >= 2 distinct arms to compare (found 1)'], 'warnings': [], 'evaluator_versions': ['concplan-frozen-evaluator/r1'], 'tool_versions': ['v8-r1'], 'data_source_kinds': ['offline_scripted_fixture']}
+duplicate 11 {'fair': False, 'comparable': False, 'manifest_complete': False, 'missing_cell_count': 0, 'missing_cells': [], 'unexecuted_arms': ['A9_external_agent'], 'arm_count': 10, 'errors': ['duplicate record for cell (A0_direct_gen, account_transfer, model=offline_scripted_fixture, rep=0)'], 'warnings': [], 'evaluator_versions': ['concplan-frozen-evaluator/r1'], 'tool_versions': ['v8-r1'], 'data_source_kinds': ['offline_scripted_fixture']}
+contract mismatch 2 {'fair': False, 'comparable': False, 'manifest_complete': False, 'missing_cell_count': 0, 'missing_cells': [], 'unexecuted_arms': [], 'arm_count': 2, 'errors': ['mismatched or missing contract_sha256 across arms for task account_transfer'], 'warnings': [], 'evaluator_versions': ['concplan-frozen-evaluator/r1'], 'tool_versions': ['v8-r1'], 'data_source_kinds': ['offline_scripted_fixture']}
+not_executed vs pass {'n_valid_pairs': 0, 'n_task_clusters': 0, 'estimable': False, 'inferential_valid': False, 'mean_delta': None, 'ci95': None, 'ci_low': None, 'ci_high': None, 'excludes_zero': False}
+ValueError external agent artifact task_id mismatch: 'different' != 'requested'
+
+=== native ===
+requested 2 overall verified dynamic pass {'verdict': 'pass', 'passed': True, 'requested': True, 'required': True, 'bounded_finite_traces_only': True, 'traces_planned': 2, 'traces_attempted': 2, 'traces_total': 2, 'conformant': 2, 'violation': 0, 'timeout': 0, 'hang_suspect': 0, 'missing': 0, 'parse_or_tool_error': 0, 'coverage': {'sids_seen': 9, 'sids_total': 9}, 'details': [{'kind': 'native', 'index': 0, 'status': 'c error None
+requested 0 overall failed dynamic invalid_config {'verdict': 'invalid_config', 'passed': False, 'requested': True, 'required': True, 'bounded_finite_traces_only': True, 'traces_planned': 0, 'traces_attempted': 0, 'traces_total': 0, 'conformant': 0, 'violation': 0, 'timeout': 0, 'hang_suspect': 0, 'missing': 0, 'parse_or_tool_error': 0, 'reason': 'run_dynamic_conform=True requires native_runs + miri_seeds >= 1'} error dynamic conformance requested with native_runs + miri_seeds <= 0
+
+--- STDERR ---
+Probes incomplete: planning, matrix

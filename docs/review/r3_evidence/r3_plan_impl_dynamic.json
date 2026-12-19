@@ -1,0 +1,181 @@
+{
+  "schema": "concir-r3-plan-impl-dynamic/1",
+  "diff_checks": {
+    "non_vacuous_drop_preserved": false,
+    "cross_module_worker_swap_preserved": false,
+    "dangling_scir_target_preserved": false
+  },
+  "plan_gates": {
+    "provenance": "real_concir_and_planning_workflow",
+    "unattended_approval_source": "automated_preserving",
+    "unattended_req_change_rejected": true,
+    "unattended_req_change_error": "Conflicting configuration: unattended=True cannot be combined with allow_requirement_change=True",
+    "tampered_hash_rejected_revise": true,
+    "tampered_hash_error": "PlanBundle integrity hash mismatch; refusing revision on tampered or unhashed bundle",
+    "clean_bundle_build_status": "needs_plan_reapproval"
+  },
+  "impl_net_attribution": {
+    "constructed_explicit_split": {
+      "provenance": "constructed_impl_graph",
+      "outcome": "fail",
+      "impl_net_valid": true,
+      "extraction_warnings": []
+    },
+    "constructed_missing_instance": {
+      "provenance": "constructed_impl_graph",
+      "outcome": "unknown",
+      "impl_net_valid": true,
+      "extraction_warnings": [
+        "cannot attribute global held_locks to single instance of 'main::w1' without per-instance lock_holders or single-instance proof"
+      ]
+    },
+    "constructed_duplicate_instance_id": {
+      "provenance": "constructed_impl_graph",
+      "outcome": "invalid",
+      "impl_net_valid": false,
+      "extraction_warnings": []
+    },
+    "real_spn_multi_instance_rust": {
+      "provenance": "real_rust_spn_extraction",
+      "spn_single_instance_functions": [],
+      "spn_lock_attribution_complete": false,
+      "outcome": "unknown",
+      "check_statuses": {
+        "data_guards": "not_run",
+        "deadlock_free": "pass",
+        "hole_purity": "pass",
+        "lock_divergence_free": "pass",
+        "preserved_goals": "unknown",
+        "weak_simulation": "pass"
+      },
+      "extraction_warnings": [
+        "uncolored_multi_instance_lock_ambiguity: function 'r2_real_crate::w1' has 2 active control tokens simultaneously",
+        "cannot attribute global held_locks to single instance of 'main::w1' without per-instance lock_holders or single-instance proof"
+      ]
+    },
+    "modular_summary_propagation": {
+      "provenance": "mocked_module_summary",
+      "global_unknown": {
+        "status": "unknown",
+        "global_lock_order_acyclic": false
+      },
+      "global_tool_error": {
+        "status": "error",
+        "global_lock_order_acyclic": null
+      },
+      "partial_modules": {
+        "status": "pass",
+        "verification_scope": "partial_modules",
+        "is_global_verdict": false,
+        "unchecked_modules": [
+          "second"
+        ]
+      }
+    }
+  },
+  "real_cross_module_summarize": {
+    "provenance": "real_concir_summarize_multi_module",
+    "kind": "semantic",
+    "status": "pass",
+    "modules": [
+      "mod_a",
+      "main"
+    ],
+    "cross_module_lock_cycle": false
+  },
+  "dynamic_checks": {
+    "real_empty_jsonl_conform": {
+      "verdict": "insufficient_evidence",
+      "passed": false,
+      "requested": true,
+      "required": true,
+      "bounded_finite_traces_only": true,
+      "traces_planned": 1,
+      "traces_attempted": 1,
+      "traces_total": 1,
+      "conformant": 0,
+      "violation": 0,
+      "timeout": 0,
+      "hang_suspect": 0,
+      "missing": 0,
+      "empty_trace": 1,
+      "duplicate_run": 0,
+      "wrong_kind": 0,
+      "nonzero_exit": 0,
+      "parse_or_tool_error": 0,
+      "coverage": {
+        "sids_seen": 0,
+        "sids_total": 12
+      },
+      "details": [
+        {
+          "kind": "native",
+          "index": 0,
+          "status": "empty_trace",
+          "sids_total": 12
+        }
+      ]
+    },
+    "dynamic_controlled_mutations": {
+      "provenance": "controlled_metadata_mutation_on_real_trace",
+      "duplicate_index": {
+        "passed": false,
+        "verdict": "invalid_evidence",
+        "duplicate_run": 1
+      },
+      "wrong_kind_native_as_miri": {
+        "passed": false,
+        "verdict": "invalid_evidence",
+        "wrong_kind": 1
+      },
+      "nonzero_exit_101": {
+        "passed": false,
+        "verdict": "invalid_evidence",
+        "nonzero_exit": 1
+      }
+    },
+    "real_native_2run_e2e": {
+      "provenance": "real_compiled_rust_native_traces",
+      "status": "verified",
+      "dynamic_conformance_status": "pass",
+      "dynamic_report": {
+        "verdict": "pass",
+        "passed": true,
+        "requested": true,
+        "required": true,
+        "bounded_finite_traces_only": true,
+        "traces_planned": 2,
+        "traces_attempted": 2,
+        "traces_total": 2,
+        "conformant": 2,
+        "violation": 0,
+        "timeout": 0,
+        "hang_suspect": 0,
+        "missing": 0,
+        "empty_trace": 0,
+        "duplicate_run": 0,
+        "wrong_kind": 0,
+        "nonzero_exit": 0,
+        "parse_or_tool_error": 0,
+        "coverage": {
+          "sids_seen": 9,
+          "sids_total": 9
+        },
+        "details": [
+          {
+            "kind": "native",
+            "index": 0,
+            "status": "conformant",
+            "event_index": null
+          },
+          {
+            "kind": "native",
+            "index": 1,
+            "status": "conformant",
+            "event_index": null
+          }
+        ]
+      }
+    }
+  }
+}

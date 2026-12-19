@@ -1,0 +1,887 @@
+{
+  "schema": "concplan-plan-bundle/2",
+  "plan_schema_version": 2,
+  "title": "Two-worker ordered joint transfer",
+  "nl_spec": "Two workers w1 and w2 each acquire mutexes a and b simultaneously before completion without deadlock.",
+  "approved": true,
+  "needs_plan_reapproval": false,
+  "needs_reverification": false,
+  "plan_hash": "b18f6f0aa93b1cad23ca481e5fad5a04e01ebf0da41d1da6c7ff2313ce297fad",
+  "previous_plan_hash": null,
+  "approval_source": "automated_e2e",
+  "approved_by": "pipeline",
+  "task_identity_id": "0f4eb02af77a5c02",
+  "revision_history": [],
+  "requirement_diff": null,
+  "authorized_intent": {
+    "schema": "concplan-intent-contract/1",
+    "title": "Two-worker ordered joint transfer",
+    "summary": "Workers w1 and w2 each acquire mutexes a and b simultaneously before completion without deadlock.",
+    "goals": [
+      {
+        "id": "G1",
+        "category": "safety",
+        "verifiable": true,
+        "description": "Deadlock-free execution",
+        "mandatory": true,
+        "source_clauses": []
+      },
+      {
+        "id": "G2",
+        "category": "liveness",
+        "verifiable": true,
+        "description": "w1 always reaches completion",
+        "mandatory": true,
+        "source_clauses": []
+      },
+      {
+        "id": "G3",
+        "category": "safety",
+        "verifiable": true,
+        "description": "w1 acquires a and b jointly before completion",
+        "mandatory": true,
+        "source_clauses": []
+      },
+      {
+        "id": "G4",
+        "category": "safety",
+        "verifiable": true,
+        "description": "w2 acquires a and b jointly before completion",
+        "mandatory": true,
+        "source_clauses": []
+      }
+    ],
+    "assumptions": [
+      {
+        "id": "A1",
+        "dimension": "threads",
+        "assumption": "Two bounded workers w1 and w2",
+        "rationale": "",
+        "override_hint": "",
+        "kind": "verification_bound"
+      }
+    ],
+    "scope": {
+      "verified_concurrency": [],
+      "deferred_sequential": []
+    },
+    "entities": {
+      "roles": [
+        "main::w1",
+        "main::w2"
+      ],
+      "resources": [
+        "main::a",
+        "main::b"
+      ],
+      "domain_types": [],
+      "resource_specs": [
+        {
+          "name": "main::a",
+          "kind": "Mutex"
+        },
+        {
+          "name": "main::b",
+          "kind": "Mutex"
+        }
+      ]
+    },
+    "subtasks": [
+      {
+        "id": "T1",
+        "name": "w1",
+        "kind": "concurrent_role",
+        "title": "Worker 1",
+        "module": "main",
+        "target_types": [],
+        "target_functions": [
+          "main::w1"
+        ],
+        "reads_resources": [],
+        "writes_resources": [],
+        "intra_task_logic": "",
+        "inter_task_protocol": "",
+        "goals": [
+          "G1",
+          "G2",
+          "G3"
+        ]
+      },
+      {
+        "id": "T2",
+        "name": "w2",
+        "kind": "concurrent_role",
+        "title": "Worker 2",
+        "module": "main",
+        "target_types": [],
+        "target_functions": [
+          "main::w2"
+        ],
+        "reads_resources": [],
+        "writes_resources": [],
+        "intra_task_logic": "",
+        "inter_task_protocol": "",
+        "goals": [
+          "G1",
+          "G4"
+        ]
+      }
+    ],
+    "requirement_mappings": [
+      {
+        "clause_id": "G1",
+        "contract_property_id": "G1",
+        "scir_targets": [
+          "main::w1",
+          "main::w2"
+        ]
+      },
+      {
+        "clause_id": "G2",
+        "contract_property_id": "G2",
+        "scir_targets": [
+          "main::w1"
+        ]
+      },
+      {
+        "clause_id": "G3",
+        "contract_property_id": "G3",
+        "scir_targets": [
+          "main::w1"
+        ]
+      },
+      {
+        "clause_id": "G4",
+        "contract_property_id": "G4",
+        "scir_targets": [
+          "main::w2"
+        ]
+      }
+    ],
+    "contract": {
+      "name": "task_lock_order",
+      "properties": [
+        {
+          "id": "G1",
+          "kind": "deadlock_free",
+          "req": [
+            "G1"
+          ]
+        },
+        {
+          "goal": {
+            "function": "main::w1",
+            "kind": "function_completed"
+          },
+          "id": "G2",
+          "kind": "always_reachable",
+          "non_vacuous": true,
+          "req": [
+            "G2"
+          ]
+        },
+        {
+          "completion": {
+            "function": "main::w1",
+            "kind": "function_completed"
+          },
+          "id": "G3",
+          "kind": "before_completion",
+          "req": [
+            "G3"
+          ],
+          "witness": {
+            "function": "main::w1",
+            "kind": "holds_all",
+            "resources": [
+              "main::a",
+              "main::b"
+            ]
+          }
+        },
+        {
+          "completion": {
+            "function": "main::w2",
+            "kind": "function_completed"
+          },
+          "id": "G4",
+          "kind": "before_completion",
+          "req": [
+            "G4"
+          ],
+          "witness": {
+            "function": "main::w2",
+            "kind": "holds_all",
+            "resources": [
+              "main::a",
+              "main::b"
+            ]
+          }
+        }
+      ]
+    },
+    "source_nl": "Two workers w1 and w2 each acquire mutexes a and b simultaneously before completion without deadlock."
+  },
+  "verification_config": {
+    "no_por": false,
+    "enable_deterministic_repair": false,
+    "allow_requirement_change": false,
+    "skip_explore": false
+  },
+  "migration_source": null,
+  "intent": {
+    "schema": "concplan-intent-contract/1",
+    "title": "Two-worker ordered joint transfer",
+    "summary": "Workers w1 and w2 each acquire mutexes a and b simultaneously before completion without deadlock.",
+    "goals": [
+      {
+        "id": "G1",
+        "category": "safety",
+        "verifiable": true,
+        "description": "Deadlock-free execution",
+        "mandatory": true,
+        "source_clauses": []
+      },
+      {
+        "id": "G2",
+        "category": "liveness",
+        "verifiable": true,
+        "description": "w1 always reaches completion",
+        "mandatory": true,
+        "source_clauses": []
+      },
+      {
+        "id": "G3",
+        "category": "safety",
+        "verifiable": true,
+        "description": "w1 acquires a and b jointly before completion",
+        "mandatory": true,
+        "source_clauses": []
+      },
+      {
+        "id": "G4",
+        "category": "safety",
+        "verifiable": true,
+        "description": "w2 acquires a and b jointly before completion",
+        "mandatory": true,
+        "source_clauses": []
+      }
+    ],
+    "assumptions": [
+      {
+        "id": "A1",
+        "dimension": "threads",
+        "assumption": "Two bounded workers w1 and w2",
+        "rationale": "",
+        "override_hint": "",
+        "kind": "verification_bound"
+      }
+    ],
+    "scope": {
+      "verified_concurrency": [],
+      "deferred_sequential": []
+    },
+    "entities": {
+      "roles": [
+        "main::w1",
+        "main::w2"
+      ],
+      "resources": [
+        "main::a",
+        "main::b"
+      ],
+      "domain_types": [],
+      "resource_specs": [
+        {
+          "name": "main::a",
+          "kind": "Mutex"
+        },
+        {
+          "name": "main::b",
+          "kind": "Mutex"
+        }
+      ]
+    },
+    "subtasks": [
+      {
+        "id": "T1",
+        "name": "w1",
+        "kind": "concurrent_role",
+        "title": "Worker 1",
+        "module": "main",
+        "target_types": [],
+        "target_functions": [
+          "main::w1"
+        ],
+        "reads_resources": [],
+        "writes_resources": [],
+        "intra_task_logic": "",
+        "inter_task_protocol": "",
+        "goals": [
+          "G1",
+          "G2",
+          "G3"
+        ]
+      },
+      {
+        "id": "T2",
+        "name": "w2",
+        "kind": "concurrent_role",
+        "title": "Worker 2",
+        "module": "main",
+        "target_types": [],
+        "target_functions": [
+          "main::w2"
+        ],
+        "reads_resources": [],
+        "writes_resources": [],
+        "intra_task_logic": "",
+        "inter_task_protocol": "",
+        "goals": [
+          "G1",
+          "G4"
+        ]
+      }
+    ],
+    "requirement_mappings": [
+      {
+        "clause_id": "G1",
+        "contract_property_id": "G1",
+        "scir_targets": [
+          "main::w1",
+          "main::w2"
+        ]
+      },
+      {
+        "clause_id": "G2",
+        "contract_property_id": "G2",
+        "scir_targets": [
+          "main::w1"
+        ]
+      },
+      {
+        "clause_id": "G3",
+        "contract_property_id": "G3",
+        "scir_targets": [
+          "main::w1"
+        ]
+      },
+      {
+        "clause_id": "G4",
+        "contract_property_id": "G4",
+        "scir_targets": [
+          "main::w2"
+        ]
+      }
+    ],
+    "contract": {
+      "name": "task_lock_order",
+      "properties": [
+        {
+          "id": "G1",
+          "kind": "deadlock_free",
+          "req": [
+            "G1"
+          ]
+        },
+        {
+          "goal": {
+            "function": "main::w1",
+            "kind": "function_completed"
+          },
+          "id": "G2",
+          "kind": "always_reachable",
+          "non_vacuous": true,
+          "req": [
+            "G2"
+          ]
+        },
+        {
+          "completion": {
+            "function": "main::w1",
+            "kind": "function_completed"
+          },
+          "id": "G3",
+          "kind": "before_completion",
+          "req": [
+            "G3"
+          ],
+          "witness": {
+            "function": "main::w1",
+            "kind": "holds_all",
+            "resources": [
+              "main::a",
+              "main::b"
+            ]
+          }
+        },
+        {
+          "completion": {
+            "function": "main::w2",
+            "kind": "function_completed"
+          },
+          "id": "G4",
+          "kind": "before_completion",
+          "req": [
+            "G4"
+          ],
+          "witness": {
+            "function": "main::w2",
+            "kind": "holds_all",
+            "resources": [
+              "main::a",
+              "main::b"
+            ]
+          }
+        }
+      ]
+    },
+    "source_nl": "Two workers w1 and w2 each acquire mutexes a and b simultaneously before completion without deadlock."
+  },
+  "contract": {
+    "name": "task_lock_order",
+    "properties": [
+      {
+        "id": "G1",
+        "kind": "deadlock_free",
+        "req": [
+          "G1"
+        ]
+      },
+      {
+        "goal": {
+          "function": "main::w1",
+          "kind": "function_completed"
+        },
+        "id": "G2",
+        "kind": "always_reachable",
+        "non_vacuous": true,
+        "req": [
+          "G2"
+        ]
+      },
+      {
+        "completion": {
+          "function": "main::w1",
+          "kind": "function_completed"
+        },
+        "id": "G3",
+        "kind": "before_completion",
+        "req": [
+          "G3"
+        ],
+        "witness": {
+          "function": "main::w1",
+          "kind": "holds_all",
+          "resources": [
+            "main::a",
+            "main::b"
+          ]
+        }
+      },
+      {
+        "completion": {
+          "function": "main::w2",
+          "kind": "function_completed"
+        },
+        "id": "G4",
+        "kind": "before_completion",
+        "req": [
+          "G4"
+        ],
+        "witness": {
+          "function": "main::w2",
+          "kind": "holds_all",
+          "resources": [
+            "main::a",
+            "main::b"
+          ]
+        }
+      }
+    ]
+  },
+  "contract_explanation": {
+    "schema": "concir-contract-explanation/1",
+    "name": "task_lock_order",
+    "source": "concir-backend",
+    "properties": [
+      {
+        "id": "G1",
+        "kind": "deadlock_free",
+        "req": [
+          "G1"
+        ],
+        "non_vacuous": false,
+        "explanation": "No reachable state is a global deadlock."
+      },
+      {
+        "id": "G2",
+        "kind": "always_reachable",
+        "req": [
+          "G2"
+        ],
+        "non_vacuous": false,
+        "explanation": "From every reachable state, it remains possible to reach a state where function 'main::w1' has completed."
+      },
+      {
+        "id": "G3",
+        "kind": "before_completion",
+        "req": [
+          "G3"
+        ],
+        "non_vacuous": true,
+        "explanation": "Every execution reaching function 'main::w1' has completed must witness a thread in 'main::w1' holds all of [main::a, main::b] beforehand."
+      },
+      {
+        "id": "G4",
+        "kind": "before_completion",
+        "req": [
+          "G4"
+        ],
+        "non_vacuous": true,
+        "explanation": "Every execution reaching function 'main::w2' has completed must witness a thread in 'main::w2' holds all of [main::a, main::b] beforehand."
+      }
+    ],
+    "preserved": []
+  },
+  "scir": {
+    "program": "task_lock_order",
+    "version": "3.5.0",
+    "entry": "main::main",
+    "modules": [
+      {
+        "name": "main",
+        "provides": {
+          "resources": [
+            "a",
+            "b"
+          ],
+          "functions": [
+            "main",
+            "w1",
+            "w2"
+          ]
+        },
+        "requires": {
+          "resources": [],
+          "functions": []
+        },
+        "resources": [
+          {
+            "name": "a",
+            "kind": "sync",
+            "type": "Mutex",
+            "mode": "Sync"
+          },
+          {
+            "name": "b",
+            "kind": "sync",
+            "type": "Mutex",
+            "mode": "Sync"
+          }
+        ],
+        "protection": [],
+        "functions": [
+          {
+            "name": "main",
+            "kind": "normal",
+            "body": [
+              {
+                "sid": "s1",
+                "kind": "spawn",
+                "handle": "h1",
+                "func": "main::w1"
+              },
+              {
+                "sid": "s2",
+                "kind": "spawn",
+                "handle": "h2",
+                "func": "main::w2"
+              },
+              {
+                "sid": "s3",
+                "kind": "join",
+                "handle": "h1"
+              },
+              {
+                "sid": "s4",
+                "kind": "join",
+                "handle": "h2"
+              },
+              {
+                "sid": "s5",
+                "kind": "return"
+              }
+            ]
+          },
+          {
+            "name": "w1",
+            "kind": "normal",
+            "body": [
+              {
+                "sid": "s1",
+                "kind": "mutex_lock",
+                "resource": "a"
+              },
+              {
+                "sid": "s2",
+                "kind": "mutex_lock",
+                "resource": "b"
+              },
+              {
+                "sid": "s3",
+                "kind": "mutex_unlock",
+                "resource": "b"
+              },
+              {
+                "sid": "s4",
+                "kind": "mutex_unlock",
+                "resource": "a"
+              },
+              {
+                "sid": "s5",
+                "kind": "return"
+              }
+            ]
+          },
+          {
+            "name": "w2",
+            "kind": "normal",
+            "body": [
+              {
+                "sid": "s1",
+                "kind": "mutex_lock",
+                "resource": "a"
+              },
+              {
+                "sid": "s2",
+                "kind": "mutex_lock",
+                "resource": "b"
+              },
+              {
+                "sid": "s3",
+                "kind": "mutex_unlock",
+                "resource": "b"
+              },
+              {
+                "sid": "s4",
+                "kind": "mutex_unlock",
+                "resource": "a"
+              },
+              {
+                "sid": "s5",
+                "kind": "return"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "lowered_cir": {
+    "program": "task_lock_order",
+    "version": "3.5.0",
+    "entry": "main::main",
+    "modules": [
+      {
+        "name": "main",
+        "provides": {
+          "resources": [
+            "a",
+            "b"
+          ],
+          "functions": [
+            "main",
+            "w1",
+            "w2"
+          ]
+        },
+        "requires": {
+          "resources": [],
+          "functions": []
+        },
+        "resources": [
+          {
+            "name": "a",
+            "kind": "sync",
+            "type": "Mutex",
+            "mode": "Sync"
+          },
+          {
+            "name": "b",
+            "kind": "sync",
+            "type": "Mutex",
+            "mode": "Sync"
+          }
+        ],
+        "protection": [],
+        "functions": [
+          {
+            "name": "main",
+            "kind": "normal",
+            "body": [
+              {
+                "sid": "s1",
+                "kind": "spawn",
+                "handle": "h1",
+                "func": "main::w1"
+              },
+              {
+                "sid": "s2",
+                "kind": "spawn",
+                "handle": "h2",
+                "func": "main::w2"
+              },
+              {
+                "sid": "s3",
+                "kind": "join",
+                "handle": "h1"
+              },
+              {
+                "sid": "s4",
+                "kind": "join",
+                "handle": "h2"
+              },
+              {
+                "sid": "s5",
+                "kind": "return"
+              }
+            ]
+          },
+          {
+            "name": "w1",
+            "kind": "normal",
+            "body": [
+              {
+                "sid": "s1",
+                "kind": "mutex_lock",
+                "resource": "a"
+              },
+              {
+                "sid": "s2",
+                "kind": "mutex_lock",
+                "resource": "b"
+              },
+              {
+                "sid": "s3",
+                "kind": "mutex_unlock",
+                "resource": "b"
+              },
+              {
+                "sid": "s4",
+                "kind": "mutex_unlock",
+                "resource": "a"
+              },
+              {
+                "sid": "s5",
+                "kind": "return"
+              }
+            ]
+          },
+          {
+            "name": "w2",
+            "kind": "normal",
+            "body": [
+              {
+                "sid": "s1",
+                "kind": "mutex_lock",
+                "resource": "a"
+              },
+              {
+                "sid": "s2",
+                "kind": "mutex_lock",
+                "resource": "b"
+              },
+              {
+                "sid": "s3",
+                "kind": "mutex_unlock",
+                "resource": "b"
+              },
+              {
+                "sid": "s4",
+                "kind": "mutex_unlock",
+                "resource": "a"
+              },
+              {
+                "sid": "s5",
+                "kind": "return"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "repaired_cir": null,
+  "trace_map": null,
+  "proof_summary": {
+    "status": "PASS",
+    "complete": true,
+    "states_explored": 89,
+    "transitions_explored": 171,
+    "por_enabled": false,
+    "por_pruned_edges": 0,
+    "por_disabled_reason": "branching_time_ctl_or_ag_ef_property",
+    "truncated": false,
+    "truncation_reason": null,
+    "frontier_state_count": 0,
+    "properties": [
+      {
+        "complete": true,
+        "detail": "no deadlock state reachable",
+        "evidence_ref": "property:G1",
+        "id": "G1",
+        "kind": "deadlock_free",
+        "outcome": "PASS",
+        "scope": "model"
+      },
+      {
+        "complete": true,
+        "detail": "every reachable state can reach the goal",
+        "evidence_ref": "property:G2",
+        "id": "G2",
+        "kind": "always_reachable",
+        "outcome": "PASS",
+        "scope": "model"
+      },
+      {
+        "complete": true,
+        "detail": "all 89 states verified: 'holds_all(f1, [r0, r1])' witnessed on every path before 'completed(f1)'",
+        "evidence_ref": "property:G3",
+        "explanation": "Every execution reaching function 'main::w1' has completed must witness a thread in 'main::w1' holds all of [main::a, main::b] beforehand (non-vacuous).",
+        "id": "G3",
+        "kind": "before_completion",
+        "outcome": "PASS",
+        "scope": "model"
+      },
+      {
+        "complete": true,
+        "detail": "all 89 states verified: 'holds_all(f2, [r0, r1])' witnessed on every path before 'completed(f2)'",
+        "evidence_ref": "property:G4",
+        "explanation": "Every execution reaching function 'main::w2' has completed must witness a thread in 'main::w2' holds all of [main::a, main::b] beforehand (non-vacuous).",
+        "id": "G4",
+        "kind": "before_completion",
+        "outcome": "PASS",
+        "scope": "model"
+      }
+    ],
+    "lock_order_edges": [
+      {
+        "first": "main::a",
+        "second": "main::b",
+        "function": "w1"
+      },
+      {
+        "first": "main::a",
+        "second": "main::b",
+        "function": "w2"
+      }
+    ],
+    "cross_module_lock_cycle": false,
+    "scir_rounds": 1,
+    "repair_mode": "clean"
+  },
+  "out_dir": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\clean_initial_draft\\a5_plan",
+  "llm_trace_dir": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\clean_initial_draft\\a5_plan\\llm_trace",
+  "plan_md_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\clean_initial_draft\\a5_plan\\plan.md"
+}

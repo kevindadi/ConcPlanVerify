@@ -1,0 +1,46 @@
+{
+  "crate": "mpsc_sync_channel",
+  "schema": "pn-event-sites/1",
+  "sites": [
+    {
+      "bb": 1,
+      "fn": "mpsc_sync_channel::main",
+      "gated": true,
+      "kind": "Spawn",
+      "resource": "std::thread::functions::spawn",
+      "site_id": 0,
+      "span": "src\\main.rs:3:14: 3:66 (#0)",
+      "transition_id": 2
+    },
+    {
+      "bb": 2,
+      "fn": "mpsc_sync_channel::main",
+      "gated": true,
+      "kind": "Spawn",
+      "resource": "std::thread::functions::spawn",
+      "site_id": 1,
+      "span": "src\\main.rs:4:14: 4:74 (#0)",
+      "transition_id": 3
+    },
+    {
+      "bb": 3,
+      "fn": "mpsc_sync_channel::main",
+      "gated": true,
+      "kind": "Join",
+      "resource": "std::thread::join_handle::{impl#2}::join",
+      "site_id": 2,
+      "span": "src\\main.rs:5:5: 5:14 (#0)",
+      "transition_id": 4
+    },
+    {
+      "bb": 5,
+      "fn": "mpsc_sync_channel::main",
+      "gated": true,
+      "kind": "Join",
+      "resource": "std::thread::join_handle::{impl#2}::join",
+      "site_id": 3,
+      "span": "src\\main.rs:6:5: 6:14 (#0)",
+      "transition_id": 6
+    }
+  ]
+}

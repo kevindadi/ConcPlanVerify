@@ -1,0 +1,35 @@
+{
+  "name": "task_channel_handshake",
+  "properties": [
+    {
+      "id": "G1",
+      "kind": "deadlock_free",
+      "req": [
+        "G1"
+      ]
+    },
+    {
+      "id": "G2",
+      "kind": "always_reachable",
+      "goal": {
+        "kind": "function_completed",
+        "function": "main::consumer"
+      },
+      "non_vacuous": true,
+      "req": [
+        "G2"
+      ]
+    },
+    {
+      "id": "G3",
+      "kind": "channel_delivery",
+      "channel": "main::q",
+      "sender": "main::producer",
+      "receiver": "main::consumer",
+      "expected_value": 1,
+      "req": [
+        "G3"
+      ]
+    }
+  ]
+}

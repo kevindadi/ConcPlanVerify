@@ -1,0 +1,846 @@
+{
+  "schema": "concir-traceability-manifest/1",
+  "status": "verified",
+  "program": "task_lock_order",
+  "formalization": {
+    "intent_contract": {
+      "schema": "concplan-intent-contract/1",
+      "title": "Two-worker ordered joint transfer",
+      "summary": "Workers w1 and w2 each acquire mutexes a and b simultaneously before completion without deadlock.",
+      "goals": [
+        {
+          "id": "G1",
+          "category": "safety",
+          "verifiable": true,
+          "description": "Deadlock-free execution",
+          "mandatory": true,
+          "source_clauses": []
+        },
+        {
+          "id": "G2",
+          "category": "liveness",
+          "verifiable": true,
+          "description": "w1 always reaches completion",
+          "mandatory": true,
+          "source_clauses": []
+        },
+        {
+          "id": "G3",
+          "category": "safety",
+          "verifiable": true,
+          "description": "w1 acquires a and b jointly before completion",
+          "mandatory": true,
+          "source_clauses": []
+        },
+        {
+          "id": "G4",
+          "category": "safety",
+          "verifiable": true,
+          "description": "w2 acquires a and b jointly before completion",
+          "mandatory": true,
+          "source_clauses": []
+        }
+      ],
+      "assumptions": [
+        {
+          "id": "A1",
+          "dimension": "threads",
+          "assumption": "Two bounded workers w1 and w2",
+          "rationale": "",
+          "override_hint": "",
+          "kind": "verification_bound"
+        }
+      ],
+      "scope": {
+        "verified_concurrency": [],
+        "deferred_sequential": []
+      },
+      "entities": {
+        "roles": [
+          "main::w1",
+          "main::w2"
+        ],
+        "resources": [
+          "main::a",
+          "main::b"
+        ],
+        "domain_types": [],
+        "resource_specs": [
+          {
+            "name": "main::a",
+            "kind": "Mutex"
+          },
+          {
+            "name": "main::b",
+            "kind": "Mutex"
+          }
+        ]
+      },
+      "subtasks": [
+        {
+          "id": "T1",
+          "name": "w1",
+          "kind": "concurrent_role",
+          "title": "Worker 1",
+          "module": "main",
+          "target_types": [],
+          "target_functions": [
+            "main::w1"
+          ],
+          "reads_resources": [],
+          "writes_resources": [],
+          "intra_task_logic": "",
+          "inter_task_protocol": "",
+          "goals": [
+            "G1",
+            "G2",
+            "G3"
+          ]
+        },
+        {
+          "id": "T2",
+          "name": "w2",
+          "kind": "concurrent_role",
+          "title": "Worker 2",
+          "module": "main",
+          "target_types": [],
+          "target_functions": [
+            "main::w2"
+          ],
+          "reads_resources": [],
+          "writes_resources": [],
+          "intra_task_logic": "",
+          "inter_task_protocol": "",
+          "goals": [
+            "G1",
+            "G4"
+          ]
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "clause_id": "G1",
+          "contract_property_id": "G1",
+          "scir_targets": [
+            "main::w1",
+            "main::w2"
+          ]
+        },
+        {
+          "clause_id": "G2",
+          "contract_property_id": "G2",
+          "scir_targets": [
+            "main::w1"
+          ]
+        },
+        {
+          "clause_id": "G3",
+          "contract_property_id": "G3",
+          "scir_targets": [
+            "main::w1"
+          ]
+        },
+        {
+          "clause_id": "G4",
+          "contract_property_id": "G4",
+          "scir_targets": [
+            "main::w2"
+          ]
+        }
+      ],
+      "contract": {
+        "name": "task_lock_order",
+        "properties": [
+          {
+            "id": "G1",
+            "kind": "deadlock_free",
+            "req": [
+              "G1"
+            ]
+          },
+          {
+            "goal": {
+              "function": "main::w1",
+              "kind": "function_completed"
+            },
+            "id": "G2",
+            "kind": "always_reachable",
+            "non_vacuous": true,
+            "req": [
+              "G2"
+            ]
+          },
+          {
+            "completion": {
+              "function": "main::w1",
+              "kind": "function_completed"
+            },
+            "id": "G3",
+            "kind": "before_completion",
+            "req": [
+              "G3"
+            ],
+            "witness": {
+              "function": "main::w1",
+              "kind": "holds_all",
+              "resources": [
+                "main::a",
+                "main::b"
+              ]
+            }
+          },
+          {
+            "completion": {
+              "function": "main::w2",
+              "kind": "function_completed"
+            },
+            "id": "G4",
+            "kind": "before_completion",
+            "req": [
+              "G4"
+            ],
+            "witness": {
+              "function": "main::w2",
+              "kind": "holds_all",
+              "resources": [
+                "main::a",
+                "main::b"
+              ]
+            }
+          }
+        ]
+      },
+      "source_nl": "Two workers w1 and w2 each acquire mutexes a and b simultaneously before completion without deadlock."
+    },
+    "plan_hash": "68ec5f0041d45c6e56090f56ab0f19c11aa83e1e79331f7587b235f019bab24d",
+    "previous_plan_hash": null,
+    "approved": true,
+    "approval_source": "automated_e2e",
+    "approved_by": "pipeline",
+    "task_identity_id": "0f4eb02af77a5c02",
+    "verification_config": {
+      "no_por": false,
+      "enable_deterministic_repair": false,
+      "allow_requirement_change": false,
+      "skip_explore": false
+    },
+    "proof_summary": {
+      "status": "PASS",
+      "complete": true,
+      "states_explored": 89,
+      "transitions_explored": 171,
+      "por_enabled": false,
+      "por_pruned_edges": 0,
+      "por_disabled_reason": "branching_time_ctl_or_ag_ef_property",
+      "truncated": false,
+      "truncation_reason": null,
+      "frontier_state_count": 0,
+      "properties": [
+        {
+          "complete": true,
+          "detail": "no deadlock state reachable",
+          "evidence_ref": "property:G1",
+          "id": "G1",
+          "kind": "deadlock_free",
+          "outcome": "PASS",
+          "scope": "model"
+        },
+        {
+          "complete": true,
+          "detail": "every reachable state can reach the goal",
+          "evidence_ref": "property:G2",
+          "id": "G2",
+          "kind": "always_reachable",
+          "outcome": "PASS",
+          "scope": "model"
+        },
+        {
+          "complete": true,
+          "detail": "all 89 states verified: 'holds_all(f1, [r0, r1])' witnessed on every path before 'completed(f1)'",
+          "evidence_ref": "property:G3",
+          "explanation": "Every execution reaching function 'main::w1' has completed must witness a thread in 'main::w1' holds all of [main::a, main::b] beforehand (non-vacuous).",
+          "id": "G3",
+          "kind": "before_completion",
+          "outcome": "PASS",
+          "scope": "model"
+        },
+        {
+          "complete": true,
+          "detail": "all 89 states verified: 'holds_all(f2, [r0, r1])' witnessed on every path before 'completed(f2)'",
+          "evidence_ref": "property:G4",
+          "explanation": "Every execution reaching function 'main::w2' has completed must witness a thread in 'main::w2' holds all of [main::a, main::b] beforehand (non-vacuous).",
+          "id": "G4",
+          "kind": "before_completion",
+          "outcome": "PASS",
+          "scope": "model"
+        }
+      ],
+      "lock_order_edges": [
+        {
+          "first": "main::a",
+          "second": "main::b",
+          "function": "w1"
+        },
+        {
+          "first": "main::a",
+          "second": "main::b",
+          "function": "w2"
+        }
+      ],
+      "cross_module_lock_cycle": false,
+      "scir_rounds": 2,
+      "repair_mode": "llm_repair"
+    }
+  },
+  "nl_explanations": {
+    "schema": "concir-contract-explanation/1",
+    "name": "task_lock_order",
+    "source": "concir-backend",
+    "properties": [
+      {
+        "id": "G1",
+        "kind": "deadlock_free",
+        "req": [
+          "G1"
+        ],
+        "non_vacuous": false,
+        "explanation": "No reachable state is a global deadlock."
+      },
+      {
+        "id": "G2",
+        "kind": "always_reachable",
+        "req": [
+          "G2"
+        ],
+        "non_vacuous": false,
+        "explanation": "From every reachable state, it remains possible to reach a state where function 'main::w1' has completed."
+      },
+      {
+        "id": "G3",
+        "kind": "before_completion",
+        "req": [
+          "G3"
+        ],
+        "non_vacuous": true,
+        "explanation": "Every execution reaching function 'main::w1' has completed must witness a thread in 'main::w1' holds all of [main::a, main::b] beforehand."
+      },
+      {
+        "id": "G4",
+        "kind": "before_completion",
+        "req": [
+          "G4"
+        ],
+        "non_vacuous": true,
+        "explanation": "Every execution reaching function 'main::w2' has completed must witness a thread in 'main::w2' holds all of [main::a, main::b] beforehand."
+      }
+    ],
+    "preserved": []
+  },
+  "vacuity_status": {
+    "has_vacuous": false,
+    "vacuous_properties": []
+  },
+  "type_holes": [],
+  "modular_reports": null,
+  "model_verification": {
+    "outcome": "NOT_RUN",
+    "complete": true,
+    "properties": [
+      {
+        "complete": true,
+        "detail": "no deadlock state reachable",
+        "evidence_ref": "property:G1",
+        "id": "G1",
+        "kind": "deadlock_free",
+        "outcome": "PASS",
+        "scope": "model"
+      },
+      {
+        "complete": true,
+        "detail": "every reachable state can reach the goal",
+        "evidence_ref": "property:G2",
+        "id": "G2",
+        "kind": "always_reachable",
+        "outcome": "PASS",
+        "scope": "model"
+      },
+      {
+        "complete": true,
+        "detail": "all 89 states verified: 'holds_all(f1, [r0, r1])' witnessed on every path before 'completed(f1)'",
+        "evidence_ref": "property:G3",
+        "explanation": "Every execution reaching function 'main::w1' has completed must witness a thread in 'main::w1' holds all of [main::a, main::b] beforehand (non-vacuous).",
+        "id": "G3",
+        "kind": "before_completion",
+        "outcome": "PASS",
+        "scope": "model"
+      },
+      {
+        "complete": true,
+        "detail": "all 89 states verified: 'holds_all(f2, [r0, r1])' witnessed on every path before 'completed(f2)'",
+        "evidence_ref": "property:G4",
+        "explanation": "Every execution reaching function 'main::w2' has completed must witness a thread in 'main::w2' holds all of [main::a, main::b] beforehand (non-vacuous).",
+        "id": "G4",
+        "kind": "before_completion",
+        "outcome": "PASS",
+        "scope": "model"
+      }
+    ]
+  },
+  "static_verification": {
+    "status": "pass",
+    "plugin": "composite",
+    "ok": true,
+    "offending_holes": [],
+    "violations": [],
+    "checks": {
+      "skeleton_integrity": true,
+      "hole_purity": true,
+      "data_guards": true,
+      "weak_simulation": true,
+      "deadlock_free": true,
+      "lock_divergence_free": true,
+      "preserved_goals": true,
+      "spn_available": true,
+      "spn_exported": true,
+      "impl_net_valid": true
+    },
+    "plugin_reports": [
+      {
+        "status": "pass",
+        "plugin": "ast_hole_purity",
+        "ok": true,
+        "offending_holes": [],
+        "violations": [],
+        "checks": {
+          "skeleton_integrity": true,
+          "hole_purity": true
+        },
+        "plugin_reports": [],
+        "metadata": {
+          "codegen_filled_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\codegen_filled.json",
+          "hole_ranges": {},
+          "fn_hole_ranges": {
+            "fn_main_w1": {
+              "file": "src/main.rs",
+              "start_line": 25,
+              "end_line": 34
+            },
+            "fn_main_w2": {
+              "file": "src/main.rs",
+              "start_line": 35,
+              "end_line": 44
+            }
+          },
+          "type_hole_ranges": {},
+          "holes_checked": [
+            "fn_main_w1",
+            "fn_main_w2"
+          ],
+          "type_holes_checked": [],
+          "files_checked": [
+            "src/main.rs"
+          ]
+        },
+        "error": null
+      },
+      {
+        "status": "pass",
+        "plugin": "o3_data_guard",
+        "ok": true,
+        "offending_holes": [],
+        "violations": [],
+        "checks": {
+          "data_guards": true
+        },
+        "plugin_reports": [],
+        "metadata": {
+          "checked_obligations": 0
+        },
+        "error": null
+      },
+      {
+        "status": "pass",
+        "plugin": "spn_mir_refinement",
+        "ok": true,
+        "offending_holes": [],
+        "violations": [],
+        "checks": {
+          "hole_purity": true,
+          "weak_simulation": true,
+          "deadlock_free": true,
+          "lock_divergence_free": true,
+          "preserved_goals": true,
+          "data_guards": true,
+          "spn_available": true,
+          "spn_exported": true,
+          "impl_net_valid": true
+        },
+        "plugin_reports": [],
+        "metadata": {
+          "impl_net_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\.spn-verify\\impl_net.json",
+          "codegen_filled_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\codegen_filled.json",
+          "refinement_report_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\.spn-verify\\refinement_report.json",
+          "spec_states": 89,
+          "impl_states": 309,
+          "relation": "stuttering_refinement",
+          "outcome": "pass",
+          "check_statuses": {
+            "data_guards": "pass",
+            "deadlock_free": "pass",
+            "hole_purity": "pass",
+            "lock_divergence_free": "pass",
+            "preserved_goals": "pass",
+            "weak_simulation": "pass"
+          },
+          "extraction_warnings": [
+            "unmapped_resource: transition 'main::cf_main_1_call' (spawn) resolved to 'std::thread::functions::spawn' outside codegen_map",
+            "unmapped_resource: transition 'main::cf_main_3_call' (spawn) resolved to 'std::thread::functions::spawn' outside codegen_map",
+            "unmapped_resource: transition 'main::cf_main_4_call' (join) resolved to 'std::thread::join_handle::{impl#2}::join' outside codegen_map",
+            "unmapped_resource: transition 'main::cf_main_6_call' (join) resolved to 'std::thread::join_handle::{impl#2}::join' outside codegen_map"
+          ],
+          "impl_net_valid": true
+        },
+        "error": null
+      }
+    ],
+    "metadata": {
+      "codegen_filled_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\codegen_filled.json",
+      "hole_ranges": {},
+      "fn_hole_ranges": {
+        "fn_main_w1": {
+          "file": "src/main.rs",
+          "start_line": 25,
+          "end_line": 34
+        },
+        "fn_main_w2": {
+          "file": "src/main.rs",
+          "start_line": 35,
+          "end_line": 44
+        }
+      },
+      "type_hole_ranges": {},
+      "holes_checked": [
+        "fn_main_w1",
+        "fn_main_w2"
+      ],
+      "type_holes_checked": [],
+      "files_checked": [
+        "src/main.rs"
+      ],
+      "checked_obligations": 0,
+      "impl_net_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\.spn-verify\\impl_net.json",
+      "refinement_report_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\.spn-verify\\refinement_report.json",
+      "spec_states": 89,
+      "impl_states": 309,
+      "relation": "stuttering_refinement",
+      "outcome": "pass",
+      "check_statuses": {
+        "data_guards": "pass",
+        "deadlock_free": "pass",
+        "hole_purity": "pass",
+        "lock_divergence_free": "pass",
+        "preserved_goals": "pass",
+        "weak_simulation": "pass"
+      },
+      "extraction_warnings": [
+        "unmapped_resource: transition 'main::cf_main_1_call' (spawn) resolved to 'std::thread::functions::spawn' outside codegen_map",
+        "unmapped_resource: transition 'main::cf_main_3_call' (spawn) resolved to 'std::thread::functions::spawn' outside codegen_map",
+        "unmapped_resource: transition 'main::cf_main_4_call' (join) resolved to 'std::thread::join_handle::{impl#2}::join' outside codegen_map",
+        "unmapped_resource: transition 'main::cf_main_6_call' (join) resolved to 'std::thread::join_handle::{impl#2}::join' outside codegen_map"
+      ],
+      "impl_net_valid": true
+    },
+    "error": null
+  },
+  "dynamic_conformance": null,
+  "escalations": [],
+  "hole_repair_rounds": [
+    {
+      "epoch": 0,
+      "round": 0,
+      "kind": "initial_fill",
+      "target_holes": [
+        "fn_main_w1",
+        "fn_main_w2"
+      ],
+      "source": "scripted_anchor_hole_responder",
+      "result": "filled",
+      "applied": [
+        "fn_main_w1",
+        "fn_main_w2"
+      ]
+    },
+    {
+      "epoch": 0,
+      "round": 1,
+      "kind": "hole_repair",
+      "target_holes": [
+        "fn_main_w2"
+      ],
+      "source": "scripted_anchor_hole_responder",
+      "updated_holes": [
+        "fn_main_w2"
+      ],
+      "verify_status": "pass",
+      "result": "repaired"
+    }
+  ],
+  "clauses": [
+    {
+      "clause_id": "G1",
+      "description": "Deadlock-free execution",
+      "contract_properties": [
+        "deadlock_free",
+        "G1",
+        "G2",
+        "G3",
+        "G4"
+      ],
+      "cir_nodes": [],
+      "holes": [],
+      "type_holes": [],
+      "model_verdict": "NOT_RUN",
+      "static_verdict": "pass",
+      "violations": []
+    },
+    {
+      "clause_id": "G2",
+      "description": "w1 always reaches completion",
+      "contract_properties": [
+        "deadlock_free",
+        "G1",
+        "G2",
+        "G3",
+        "G4"
+      ],
+      "cir_nodes": [],
+      "holes": [],
+      "type_holes": [],
+      "model_verdict": "NOT_RUN",
+      "static_verdict": "pass",
+      "violations": []
+    },
+    {
+      "clause_id": "G3",
+      "description": "w1 acquires a and b jointly before completion",
+      "contract_properties": [
+        "deadlock_free",
+        "G1",
+        "G2",
+        "G3",
+        "G4"
+      ],
+      "cir_nodes": [],
+      "holes": [],
+      "type_holes": [],
+      "model_verdict": "NOT_RUN",
+      "static_verdict": "pass",
+      "violations": []
+    },
+    {
+      "clause_id": "G4",
+      "description": "w2 acquires a and b jointly before completion",
+      "contract_properties": [
+        "deadlock_free",
+        "G1",
+        "G2",
+        "G3",
+        "G4"
+      ],
+      "cir_nodes": [],
+      "holes": [],
+      "type_holes": [],
+      "model_verdict": "NOT_RUN",
+      "static_verdict": "pass",
+      "violations": []
+    }
+  ],
+  "links": [],
+  "epoch_records": [
+    {
+      "epoch": 0,
+      "status": "verified",
+      "error": null,
+      "plan_hash": "68ec5f0041d45c6e56090f56ab0f19c11aa83e1e79331f7587b235f019bab24d",
+      "static_report": {
+        "status": "pass",
+        "plugin": "composite",
+        "ok": true,
+        "offending_holes": [],
+        "violations": [],
+        "checks": {
+          "skeleton_integrity": true,
+          "hole_purity": true,
+          "data_guards": true,
+          "weak_simulation": true,
+          "deadlock_free": true,
+          "lock_divergence_free": true,
+          "preserved_goals": true,
+          "spn_available": true,
+          "spn_exported": true,
+          "impl_net_valid": true
+        },
+        "plugin_reports": [
+          {
+            "status": "pass",
+            "plugin": "ast_hole_purity",
+            "ok": true,
+            "offending_holes": [],
+            "violations": [],
+            "checks": {
+              "skeleton_integrity": true,
+              "hole_purity": true
+            },
+            "plugin_reports": [],
+            "metadata": {
+              "codegen_filled_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\codegen_filled.json",
+              "hole_ranges": {},
+              "fn_hole_ranges": {
+                "fn_main_w1": {
+                  "file": "src/main.rs",
+                  "start_line": 25,
+                  "end_line": 34
+                },
+                "fn_main_w2": {
+                  "file": "src/main.rs",
+                  "start_line": 35,
+                  "end_line": 44
+                }
+              },
+              "type_hole_ranges": {},
+              "holes_checked": [
+                "fn_main_w1",
+                "fn_main_w2"
+              ],
+              "type_holes_checked": [],
+              "files_checked": [
+                "src/main.rs"
+              ]
+            },
+            "error": null
+          },
+          {
+            "status": "pass",
+            "plugin": "o3_data_guard",
+            "ok": true,
+            "offending_holes": [],
+            "violations": [],
+            "checks": {
+              "data_guards": true
+            },
+            "plugin_reports": [],
+            "metadata": {
+              "checked_obligations": 0
+            },
+            "error": null
+          },
+          {
+            "status": "pass",
+            "plugin": "spn_mir_refinement",
+            "ok": true,
+            "offending_holes": [],
+            "violations": [],
+            "checks": {
+              "hole_purity": true,
+              "weak_simulation": true,
+              "deadlock_free": true,
+              "lock_divergence_free": true,
+              "preserved_goals": true,
+              "data_guards": true,
+              "spn_available": true,
+              "spn_exported": true,
+              "impl_net_valid": true
+            },
+            "plugin_reports": [],
+            "metadata": {
+              "impl_net_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\.spn-verify\\impl_net.json",
+              "codegen_filled_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\codegen_filled.json",
+              "refinement_report_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\.spn-verify\\refinement_report.json",
+              "spec_states": 89,
+              "impl_states": 309,
+              "relation": "stuttering_refinement",
+              "outcome": "pass",
+              "check_statuses": {
+                "data_guards": "pass",
+                "deadlock_free": "pass",
+                "hole_purity": "pass",
+                "lock_divergence_free": "pass",
+                "preserved_goals": "pass",
+                "weak_simulation": "pass"
+              },
+              "extraction_warnings": [
+                "unmapped_resource: transition 'main::cf_main_1_call' (spawn) resolved to 'std::thread::functions::spawn' outside codegen_map",
+                "unmapped_resource: transition 'main::cf_main_3_call' (spawn) resolved to 'std::thread::functions::spawn' outside codegen_map",
+                "unmapped_resource: transition 'main::cf_main_4_call' (join) resolved to 'std::thread::join_handle::{impl#2}::join' outside codegen_map",
+                "unmapped_resource: transition 'main::cf_main_6_call' (join) resolved to 'std::thread::join_handle::{impl#2}::join' outside codegen_map"
+              ],
+              "impl_net_valid": true
+            },
+            "error": null
+          }
+        ],
+        "metadata": {
+          "codegen_filled_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\codegen_filled.json",
+          "hole_ranges": {},
+          "fn_hole_ranges": {
+            "fn_main_w1": {
+              "file": "src/main.rs",
+              "start_line": 25,
+              "end_line": 34
+            },
+            "fn_main_w2": {
+              "file": "src/main.rs",
+              "start_line": 35,
+              "end_line": 44
+            }
+          },
+          "type_hole_ranges": {},
+          "holes_checked": [
+            "fn_main_w1",
+            "fn_main_w2"
+          ],
+          "type_holes_checked": [],
+          "files_checked": [
+            "src/main.rs"
+          ],
+          "checked_obligations": 0,
+          "impl_net_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\.spn-verify\\impl_net.json",
+          "refinement_report_path": "E:\\local-repos\\ConcPlanVerify\\docs\\review\\r4_evidence\\e2e_artifacts\\e2e_rust_comparison\\initial_abba_defect\\a5_build\\build-20261219T072534-41596-1307e4\\epoch-0\\filled\\.spn-verify\\refinement_report.json",
+          "spec_states": 89,
+          "impl_states": 309,
+          "relation": "stuttering_refinement",
+          "outcome": "pass",
+          "check_statuses": {
+            "data_guards": "pass",
+            "deadlock_free": "pass",
+            "hole_purity": "pass",
+            "lock_divergence_free": "pass",
+            "preserved_goals": "pass",
+            "weak_simulation": "pass"
+          },
+          "extraction_warnings": [
+            "unmapped_resource: transition 'main::cf_main_1_call' (spawn) resolved to 'std::thread::functions::spawn' outside codegen_map",
+            "unmapped_resource: transition 'main::cf_main_3_call' (spawn) resolved to 'std::thread::functions::spawn' outside codegen_map",
+            "unmapped_resource: transition 'main::cf_main_4_call' (join) resolved to 'std::thread::join_handle::{impl#2}::join' outside codegen_map",
+            "unmapped_resource: transition 'main::cf_main_6_call' (join) resolved to 'std::thread::join_handle::{impl#2}::join' outside codegen_map"
+          ],
+          "impl_net_valid": true
+        },
+        "error": null
+      },
+      "dynamic_report": null,
+      "subtask_reports": []
+    }
+  ],
+  "verification_scope": "static_only",
+  "checks_executed": [
+    "model_check",
+    "ast_hole_purity",
+    "o3_data_guard",
+    "spn_mir_refinement"
+  ],
+  "checks_skipped": [
+    "dynamic_conformance"
+  ],
+  "dynamic_conformance_status": "not_requested"
+}

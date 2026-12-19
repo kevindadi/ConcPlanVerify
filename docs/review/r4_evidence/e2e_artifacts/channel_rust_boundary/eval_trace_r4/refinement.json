@@ -1,0 +1,82 @@
+{
+  "schema": "concir-refinement-report/1",
+  "outcome": "pass",
+  "relation": "stuttering_refinement",
+  "checks": {
+    "hole_purity": true,
+    "weak_simulation": true,
+    "deadlock_free": true,
+    "lock_divergence_free": true,
+    "preserved_goals": true,
+    "data_guards": true
+  },
+  "check_statuses": {
+    "data_guards": "not_run",
+    "deadlock_free": "pass",
+    "hole_purity": "pass",
+    "lock_divergence_free": "pass",
+    "preserved_goals": "pass",
+    "weak_simulation": "pass"
+  },
+  "obligation_results": [
+    {
+      "id": "G1",
+      "kind": "deadlock_free",
+      "status": "pass",
+      "scope": "impl",
+      "complete": true,
+      "req": [
+        "G1"
+      ],
+      "evidence_ref": "impl:check_deadlock_free(states=134)",
+      "detail": "no reachable deadlock state in implementation net"
+    },
+    {
+      "id": "G2",
+      "kind": "always_reachable",
+      "status": "pass",
+      "scope": "impl",
+      "complete": true,
+      "req": [
+        "G2"
+      ],
+      "evidence_ref": "impl:backward_bfs(goal_states=[94, 100, 101, 106, 107, 108, 112, 113],covered=134/134)",
+      "detail": "impl always_reachable status=pass (covered 134/134 product states)",
+      "witness_states": [
+        94,
+        100,
+        101,
+        106,
+        107,
+        108,
+        112,
+        113
+      ],
+      "backward_reachable_product_states": 134,
+      "total_product_states": 134
+    },
+    {
+      "id": "G3",
+      "kind": "channel_delivery",
+      "status": "unsupported",
+      "scope": "model_only",
+      "complete": false,
+      "req": [
+        "G3"
+      ],
+      "detail": "channel_delivery requires message identity/payload tracking not represented on sync ImplNet"
+    }
+  ],
+  "verification_scope": {
+    "contract_temporal_properties": "partial_impl_checked",
+    "o1_hole_purity": "impl_checked",
+    "o2_weak_simulation_deadlock": "impl_checked",
+    "o3_data_guards": "not_run",
+    "preserved_goals": "no_preserved_clauses_in_contract"
+  },
+  "extraction_warnings": [],
+  "impl_net_valid": true,
+  "spec_states": 29,
+  "impl_states": 134,
+  "violations": []
+}

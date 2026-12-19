@@ -1,0 +1,62 @@
+{
+  "name": "task_lock_order",
+  "properties": [
+    {
+      "id": "G1",
+      "kind": "deadlock_free",
+      "req": [
+        "G1"
+      ]
+    },
+    {
+      "goal": {
+        "function": "main::w1",
+        "kind": "function_completed"
+      },
+      "id": "G2",
+      "kind": "always_reachable",
+      "non_vacuous": true,
+      "req": [
+        "G2"
+      ]
+    },
+    {
+      "completion": {
+        "function": "main::w1",
+        "kind": "function_completed"
+      },
+      "id": "G3",
+      "kind": "before_completion",
+      "req": [
+        "G3"
+      ],
+      "witness": {
+        "function": "main::w1",
+        "kind": "holds_all",
+        "resources": [
+          "main::a",
+          "main::b"
+        ]
+      }
+    },
+    {
+      "completion": {
+        "function": "main::w2",
+        "kind": "function_completed"
+      },
+      "id": "G4",
+      "kind": "before_completion",
+      "req": [
+        "G4"
+      ],
+      "witness": {
+        "function": "main::w2",
+        "kind": "holds_all",
+        "resources": [
+          "main::a",
+          "main::b"
+        ]
+      }
+    }
+  ]
+}
