@@ -1,0 +1,30 @@
+{
+  "program": "temporal_distinction",
+  "version": "4.0.0",
+  "entry": "main::main",
+  "modules": [
+    {
+      "name": "main",
+      "resources": [
+        { "name": "mode", "kind": "var", "type": "Var", "base": { "Int": [0, 2] }, "init": 0 },
+        { "name": "ok", "kind": "var", "type": "Var", "base": "Bool", "init": false },
+        { "name": "tick", "kind": "var", "type": "Var", "base": { "Int": [0, 3] }, "init": 0 }
+      ],
+      "functions": [
+        {
+          "name": "main",
+          "kind": "normal",
+          "body": [
+            { "sid": "s1", "kind": "branch", "cond": "mode == 0", "then": "s2", "else": "s5" },
+            { "sid": "s2", "kind": "write_shared", "resource": "main::mode", "expr": "1" },
+            { "sid": "s3", "kind": "write_shared", "resource": "main::tick", "expr": "1" },
+            { "sid": "s4", "kind": "goto", "target": "s6" },
+            { "sid": "s5", "kind": "write_shared", "resource": "main::tick", "expr": "2" },
+            { "sid": "s6", "kind": "write_shared", "resource": "main::ok", "expr": "true" },
+            { "sid": "s7", "kind": "return" }
+          ]
+        }
+      ]
+    }
+  ]
+}

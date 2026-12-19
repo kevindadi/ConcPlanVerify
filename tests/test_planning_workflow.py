@@ -530,7 +530,7 @@ class VerifiedPlanWorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(len(res.subtask_reports), 3)
         self.assertEqual(res.subtask_reports[0]["subtask_id"], "T1")
         self.assertEqual(res.subtask_reports[0]["rounds_used"], 2)
-        self.assertEqual(res.subtask_reports[0]["status"], "verified")
+        self.assertEqual(res.subtask_reports[0]["status"], "intra_task_passed")
         self.assertIsNotNone(res.manifest)
         self.assertIn("subtask_refinement", res.manifest)
         self.assertEqual(len(prompts_seen), 4)

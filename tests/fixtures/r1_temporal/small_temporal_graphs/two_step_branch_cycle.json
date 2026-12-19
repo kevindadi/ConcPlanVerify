@@ -1,0 +1,53 @@
+{
+  "program": "two_step_branch_cycle",
+  "version": "4.0.0",
+  "entry": "main::main",
+  "modules": [
+    {
+      "name": "main",
+      "resources": [
+        { "name": "m", "kind": "sync", "type": "Mutex", "mode": "Sync" },
+        { "name": "flag", "kind": "var", "type": "Var", "base": { "Int": [0, 1] }, "init": 0 },
+        { "name": "done", "kind": "var", "type": "Var", "base": "Bool", "init": false }
+      ],
+      "protection": [
+        { "var": "flag", "lock": "m" },
+        { "var": "done", "lock": "m" }
+      ],
+      "functions": [
+        {
+          "name": "setter",
+          "kind": "normal",
+          "body": [
+            { "sid": "s1", "kind": "mutex_lock", "resource": "m" },
+            { "sid": "s2", "kind": "write_shared", "resource": "flag", "expr": "1" },
+            { "sid": "s3", "kind": "write_shared", "resource": "done", "expr": "true" },
+            { "sid": "s4", "kind": "mutex_unlock", "resource": "m" },
+            { "sid": "s5", "kind": "return" }
+          ]
+        },
+        {
+          "name": "checker",
+          "kind": "normal",
+          "body": [
+            { "sid": "s1", "kind": "mutex_lock", "resource": "m" },
+            { "sid": "s2", "kind": "write_shared", "resource": "flag", "expr": "0" },
+            { "sid": "s3", "kind": "mutex_unlock", "resource": "m" },
+            { "sid": "s4", "kind": "return" }
+          ]
+        },
+        {
+          "name": "main",
+          "kind": "normal",
+          "body": [
+            { "sid": "s1", "kind": "spawn", "func": "setter", "handle": "h1" },
+            { "sid": "s2", "kind": "spawn", "func": "checker", "handle": "h2" },
+            { "sid": "s3", "kind": "join", "handle": "h1" },
+            { "sid": "s4", "kind": "join", "handle": "h2" },
+            { "sid": "s5", "kind": "return" }
+          ]
+        }
+      ]
+    }
+  ]
+}

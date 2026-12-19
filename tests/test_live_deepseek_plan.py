@@ -18,6 +18,8 @@ from tests._helpers import REPO
 
 
 def _require_live_env(test_case: unittest.TestCase) -> tuple[Path, Path]:
+    if os.environ.get("CONCPLAN_RUN_LIVE_LLM_TESTS") != "1":
+        test_case.skipTest("live LLM tests disabled by default; set CONCPLAN_RUN_LIVE_LLM_TESTS=1 to opt in")
     load_dotenv(REPO / ".env")
     if not (os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("DEEPSEEK_APIKEY")):
         test_case.skipTest("DEEPSEEK_API_KEY / DEEPSEEK_APIKEY not set in environment or .env")
@@ -63,7 +65,7 @@ class LiveDeepSeekPlanModeTests(unittest.TestCase):
             self.assertIsNotNone(build_res.static_report)
             self.assertEqual(build_res.static_report.get("status"), "pass", example_id)
             self.assertGreaterEqual(len(build_res.subtask_reports), 1, example_id)
-            self.assertTrue(all(r.get("status") == "verified" for r in build_res.subtask_reports), build_res.subtask_reports)
+            self.assertTrue(all(r.get("status") == "intra_task_passed" for r in build_res.subtask_reports), build_res.subtask_reports)
             self.assertTrue((Path(build_res.out_dir) / "llm_trace" / "trace_summary.json").is_file())
 
     def test_live_deepseek_plan_revise_and_build_account_transfer(self):
