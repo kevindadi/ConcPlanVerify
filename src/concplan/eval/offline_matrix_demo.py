@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Offline, zero-network dry-run of the Section 5 experiment matrix on real local ConcIR backend."""
 
 from __future__ import annotations
@@ -6,33 +5,30 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
-
-from concplan.core.concir_client import ConcirClient  # noqa: E402
-from concplan.core.toolchain import find_concir_backend  # noqa: E402
-from concplan.eval.benchmark_catalog import (  # noqa: E402
+from concplan.core.concir_client import ConcirClient
+from concplan.core.toolchain import find_concir_backend
+from concplan.eval.benchmark_catalog import (
     PROMPT_TRANSFORM_VERSION,
     load_v8_examples_catalog,
 )
-from concplan.eval.experiment_matrix import (  # noqa: E402
+from concplan.eval.experiment_matrix import (
     EVALUATION_ARMS,
     enumerate_experiment_matrix,
     import_external_agent_artifact,
     paired_task_cluster_bootstrap,
     validate_matrix_fairness,
 )
-from concplan.eval.frozen_evaluator import (  # noqa: E402
+from concplan.eval.frozen_evaluator import (
     FrozenEvaluationSpec,
     FrozenEvaluator,
     GeneratorTaskInput,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _fixture_specs() -> list[tuple[GeneratorTaskInput, FrozenEvaluationSpec, dict[str, Any], dict[str, Any]]]:
@@ -125,7 +121,7 @@ def run_offline_matrix_demo(out_dir: Path | str) -> dict[str, Any]:
     if concir_bin is None:
         raise FileNotFoundError("concir-backend binary required for offline matrix demo")
 
-    catalog = load_v8_examples_catalog(ROOT)
+    catalog = load_v8_examples_catalog(REPO_ROOT)
     matrix = enumerate_experiment_matrix(catalog=catalog, models=["offline_scripted_fixture"], reps=1)
 
     evaluator = FrozenEvaluator()
@@ -250,7 +246,7 @@ def main() -> int:
     ap.add_argument(
         "--out-dir",
         type=Path,
-        default=ROOT / "docs" / "review" / "r1_evidence" / "offline_matrix_demo",
+        default=REPO_ROOT / "docs" / "review" / "r1_evidence" / "offline_matrix_demo",
     )
     args = ap.parse_args()
     out = run_offline_matrix_demo(args.out_dir)

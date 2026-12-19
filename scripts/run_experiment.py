@@ -1,4 +1,4 @@
-"""CLI entry point for resilient remote-server ConcPlanVerify experiments.
+"""Reproducible experiment runner CLI for ConcPlanVerify.
 
 Supports both ``responses`` and ``anthropic`` (plus ``chat_completions``) protocols
 configured exclusively via environment variable names — never hardcoded secrets.
@@ -33,9 +33,9 @@ def _parse_csv(raw: str | None) -> list[str]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Run resilient multi-protocol ConcPlanVerify experiments.")
-    p.add_argument("--config", help="Path to remote experiment JSON config (env var names only).")
-    p.add_argument("--env-file", help="Path to local server .env file (never uploaded or committed).")
+    p = argparse.ArgumentParser(description="Reproduce multi-protocol ConcPlanVerify experiments.")
+    p.add_argument("--config", help="Path to experiment JSON config (env var names only).")
+    p.add_argument("--env-file", help="Path to local .env file (never committed or uploaded).")
     p.add_argument("--out-dir", help="Output directory for run logs, events, checkpoints, and results.")
     p.add_argument("--run-id", help="Explicit run identifier (defaults to UTC timestamp).")
     p.add_argument("--base-url-env", help="Override env var name holding shared API base URL.")

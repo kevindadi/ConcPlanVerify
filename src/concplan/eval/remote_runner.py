@@ -866,7 +866,7 @@ def run_experiment(
 
     task_by_id = {t["task_id"]: t for t in tasks}
     model_by_alias = {m.alias: m for m in cfg.models}
-    script_path = worker_script or (Path(__file__).resolve().parents[3] / "scripts" / "run_remote_experiment.py")
+    script_path = worker_script or (Path(__file__).resolve().parents[3] / "scripts" / "run_experiment.py")
 
     records: list[dict[str, Any]] = []
     skipped_resumed = 0

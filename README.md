@@ -99,7 +99,7 @@ flowchart LR
 ConcPlanVerify/
 ├── pyproject.toml                  # PEP 621 package (`concplan`, `concplan-mcp`, `src/` layout)
 ├── scripts/
-│   └── verify_all.ps1              # Cross-repo verification script (`unipn`, `concir`, `spn`, `tests/`)
+│   └── run_experiment.py           # Reproducible multi-protocol experiment runner CLI
 ├── backends/
 │   ├── unipn/                      # Unified Petri Net engine (`hln` colored nets, `por`, `temporal`, `refinement`)
 │   ├── concir/                     # 7-crate Rust workspace (`concir-backend` SSoT CLI)
@@ -118,6 +118,7 @@ ConcPlanVerify/
 ├── examples/                       # NL-only concurrency benchmarks (each directory contains ONLY `spec.md`)
 ├── docs/
 │   ├── ARCHITECTURE.md             # Layer-by-layer v7 architecture
+│   ├── DEVELOPMENT.md              # Build, test, LLM protocol, and experiment reproduction guide
 │   └── REFINEMENT_SPEC.md          # Wire schemas, exit codes, and CLI/MCP reference
 └── tests/                          # Offline unit, planning, MCP, integration, SPN, and live DeepSeek E2E suites
 ```
@@ -205,22 +206,24 @@ python -m concplan.mcp
 
 ## Running Tests
 
-Full cross-repository build and test suite (Windows PowerShell):
+Python test suite (offline, zero-network):
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/verify_all.ps1
+```bash
+PYTHONPATH="src:." CONCPLAN_RUN_LIVE_LLM_TESTS=0 python3 -B -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-Python test suite:
+Rust backend tests:
 
-```powershell
-$env:PYTHONPATH = "src;."
-python -m unittest discover -s tests -t . -v
+```bash
+cargo test --manifest-path backends/concir/Cargo.toml
 ```
+
+To reproduce multi-protocol experiments, use [`scripts/run_experiment.py`](scripts/run_experiment.py) (see [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for `.env` setup, protocol options, timeouts, and resume flags).
 
 `tests/test_live_deepseek_plan.py` runs end-to-end live DeepSeek + `concir-backend` + `spn` Plan/Revise/Stepwise-Build verification across all 6 NL benchmarks when `DEEPSEEK_API_KEY` or `DEEPSEEK_APIKEY` is configured in `.env`.
 
 ## Further Reading
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Layer-by-layer architecture across `UniPN`, `ConcIR`, `SPN`, and Python Verified Plan Mode.
+- [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — Submodule/backend builds, `.env` hygiene, multi-protocol LLM configuration, and experiment reproduction.
 - [`docs/REFINEMENT_SPEC.md`](docs/REFINEMENT_SPEC.md) — Schemas, CLI exit codes, and MCP wire contracts.

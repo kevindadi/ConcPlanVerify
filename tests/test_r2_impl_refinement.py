@@ -12,7 +12,7 @@ from pathlib import Path
 from concplan.code_verify.verifier import StaticVerificationReport, aggregate_statuses
 from concplan.core.concir_client import ConcirClient
 from concplan.core.toolchain import find_concir_backend, find_spn
-from scripts.run_offline_matrix_demo import _fixture_specs
+from concplan.eval.offline_matrix_demo import _fixture_specs
 from tests._helpers import real_binary
 
 

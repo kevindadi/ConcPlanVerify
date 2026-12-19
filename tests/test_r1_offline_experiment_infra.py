@@ -118,7 +118,7 @@ class R1OfflineExperimentInfraTest(unittest.TestCase):
         self.assertEqual(boot["mean_delta"], 1.0)
 
     def test_offline_matrix_demo_runs_real_local_backend(self):
-        from scripts.run_offline_matrix_demo import run_offline_matrix_demo  # type: ignore
+        from concplan.eval.offline_matrix_demo import run_offline_matrix_demo
 
         self.assertIsNotNone(find_concir_backend())
         with tempfile.TemporaryDirectory() as tmp:
