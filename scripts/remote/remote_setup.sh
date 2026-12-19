@@ -7,8 +7,18 @@ set -euo pipefail
 REPO_URL="${CONCPLAN_REPO_URL:-git@github.com:kevindadi/ConcPlanVerify.git}"
 REMOTE_DIR="${CONCPLAN_REMOTE_DIR:-$HOME/ConcPlanVerify}"
 BRANCH="${CONCPLAN_BRANCH:-main}"
+GITHUB_SSH_REWRITE="${CONCPLAN_GITHUB_SSH_REWRITE:-1}"
 BUILD_SPN=0
 SKIP_TESTS=0
+
+if [ "$GITHUB_SSH_REWRITE" -eq 1 ]; then
+  # Rewrite GitHub HTTPS URLs to SSH for this script only (avoids stale HTTP proxies
+  # in global gitconfig without modifying ~/.gitconfig*).
+  export GIT_CONFIG_COUNT=1
+  export GIT_CONFIG_KEY_0="url.git@github.com:.insteadOf"
+  export GIT_CONFIG_VALUE_0="https://github.com/"
+  export CARGO_NET_GIT_FETCH_WITH_CLI=true
+fi
 
 for arg in "$@"; do
   case "$arg" in

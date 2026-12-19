@@ -55,6 +55,12 @@ switch ($Action) {
     "sync" {
         Invoke-RemoteBash @"
 set -euo pipefail
+if [ "`${CONCPLAN_GITHUB_SSH_REWRITE:-1}" -eq 1 ]; then
+  export GIT_CONFIG_COUNT=1
+  export GIT_CONFIG_KEY_0="url.git@github.com:.insteadOf"
+  export GIT_CONFIG_VALUE_0="https://github.com/"
+  export CARGO_NET_GIT_FETCH_WITH_CLI=true
+fi
 cd "$RemoteDirBash"
 git fetch --prune origin
 git pull --ff-only origin main
