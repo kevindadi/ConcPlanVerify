@@ -11,12 +11,65 @@ from pathlib import Path
 from concplan.core.concir_client import ConcirClient
 from concplan.core.toolchain import find_spn
 from concplan.eval.experiment_matrix import (
+    ARMS_BY_ID,
+    enumerate_experiment_matrix,
     import_external_agent_artifact,
     paired_task_cluster_bootstrap,
     validate_matrix_fairness,
 )
+from concplan.eval.frozen_evaluator import EVALUATOR_VERSION
 from concplan.eval.offline_runner import run_ablation_scenarios, run_rust_common_eval_matrix
 from tests._helpers import real_binary
+
+
+def _sample_control_flow_matrix() -> tuple[dict, list[dict]]:
+    arms = (
+        "A0_direct_gen",
+        "A5_v8_full",
+        "A6_v8_no_explore",
+        "A7_v8_no_req_preservation",
+        "A8_v8_no_localization",
+    )
+    tasks = ("task_lock_order", "task_channel_handshake")
+    contract_hashes = {
+        "task_lock_order": "1" * 64,
+        "task_channel_handshake": "2" * 64,
+    }
+    catalog = {
+        "catalog_id": "synthetic_control_flow_catalog",
+        "tasks": [{"task_id": tid} for tid in tasks],
+    }
+    manifest = enumerate_experiment_matrix(
+        catalog=catalog,
+        models=("offline_scripted_fixture",),
+        arms=arms,
+        reps=1,
+        task_protocols={tid: {"contract_sha256": h} for tid, h in contract_hashes.items()},
+    )
+    records: list[dict] = []
+    for tid in tasks:
+        for arm_id in arms:
+            records.append(
+                {
+                    "task_id": tid,
+                    "arm_id": arm_id,
+                    "model_id": "offline_scripted_fixture",
+                    "rep": 0,
+                    "data_source_kind": "offline_control_flow_scripted",
+                    "tool_version": "v8",
+                    "evaluator_version": EVALUATOR_VERSION,
+                    "contract_sha256": contract_hashes[tid],
+                    "budget_cap": dict(ARMS_BY_ID[arm_id].budget_policy),
+                    "actual_consumption": {"calls": 1, "input_tokens": 0, "output_tokens": 0},
+                    "method_accepted": True,
+                    "emitted_candidate": True,
+                    "evaluator_status": "pass" if arm_id == "A5_v8_full" else "fail",
+                    "evaluable": True,
+                    "complete": True,
+                    "rf_all_contribution": 1.0 if arm_id == "A5_v8_full" else 0.0,
+                }
+            )
+    return manifest, records
 
 
 class R3MatrixBootstrapAndAblationsTests(unittest.TestCase):
@@ -28,12 +81,7 @@ class R3MatrixBootstrapAndAblationsTests(unittest.TestCase):
         cls.spn_bin = find_spn()
 
     def test_fairness_catches_all_seven_mutations_and_external_importer_enforces_provenance(self) -> None:
-        r2_res_path = Path("docs/review/r2_evidence/offline_control_flow/offline_control_flow_results.json")
-        if not r2_res_path.is_file():
-            self.skipTest("r2_evidence offline_control_flow_results.json required")
-        data = json.loads(r2_res_path.read_text(encoding="utf-8-sig"))
-        original = data["records"]
-        manifest = data["manifest"]
+        manifest, original = _sample_control_flow_matrix()
 
         self.assertTrue(validate_matrix_fairness(original, manifest=manifest)["comparable"])
 

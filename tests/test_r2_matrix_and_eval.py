@@ -8,27 +8,58 @@ import unittest
 from pathlib import Path
 
 from concplan.eval.experiment_matrix import (
+    ARMS_BY_ID,
+    enumerate_experiment_matrix,
     import_external_agent_artifact,
     paired_task_cluster_bootstrap,
     validate_matrix_fairness,
 )
-from concplan.eval.frozen_evaluator import FrozenEvaluationSpec, FrozenEvaluator, GeneratorTaskInput
+from concplan.eval.frozen_evaluator import (
+    EVALUATOR_VERSION,
+    FrozenEvaluationSpec,
+    FrozenEvaluator,
+    GeneratorTaskInput,
+)
+
+
+def _sample_matrix_and_rows() -> tuple[dict, list[dict]]:
+    catalog = {
+        "catalog_id": "synthetic_demo_catalog",
+        "tasks": [{"task_id": f"task_{i}"} for i in range(6)],
+    }
+    manifest = enumerate_experiment_matrix(catalog=catalog, models=("offline_scripted_fixture",))
+    contract_hashes = {"task_0": "a" * 64, "task_1": "b" * 64}
+    rows: list[dict] = []
+    for task_id in ("task_0", "task_1"):
+        for arm_id in ("A0_direct_gen", "A5_v8_full", "A6_v8_no_explore"):
+            rows.append(
+                {
+                    "task_id": task_id,
+                    "arm_id": arm_id,
+                    "model_id": "offline_scripted_fixture",
+                    "rep": 0,
+                    "data_source_kind": "offline_scripted_fixture",
+                    "tool_version": "v8",
+                    "evaluator_version": EVALUATOR_VERSION,
+                    "contract_sha256": contract_hashes[task_id],
+                    "budget_cap": dict(ARMS_BY_ID[arm_id].budget_policy),
+                    "actual_consumption": {"calls": 1, "input_tokens": 0, "output_tokens": 0},
+                    "evaluator_status": "pass" if arm_id == "A5_v8_full" else "fail",
+                    "rf_all_contribution": 1.0 if arm_id == "A5_v8_full" else 0.0,
+                }
+            )
+    return manifest, rows
 
 
 class R2MatrixAndEvalTests(unittest.TestCase):
     def test_fairness_rejects_empty_singleton_duplicate_missing_manifest_and_contract_mismatch(self) -> None:
-        p = Path("docs/review/r1_evidence/offline_matrix_demo")
-        if not (p / "results.json").is_file():
-            self.skipTest("offline_matrix_demo evidence not generated yet")
-        results = json.loads((p / "results.json").read_text(encoding="utf-8"))
-        manifest = json.loads((p / "matrix_manifest.json").read_text(encoding="utf-8"))
-        rows = results["records"]
+        manifest, rows = _sample_matrix_and_rows()
 
         self.assertFalse(validate_matrix_fairness([])["comparable"])
         self.assertFalse(validate_matrix_fairness(rows[:1])["comparable"])
         self.assertFalse(validate_matrix_fairness(rows + [rows[0]])["comparable"])
         self.assertFalse(
-            validate_matrix_fairness([rows[0], {**rows[5], "contract_sha256": "MISMATCH"}])["comparable"]
+            validate_matrix_fairness([rows[0], {**rows[1], "contract_sha256": "MISMATCH"}])["comparable"]
         )
         # Missing cells relative to 60-cell declared manifest -> manifest_complete False.
         rep_vs_manifest = validate_matrix_fairness(rows, manifest=manifest)

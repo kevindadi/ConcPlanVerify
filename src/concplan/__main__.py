@@ -1,4 +1,4 @@
-"""Unified v5 command-line entry point for ConcPlanVerify (``python -m concplan``)."""
+"""Unified v8 command-line entry point for ConcPlanVerify (``python -m concplan``)."""
 
 from .cli import build_parser, main
 

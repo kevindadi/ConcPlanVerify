@@ -117,7 +117,7 @@ ConcPlanVerify/
 │   └── prompts/                    # Bundled prompt assets loaded via `importlib.resources`
 ├── examples/                       # NL-only concurrency benchmarks (each directory contains ONLY `spec.md`)
 ├── docs/
-│   ├── ARCHITECTURE.md             # Layer-by-layer v7 architecture
+│   ├── ARCHITECTURE.md             # Layer-by-layer v8 architecture
 │   ├── DEVELOPMENT.md              # Build, test, LLM protocol, and experiment reproduction guide
 │   └── REFINEMENT_SPEC.md          # Wire schemas, exit codes, and CLI/MCP reference
 └── tests/                          # Offline unit, planning, MCP, integration, SPN, and live DeepSeek E2E suites

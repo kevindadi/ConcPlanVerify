@@ -1,4 +1,4 @@
-"""v7 NL-Only Verified Plan Mode (`NL -> IntentContract -> SCIR + UniPN Proof -> plan.md`)."""
+"""v8 NL-Only Verified Plan Mode (`NL -> IntentContract -> SCIR + UniPN Proof -> plan.md`)."""
 
 from .diff import RequirementDiff, diff_intent_contracts
 from .models import (

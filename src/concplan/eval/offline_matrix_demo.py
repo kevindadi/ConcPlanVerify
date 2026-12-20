@@ -246,7 +246,7 @@ def main() -> int:
     ap.add_argument(
         "--out-dir",
         type=Path,
-        default=REPO_ROOT / "docs" / "review" / "r1_evidence" / "offline_matrix_demo",
+        default=REPO_ROOT / "results" / "offline_matrix_demo",
     )
     args = ap.parse_args()
     out = run_offline_matrix_demo(args.out_dir)

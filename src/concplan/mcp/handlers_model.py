@@ -1,4 +1,4 @@
-"""MCP tool handlers for v7 Verified Plan Mode, contracts, and SCIR/CIR verification."""
+"""MCP tool handlers for v8 Verified Plan Mode, contracts, and SCIR/CIR verification."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def _mcp_llm_from_args(args: dict[str, Any]) -> tuple[ModelConfig, Any]:
 
 
 def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
-    """Build v7 Plan Mode + contract + concurrency model MCP tools."""
+    """Build v8 Plan Mode + contract + concurrency model MCP tools."""
 
     def handle_toolchain_status(args: dict[str, Any]) -> dict[str, Any]:
         del args

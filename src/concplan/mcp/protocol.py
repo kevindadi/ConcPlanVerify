@@ -115,7 +115,7 @@ class McpServer:
         self,
         *,
         name: str = "concplan-mcp",
-        version: str = "0.5.0",
+        version: str = "0.8.0",
         instructions: str | None = None,
     ) -> None:
         self.name = name

@@ -1,1 +1,1 @@
-"""Bundled v4 prompt assets for ConcPlanVerify (`concplan`)."""
+"""Bundled v8 prompt assets for ConcPlanVerify (`concplan`)."""

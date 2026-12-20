@@ -1,4 +1,4 @@
-"""End-to-end verification pipeline (v7 NL-Only Verified Plan Mode + Loops A, B, and C)."""
+"""End-to-end verification pipeline (v8 NL-Only Verified Plan Mode + Loops A, B, and C)."""
 
 from __future__ import annotations
 

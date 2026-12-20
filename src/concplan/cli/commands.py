@@ -1,4 +1,4 @@
-"""CLI command execution dispatch for ``concplan`` (v7 NL-Only Verified Plan Mode)."""
+"""CLI command execution dispatch for ``concplan`` (v8 NL-Only Verified Plan Mode)."""
 
 from __future__ import annotations
 
@@ -204,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "replay":
             return _emit(client.replay(args.artifact))
 
-        # ---- v7 Verified Plan Mode ----
+        # ---- v8 Verified Plan Mode ----
         if args.command in ("plan", "revise"):
             model_cfg, llm_client = _build_model_and_client(args)
             fallback_script = _load_script_provider(args.script) if args.provider == "scripted" else None

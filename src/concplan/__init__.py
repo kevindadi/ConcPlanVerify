@@ -1,4 +1,4 @@
-"""ConcPlanVerify v7 — NL-Only Verified Plan Mode -> Formally Verified Safe Rust.
+"""ConcPlanVerify v8 — NL-Only Verified Plan Mode -> Formally Verified Safe Rust.
 
 Public entry points:
 - Concurrency Plan Mode: ``create_plan``, ``revise_plan``, ``approve_plan``, ``PlanBundle``
@@ -110,7 +110,10 @@ from .planning import (
     validate_plan_markdown,
 )
 
+__version__ = "0.8.0"
+
 __all__ = [
+    "__version__",
     "AssumptionItem",
     "AstHolePurityPlugin",
     "CandidateProvider",

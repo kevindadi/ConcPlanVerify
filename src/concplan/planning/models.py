@@ -1,4 +1,4 @@
-"""Data models for v7 NL-only Verified Plan Mode."""
+"""Data models for v8 NL-only Verified Plan Mode."""
 
 from __future__ import annotations
 

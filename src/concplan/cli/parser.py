@@ -1,4 +1,4 @@
-"""CLI argument parser definitions for ``concplan`` (v7 NL-Only Verified Plan Mode)."""
+"""CLI argument parser definitions for ``concplan`` (v8 NL-Only Verified Plan Mode)."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def add_provider_args(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="concplan",
-        description="ConcPlanVerify v7 CLI: NL-Only Verified Plan Mode, UniPN/ConcIR model checking, and Safe Rust verification",
+        description="ConcPlanVerify v8 CLI: NL-Only Verified Plan Mode, UniPN/ConcIR model checking, and Safe Rust verification",
     )
     parser.add_argument(
         "--binary",
@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout", type=float, default=60.0)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # ---- v7 Plan -> Revise -> Build orchestration commands ----
+    # ---- v8 Plan -> Revise -> Build orchestration commands ----
     p = sub.add_parser(
         "plan",
         help="run NL-Only Verified Plan Mode (NL -> IntentContract -> SCIR+UniPN -> plan.md) or revise a plan",

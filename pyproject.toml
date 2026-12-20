@@ -4,11 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "concplan"
-version = "0.5.0"
-description = "Traceable bi-level concurrency verification, MCP server, and LLM orchestration for ConcIR v5"
+version = "0.8.0"
+description = "End-to-end formally verified concurrency planning and stepwise Safe Rust refinement (ConcPlanVerify v8)"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["openai>=1.68,<3"]
+dependencies = []
+
+[project.optional-dependencies]
+legacy-openai = ["openai>=1.68,<3"]
 
 [project.scripts]
 concplan = "concplan.__main__:main"

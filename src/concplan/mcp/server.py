@@ -1,4 +1,4 @@
-"""ConcPlanVerify v7 MCP server assembly (tools, resources, and workflow prompts)."""
+"""ConcPlanVerify v8 MCP server assembly (tools, resources, and workflow prompts)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .. import __version__
 from ..core.env import load_dotenv
 from ..core.prompts import (
     anchor_synthesis_system_prompt,
@@ -21,7 +22,7 @@ from ..core.toolchain import REPO
 from .protocol import McpServer, PromptArgument, PromptSpec, ResourceSpec
 from .tools import McpWorkspace, register_concplan_tools
 
-SERVER_INSTRUCTIONS = """ConcPlanVerify v7 MCP server for NL-Only Verified Plan Mode and verified concurrent Rust.
+SERVER_INSTRUCTIONS = """ConcPlanVerify v8 MCP server for NL-Only Verified Plan Mode and verified concurrent Rust.
 
 Recommended workflow:
 1. Check binaries via `concplan_toolchain_status`.
@@ -43,7 +44,7 @@ def _register_resources(server: McpServer) -> None:
         ResourceSpec(
             uri="concplan://docs/readme",
             name="README.md",
-            description="ConcPlanVerify overview, v7 Plan Mode workflow, repository layout, and CLI/MCP quickstart.",
+            description="ConcPlanVerify overview, v8 Plan Mode workflow, repository layout, and CLI/MCP quickstart.",
             mime_type="text/markdown",
             reader=lambda: _read_repo_doc("README.md"),
         ),
@@ -208,7 +209,7 @@ def create_server(
     )
     server = McpServer(
         name="concplan-mcp",
-        version="0.7.0",
+        version=__version__,
         instructions=SERVER_INSTRUCTIONS,
     )
     register_concplan_tools(server, ws)
@@ -220,7 +221,7 @@ def create_server(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="concplan-mcp",
-        description="ConcPlanVerify v7 Model Context Protocol (MCP) stdio server",
+        description="ConcPlanVerify v8 Model Context Protocol (MCP) stdio server",
     )
     parser.add_argument(
         "--workdir",

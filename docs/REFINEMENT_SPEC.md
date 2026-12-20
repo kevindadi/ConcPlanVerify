@@ -61,7 +61,7 @@ Emitted by `LlmTraceRecorder` in both Plan directories (`<plan_dir>/llm_trace/`)
 
 ---
 
-## 3. MCP Surface (`concplan-mcp`, v0.7.0)
+## 3. MCP Surface (`concplan-mcp`, v0.8.0)
 
 - **Tools (17):**
   - Plan Mode: `concplan_plan`, `concplan_revise_plan`, `concplan_build_plan`
