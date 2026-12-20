@@ -97,18 +97,21 @@ flowchart LR
 
 ```text
 ConcPlanVerify/
-├── pyproject.toml                  # PEP 621 package (`concplan`, `concplan-mcp`, `src/` layout)
+├── pyproject.toml                  # PEP 621 zero-dependency package (`concplan`, `concplan-mcp`, `src/` layout)
 ├── scripts/
-│   └── run_experiment.py           # Reproducible multi-protocol experiment runner CLI
+│   ├── setup_dev.py                # Developer bootstrapper (submodules, Rust backends, editable install, health check)
+│   └── install_mcp.py              # MCP server installer & host configurator (+ optional Skill install & stdio verify)
+├── skills/
+│   └── concplan/SKILL.md           # Agent Skill guiding external hosts across the 14 zero-API-key MCP tools
 ├── backends/
 │   ├── unipn/                      # Unified Petri Net engine (`hln` colored nets, `por`, `temporal`, `refinement`)
 │   ├── concir/                     # 7-crate Rust workspace (`concir-backend` SSoT CLI)
 │   ├── spn/                        # Rust `rustc_driver` MIR Petri-net extractor
-│   └── third_party/                # Third-party analyzer submodules (`lockbud/`, `miri/`)
+│   └── third_party/                # Optional third-party analyzer submodules (`lockbud/`, `miri/`)
 ├── src/concplan/
 │   ├── planning/                   # v8 Verified Plan Mode (`SubtaskSpec T1..Tm`, `create_plan`, `revise_plan`, backtracking)
 │   ├── formalize/                  # Grounded entity schema + Rust SSoT contract validation & NL explanation
-│   ├── core/                       # Toolchain discovery, `ConcirClient`, LLM clients (DeepSeek/Qwen), `llm_trace.py`, prompts
+│   ├── core/                       # Toolchain discovery, `ConcirClient`, multi-protocol LLM clients, `llm_trace.py`, prompts
 │   ├── model_verify/               # SCIR normalization, `verify_model_candidate`, `triage.py`, deterministic repair
 │   ├── code_verify/                # `AstHolePurityPlugin` (O1), `O3DataGuardPlugin` (O3), `SpnMirRefinementPlugin` (O2 + symbol attribution)
 │   ├── pipeline/                   # `subtask_refiner.py`, `build_approved_plan`, `run_e2e_pipeline`, 6 NL-only examples, manifest
@@ -118,44 +121,49 @@ ConcPlanVerify/
 ├── examples/                       # NL-only concurrency benchmarks (each directory contains ONLY `spec.md`)
 ├── docs/
 │   ├── ARCHITECTURE.md             # Layer-by-layer v8 architecture
-│   ├── DEVELOPMENT.md              # Build, test, LLM protocol, and experiment reproduction guide
+│   ├── DEVELOPMENT.md              # Local build, test, LLM protocol, and MCP + Skill installation guide
+│   ├── MODEL_VERIFICATION_SEMANTICS.md # Sound bounded verification verdicts & conservative POR policy
 │   └── REFINEMENT_SPEC.md          # Wire schemas, exit codes, and CLI/MCP reference
-└── tests/                          # Offline unit, planning, MCP, integration, SPN, and live DeepSeek E2E suites
+└── tests/                          # Offline unit, planning, MCP, integration, SPN, and live LLM suites
 ```
 
-## Build Prerequisites
+## Quick Setup (Developer & MCP Delivery)
 
-0. **Initialize Git submodules (`unipn`, `concir`, `spn`, `lockbud`, `miri`):**
+### 1. Developer Bootstrap (`scripts/setup_dev.py`)
 
-   ```bash
-   git submodule update --init --recursive
-   ```
+```bash
+# Initializes core submodules (unipn, concir, spn), builds concir-backend & optional spn,
+# installs `concplan` in editable mode, and runs toolchain + MCP health checks:
+python scripts/setup_dev.py
+```
 
-1. **Python 3.10+ & Editable Install:**
+Or run the individual steps manually:
 
-   ```bash
-   python -m pip install -e .
-   ```
+```bash
+git submodule update --init -- backends/unipn backends/concir backends/spn
+python -m pip install -e .
+cargo build --release --manifest-path backends/concir/Cargo.toml --bin concir-backend
+cargo build --release --manifest-path backends/spn/Cargo.toml   # optional: O2 MIR refinement
+```
 
-2. **Build `concir-backend` (7-crate workspace):**
+### 2. Deliver as MCP + Agent Skill (`scripts/install_mcp.py`)
 
-   ```bash
-   cargo build --release --manifest-path backends/concir/Cargo.toml --bin concir-backend
-   ```
+When used as an MCP backend by an external coding agent (Claude Code, Cursor, Codex, Antigravity, etc.), the **14 deterministic formal-verification and codegen tools require zero extra LLM API keys** — the host agent itself drives planning and hole filling using [`skills/concplan/SKILL.md`](skills/concplan/SKILL.md).
 
-3. **Build `spn` (MIR Petri-net analyzer for `O2` refinement):**
+```bash
+# Preview MCP config & run live JSON-RPC stdio handshake self-test
+python scripts/install_mcp.py
 
-   ```bash
-   cargo build --release --manifest-path backends/spn/Cargo.toml
-   ```
+# Register into a supported host and install the companion Agent Skill
+python scripts/install_mcp.py --client claude --scope user --apply --install-skill
+python scripts/install_mcp.py --client cursor --scope user --apply --install-skill
+python scripts/install_mcp.py --client codex --apply --install-skill
+python scripts/install_mcp.py --client antigravity --apply --install-skill
+```
 
-4. **Configure DeepSeek API key in `.env` at repository root:**
+### 3. Optional `.env` (Only for Standalone CLI `plan` / `revise` / `build`)
 
-   ```env
-   DEEPSEEK_APIKEY=sk-...
-   ```
-
-   (`DEEPSEEK_API_KEY` and `DEEPSEEK_APIKEY` are both accepted automatically.)
+If calling LLM APIs directly from the standalone `concplan` CLI, copy [`.env.example`](.env.example) to `.env` at repository root and set your provider credentials (e.g., `DEEPSEEK_API_KEY` or `CONCPLAN_BASE_URL` / `CONCPLAN_API_KEY`).
 
 ## CLI Usage
 
@@ -218,12 +226,11 @@ Rust backend tests:
 cargo test --manifest-path backends/concir/Cargo.toml
 ```
 
-To reproduce multi-protocol experiments, use [`scripts/run_experiment.py`](scripts/run_experiment.py) (see [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for `.env` setup, protocol options, timeouts, and resume flags).
-
-`tests/test_live_deepseek_plan.py` runs end-to-end live DeepSeek + `concir-backend` + `spn` Plan/Revise/Stepwise-Build verification across all 6 NL benchmarks when `DEEPSEEK_API_KEY` or `DEEPSEEK_APIKEY` is configured in `.env`.
+`tests/test_live_deepseek_plan.py` runs end-to-end live DeepSeek + `concir-backend` + `spn` Plan/Revise/Stepwise-Build verification across all 6 NL benchmarks when `CONCPLAN_RUN_LIVE_LLM_TESTS=1` and `DEEPSEEK_API_KEY` (or `DEEPSEEK_APIKEY`) is configured in `.env`.
 
 ## Further Reading
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Layer-by-layer architecture across `UniPN`, `ConcIR`, `SPN`, and Python Verified Plan Mode.
-- [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — Submodule/backend builds, `.env` hygiene, multi-protocol LLM configuration, and experiment reproduction.
+- [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — Submodule/backend builds, `.env` hygiene, multi-protocol LLM configuration, and MCP + Skill installation.
+- [`docs/MODEL_VERIFICATION_SEMANTICS.md`](docs/MODEL_VERIFICATION_SEMANTICS.md) — Sound bounded verification verdicts and conservative POR rules.
 - [`docs/REFINEMENT_SPEC.md`](docs/REFINEMENT_SPEC.md) — Schemas, CLI exit codes, and MCP wire contracts.

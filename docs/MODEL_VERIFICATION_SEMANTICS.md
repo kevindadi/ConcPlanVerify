@@ -1,4 +1,4 @@
-# ConcPlanVerify Bounded Model-Checking Semantics & POR Policy (v8 R1)
+# ConcPlanVerify Bounded Model-Checking Semantics & POR Policy (v8)
 
 This document defines the sound bounded verification verdicts implemented in `concir-engine` (`graph.rs`, `por.rs`) and `concir-verify` (`model_check/{mod.rs,properties.rs,diagnostics.rs}`).
 

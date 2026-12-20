@@ -17,13 +17,76 @@ from concplan.code_verify.verifier import StaticVerificationReport
 from concplan.core.concir_client import ConcirClient
 from concplan.core.providers import ScriptedProvider
 from concplan.core.toolchain import find_spn
-from concplan.eval.offline_runner import _task_fixtures
 from concplan.pipeline.e2e import build_approved_plan, run_e2e_pipeline
 from concplan.planning import PlanBundle, approve_plan, create_plan, diff_intent_contracts, revise_plan
 from tests._helpers import real_binary
 from tests.test_planning_workflow import _sample_intent_json, _sample_scir, _valid_plan_md
 from tests.test_r2_dynamic_conformance import R2DynamicConformanceTests
 from tests.test_r2_impl_refinement import _export_real_spn_impl_net, _split_lock_model_and_net
+
+
+def _sample_lock_order_intent_raw() -> dict:
+    contract = {
+        "name": "task_lock_order",
+        "properties": [
+            {"id": "G1", "kind": "deadlock_free", "req": ["G1"]},
+            {
+                "id": "G2",
+                "kind": "always_reachable",
+                "goal": {"kind": "function_completed", "function": "main::w1"},
+                "non_vacuous": True,
+                "req": ["G2"],
+            },
+            {
+                "id": "G3",
+                "kind": "before_completion",
+                "witness": {"kind": "holds_all", "function": "main::w1", "resources": ["main::a", "main::b"]},
+                "completion": {"kind": "function_completed", "function": "main::w1"},
+                "req": ["G3"],
+            },
+            {
+                "id": "G4",
+                "kind": "before_completion",
+                "witness": {"kind": "holds_all", "function": "main::w2", "resources": ["main::a", "main::b"]},
+                "completion": {"kind": "function_completed", "function": "main::w2"},
+                "req": ["G4"],
+            },
+        ],
+    }
+    return {
+        "title": "Two-worker ordered joint transfer",
+        "summary": "Workers w1 and w2 each acquire mutexes a and b simultaneously before completion without deadlock.",
+        "goals": [
+            {"id": "G1", "category": "safety", "verifiable": True, "description": "Deadlock-free execution"},
+            {"id": "G2", "category": "liveness", "verifiable": True, "description": "w1 always reaches completion"},
+            {"id": "G3", "category": "safety", "verifiable": True, "description": "w1 acquires a and b jointly before completion"},
+            {"id": "G4", "category": "safety", "verifiable": True, "description": "w2 acquires a and b jointly before completion"},
+        ],
+        "assumptions": [
+            {"id": "A1", "dimension": "threads", "assumption": "Two bounded workers w1 and w2", "kind": "verification_bound"},
+        ],
+        "scope": {"out_of_scope": [], "assumptions": ["Two workers w1 and w2"]},
+        "entities": {
+            "roles": ["main::w1", "main::w2"],
+            "resources": ["main::a", "main::b"],
+            "resource_specs": [
+                {"name": "main::a", "kind": "Mutex", "mode": "Sync"},
+                {"name": "main::b", "kind": "Mutex", "mode": "Sync"},
+            ],
+            "domain_types": [],
+        },
+        "subtasks": [
+            {"id": "T1", "name": "w1", "kind": "concurrent_role", "title": "Worker 1", "module": "main", "target_functions": ["main::w1"], "goals": ["G1", "G2", "G3"]},
+            {"id": "T2", "name": "w2", "kind": "concurrent_role", "title": "Worker 2", "module": "main", "target_functions": ["main::w2"], "goals": ["G1", "G4"]},
+        ],
+        "requirement_mappings": [
+            {"clause_id": "G1", "contract_property_id": "G1", "scir_targets": ["main::w1", "main::w2"]},
+            {"clause_id": "G2", "contract_property_id": "G2", "scir_targets": ["main::w1"]},
+            {"clause_id": "G3", "contract_property_id": "G3", "scir_targets": ["main::w1"]},
+            {"clause_id": "G4", "contract_property_id": "G4", "scir_targets": ["main::w2"]},
+        ],
+        "contract": contract,
+    }
 
 
 class R3PlanImplAndDynamicGateTests(unittest.TestCase):
@@ -43,7 +106,7 @@ class R3PlanImplAndDynamicGateTests(unittest.TestCase):
         self.assertFalse(d_nv.preserves_requirements)
 
         # Explicitly false non_vacuous vs omitted (defaults to False for raw ctl/ltl, True for always_reachable).
-        t = copy.deepcopy(_task_fixtures()[0]["intent_raw"])
+        t = _sample_lock_order_intent_raw()
         swap_mod = copy.deepcopy(t)
         swap_mod["entities"]["roles"][1] = "other::w2"
         swap_mod["subtasks"][1].update(module="other", target_functions=["other::w2"])

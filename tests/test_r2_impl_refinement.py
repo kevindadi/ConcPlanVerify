@@ -12,22 +12,58 @@ from pathlib import Path
 from concplan.code_verify.verifier import StaticVerificationReport, aggregate_statuses
 from concplan.core.concir_client import ConcirClient
 from concplan.core.toolchain import find_concir_backend, find_spn
-from concplan.eval.offline_matrix_demo import _fixture_specs
 from tests._helpers import real_binary
 
 
 def _split_lock_model_and_net() -> tuple[dict, dict]:
-    _, _, spec, _ = _fixture_specs()[0]
-    spec["modules"][0]["functions"][1]["body"] = [
-        {"sid": "s1", "kind": "mutex_lock", "resource": "a"},
-        {"sid": "s2", "kind": "mutex_unlock", "resource": "a"},
-        {"sid": "s3", "kind": "return"},
-    ]
-    spec["modules"][0]["functions"][2]["body"] = [
-        {"sid": "s1", "kind": "mutex_lock", "resource": "b"},
-        {"sid": "s2", "kind": "mutex_unlock", "resource": "b"},
-        {"sid": "s3", "kind": "return"},
-    ]
+    spec = {
+        "program": "demo_account_transfer",
+        "version": "4.0.0",
+        "entry": "main::main",
+        "modules": [
+            {
+                "name": "main",
+                "provides": {"resources": ["a", "b"], "functions": ["main", "w1", "w2"]},
+                "requires": {"resources": [], "functions": []},
+                "resources": [
+                    {"name": "a", "kind": "sync", "type": "Mutex", "mode": "Sync"},
+                    {"name": "b", "kind": "sync", "type": "Mutex", "mode": "Sync"},
+                ],
+                "protection": [],
+                "functions": [
+                    {
+                        "name": "main",
+                        "kind": "normal",
+                        "body": [
+                            {"sid": "s1", "kind": "spawn", "handle": "h1", "func": "w1"},
+                            {"sid": "s2", "kind": "spawn", "handle": "h2", "func": "w2"},
+                            {"sid": "s3", "kind": "join", "handle": "h1"},
+                            {"sid": "s4", "kind": "join", "handle": "h2"},
+                            {"sid": "s5", "kind": "return"},
+                        ],
+                    },
+                    {
+                        "name": "w1",
+                        "kind": "normal",
+                        "body": [
+                            {"sid": "s1", "kind": "mutex_lock", "resource": "a"},
+                            {"sid": "s2", "kind": "mutex_unlock", "resource": "a"},
+                            {"sid": "s3", "kind": "return"},
+                        ],
+                    },
+                    {
+                        "name": "w2",
+                        "kind": "normal",
+                        "body": [
+                            {"sid": "s1", "kind": "mutex_lock", "resource": "b"},
+                            {"sid": "s2", "kind": "mutex_unlock", "resource": "b"},
+                            {"sid": "s3", "kind": "return"},
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
     net = {
         "schema": "concir-impl-net/1",
         "states": [

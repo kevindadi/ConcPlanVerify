@@ -1,4 +1,4 @@
-"""Offline tests for Responses/Anthropic/ChatCompletions clients, secret redaction, and remote_runner."""
+"""Offline tests for stdlib Responses/Anthropic/ChatCompletions LLM clients and secret redaction."""
 
 from __future__ import annotations
 
@@ -20,13 +20,6 @@ from concplan.core.llm import (
 )
 from concplan.core.llm_trace import LlmTraceRecorder
 from concplan.core.models import ModelConfig
-from concplan.eval.remote_runner import (
-    RemoteExperimentConfig,
-    RemoteModelSpec,
-    RetryConfig,
-    TimeoutConfig,
-    run_experiment,
-)
 
 
 class _MockGatewayState:
@@ -210,7 +203,7 @@ def _start_mock_server(state: _MockGatewayState) -> tuple[ThreadingHTTPServer, s
     return srv, f"http://127.0.0.1:{port}"
 
 
-class TestLlmProtocolsAndRemoteRunner(unittest.TestCase):
+class TestLlmProtocols(unittest.TestCase):
     def setUp(self) -> None:
         self._saved_env = dict(os.environ)
         self.state = _MockGatewayState()
@@ -383,98 +376,6 @@ class TestLlmProtocolsAndRemoteRunner(unittest.TestCase):
             raw_json = Path(entry.json_path).read_text(encoding="utf-8")
             self.assertNotIn(self.secret_key, raw_json)
         self.assertNotIn(self.secret_key, redact_secrets(f"x-api-key: {self.secret_key}"))
-
-    def test_remote_runner_dry_run_preflight_execute_timeout_resume_and_retry(self) -> None:
-        cfg = RemoteExperimentConfig(
-            base_url_env="TEST_GATEWAY_URL",
-            api_key_env="TEST_GATEWAY_KEY",
-            models=(
-                RemoteModelSpec(alias="m_resp", model_id_env="TEST_MODEL_RESP", provider="responses"),
-                RemoteModelSpec(alias="m_ant", model_id_env="TEST_MODEL_ANT", provider="anthropic", auth_mode="x-api-key"),
-            ),
-            task_suite="r4_fixtures",
-            task_ids=("task_lock_order",),
-            arms=("A0_direct_gen",),
-            reps=1,
-            min_free_disk_gb=0.01,
-            timeouts=TimeoutConfig(request_timeout_s=5.0, total_request_timeout_s=8.0, cell_timeout_s=15.0),
-            retries=RetryConfig(max_retries=1, backoff_base_s=0.0, backoff_max_s=0.0),
-            data_source_kind="offline_mock_http_test",
-        )
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            # 1. Dry-run
-            s_dry = run_experiment(cfg, out_dir=root / "dry", run_id="dry1", dry_run=True)
-            self.assertEqual(s_dry["status"], "dry_run")
-            self.assertEqual(s_dry["planned_cells"], 2)
-            self.assertTrue((root / "dry" / "matrix_manifest.json").is_file())
-            self.assertNotIn(self.secret_key, (root / "dry" / "events.jsonl").read_text(encoding="utf-8"))
-
-            # 2. Preflight with model pings
-            s_pf = run_experiment(cfg, out_dir=root / "pf", run_id="pf1", preflight_only=True)
-            self.assertEqual(s_pf["status"], "preflight_ok")
-            pf_json = json.loads((root / "pf" / "preflight.json").read_text(encoding="utf-8"))
-            self.assertTrue(pf_json["model_probes"]["m_resp"]["ok"])
-            self.assertTrue(pf_json["model_probes"]["m_ant"]["ok"])
-
-            # 3. Real isolated subprocess run across both protocols
-            run_dir = root / "run1"
-            s_run = run_experiment(cfg, out_dir=run_dir, run_id="run1")
-            self.assertEqual(s_run["status"], "completed")
-            self.assertEqual(s_run["completed_cells"], 2)
-            self.assertTrue((run_dir / "results.jsonl").is_file())
-            rows = [json.loads(ln) for ln in (run_dir / "results.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
-            self.assertEqual(len(rows), 2)
-            for row in rows:
-                self.assertEqual(row["evaluator_status"], "pass")
-                self.assertEqual(row["clause_rf"], 1.0)
-            self.assertNotIn(self.secret_key, (run_dir / "run.log").read_text(encoding="utf-8"))
-            self.assertNotIn(self.secret_key, (run_dir / "events.jsonl").read_text(encoding="utf-8"))
-
-            # 4. Resume skips already completed cells (zero new HTTP requests).
-            prev_reqs = len(self.state.requests)
-            s_res = run_experiment(cfg, out_dir=run_dir, run_id="run1", resume=True)
-            self.assertEqual(s_res["skipped_resumed"], 2)
-            self.assertEqual(len(self.state.requests), prev_reqs)
-
-            # 5. Per-cell timeout cleanly kills hung worker, then --resume --retry-failed recovers.
-            cfg_to = RemoteExperimentConfig(
-                base_url_env="TEST_GATEWAY_URL",
-                api_key_env="TEST_GATEWAY_KEY",
-                models=(RemoteModelSpec(alias="m_resp", model_id_env="TEST_MODEL_RESP", provider="responses"),),
-                task_suite="r4_fixtures",
-                task_ids=("task_lock_order",),
-                arms=("A0_direct_gen",),
-                reps=1,
-                min_free_disk_gb=0.01,
-                timeouts=TimeoutConfig(request_timeout_s=10.0, total_request_timeout_s=10.0, cell_timeout_s=1.2),
-                retries=RetryConfig(max_retries=0, backoff_base_s=0.0, backoff_max_s=0.0),
-                data_source_kind="offline_mock_http_test",
-            )
-            self.state.slow_sleep_s = 5.0
-            to_dir = root / "to_run"
-            s_to = run_experiment(cfg_to, out_dir=to_dir, run_id="to1")
-            self.assertEqual(s_to["timeout_cells"], 1)
-            self.state.slow_sleep_s = 0.0
-
-            cfg_rec = RemoteExperimentConfig(
-                base_url_env="TEST_GATEWAY_URL",
-                api_key_env="TEST_GATEWAY_KEY",
-                models=(RemoteModelSpec(alias="m_resp", model_id_env="TEST_MODEL_RESP", provider="responses"),),
-                task_suite="r4_fixtures",
-                task_ids=("task_lock_order",),
-                arms=("A0_direct_gen",),
-                reps=1,
-                min_free_disk_gb=0.01,
-                timeouts=TimeoutConfig(request_timeout_s=5.0, total_request_timeout_s=8.0, cell_timeout_s=15.0),
-                retries=RetryConfig(max_retries=0, backoff_base_s=0.0, backoff_max_s=0.0),
-                data_source_kind="offline_mock_http_test",
-            )
-            s_rec = run_experiment(cfg_rec, out_dir=to_dir, run_id="to1", resume=True, retry_failed=True)
-            self.assertEqual(s_rec["timeout_cells"], 0)
-            self.assertEqual(s_rec["error_cells"], 0)
-            self.assertEqual(s_rec["completed_cells"], 1)
-
 
 if __name__ == "__main__":
     unittest.main()

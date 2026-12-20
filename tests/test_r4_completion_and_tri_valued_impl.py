@@ -1,4 +1,4 @@
-"""R4 P0-1 regression tests: CIR/Rust completion semantics, real Rust task_lock_order contrast, and tri-valued ImplNet."""
+"""R4 P0-1 regression tests: CIR/Rust completion semantics and tri-valued ImplNet."""
 
 from __future__ import annotations
 
@@ -8,9 +8,7 @@ import unittest
 from pathlib import Path
 
 from concplan.core.concir_client import ConcirClient
-from concplan.core.toolchain import find_concir_backend, find_spn
-from concplan.eval.frozen_evaluator import FrozenEvaluationSpec
-from concplan.eval.offline_runner import _task_fixtures, run_rust_task_lock_order_contrast
+from concplan.core.toolchain import find_concir_backend
 
 
 def _minimal_spec() -> dict:
@@ -78,78 +76,10 @@ class TestR4CompletionAndTriValuedImpl(unittest.TestCase):
             raise unittest.SkipTest("concir-backend binary unavailable")
         cls._tmp = tempfile.TemporaryDirectory()
         cls.client = ConcirClient(binary, workdir=Path(cls._tmp.name) / "calls")
-        cls.spn = find_spn()
 
     @classmethod
     def tearDownClass(cls) -> None:
         cls._tmp.cleanup()
-
-    def test_real_rust_task_lock_order_contrast_all_variants(self) -> None:
-        if self.spn is None:
-            self.skipTest("spn binary unavailable")
-        with tempfile.TemporaryDirectory() as td:
-            out = run_rust_task_lock_order_contrast(
-                client=self.client,
-                spn_binary=self.spn,
-                out_dir=Path(td),
-            )
-        vs = out["variants"]
-
-        both = vs["both"]
-        self.assertEqual(both["rc"], 1.0)
-        self.assertEqual(both["rf"], 1.0)
-        self.assertEqual(
-            both["clause_statuses"],
-            {"G1": "pass", "G2": "pass", "G3": "pass", "G4": "pass"},
-        )
-        self.assertEqual(
-            both["extraction_completeness"]["completion_semantics"],
-            "return_transition_and_end_place/1",
-        )
-        g2_ob = _obs_by_id(both["refinement_report"])["G2"]
-        self.assertEqual(g2_ob["status"], "pass")
-        self.assertIsNotNone(g2_ob["backward_reachable_product_states"])
-        self.assertEqual(
-            g2_ob["backward_reachable_product_states"],
-            g2_ob["total_product_states"],
-        )
-        self.assertIn("backward_bfs", g2_ob["evidence_ref"])
-        self.assertNotEqual(g2_ob["evidence_ref"], "impl_states")
-        self.assertTrue(len(g2_ob["witness_states"]) > 0)
-        # Separated outputs present alongside legacy top-level keys.
-        self.assertIn("clause_evaluation", both)
-        self.assertIn("refinement_simulation", both)
-        self.assertIn("extraction_completeness", both)
-
-        early = vs["early_unlock_w1"]
-        self.assertEqual(early["rf"], 0.75)
-        self.assertEqual(
-            early["clause_statuses"],
-            {"G1": "pass", "G2": "pass", "G3": "fail", "G4": "pass"},
-        )
-
-        missing_w2 = vs["missing_w2"]
-        self.assertEqual(missing_w2["rf"], 0.75)
-        self.assertEqual(
-            missing_w2["clause_statuses"],
-            {"G1": "pass", "G2": "pass", "G3": "pass", "G4": "fail"},
-        )
-
-        empty = vs["empty_workers"]
-        self.assertEqual(empty["rf"], 0.5)
-        self.assertEqual(
-            empty["clause_statuses"],
-            {"G1": "pass", "G2": "pass", "G3": "fail", "G4": "fail"},
-        )
-
-        unspawned = vs["unspawned_w1"]
-        self.assertEqual(unspawned["clause_statuses"]["G2"], "fail")
-        self.assertEqual(unspawned["clause_statuses"]["G3"], "fail")
-        self.assertEqual(unspawned["clause_statuses"]["G1"], "pass")
-        self.assertEqual(unspawned["clause_statuses"]["G4"], "pass")
-        g2_fail = _obs_by_id(unspawned["refinement_report"])["G2"]
-        self.assertTrue(len(g2_fail["counterexample_states"]) > 0)
-        self.assertIn("counterexample_path", g2_fail["evidence_ref"])
 
     def test_ef_true_ag_ef_false_not_weakened(self) -> None:
         # Branch 0->1 completes w1; branch 0->2 terminates without ever completing w1.
