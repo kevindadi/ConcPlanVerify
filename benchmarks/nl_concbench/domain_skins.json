@@ -1,0 +1,110 @@
+{
+  "schema_version": "nl-concbench-skins/1",
+  "description": "Pure declarative domain-transfer vocabularies for deterministic anti-contamination identifier & narrative re-skinning. Contains zero code.",
+  "skins": [
+    {
+      "theme_id": "orbital_telemetry",
+      "domain_story": "low-earth-orbit satellite downlink frame buffer & transponder scheduler",
+      "struct_noun": "DownlinkBuffer",
+      "bucket_a": "primary_frames",
+      "bucket_b": "replay_frames",
+      "capacity_noun": "frame_ceiling",
+      "epoch_noun": "orbit_seq",
+      "unit_noun": "frames",
+      "shard_x": "ka_band_bus",
+      "shard_y": "x_band_bus",
+      "shard_z": "s_band_bus"
+    },
+    {
+      "theme_id": "coldchain_vault",
+      "domain_story": "pharmaceutical cryo-warehouse thermal bay quota controller",
+      "struct_noun": "CryoBayQuota",
+      "bucket_a": "chilled_pallets",
+      "bucket_b": "frozen_pallets",
+      "capacity_noun": "bay_ceiling",
+      "epoch_noun": "audit_tick",
+      "unit_noun": "pallets",
+      "shard_x": "north_cryo_bay",
+      "shard_y": "south_cryo_bay",
+      "shard_z": "staging_airlock"
+    },
+    {
+      "theme_id": "gpu_vram_arena",
+      "domain_story": "distributed ML cluster GPU HBM page lease scheduler",
+      "struct_noun": "VramShardLedger",
+      "bucket_a": "kv_cache_pages",
+      "bucket_b": "weight_pages",
+      "capacity_noun": "hbm_cap",
+      "epoch_noun": "lease_gen",
+      "unit_noun": "pages",
+      "shard_x": "gpu_rank_zero",
+      "shard_y": "gpu_rank_one",
+      "shard_z": "gpu_rank_two"
+    },
+    {
+      "theme_id": "triage_ward",
+      "domain_story": "hospital emergency ward bed routing and isolation capacity deck",
+      "struct_noun": "WardCapacityDeck",
+      "bucket_a": "acute_beds",
+      "bucket_b": "stepdown_beds",
+      "capacity_noun": "wing_max",
+      "epoch_noun": "shift_epoch",
+      "unit_noun": "beds",
+      "shard_x": "east_triage_wing",
+      "shard_y": "west_triage_wing",
+      "shard_z": "trauma_annex"
+    },
+    {
+      "theme_id": "grid_substation",
+      "domain_story": "microgrid battery substation megawatt feeder dispatcher",
+      "struct_noun": "SubstationCell",
+      "bucket_a": "inverter_kw",
+      "bucket_b": "reserve_kw",
+      "capacity_noun": "bus_rating_kw",
+      "epoch_noun": "dispatch_cycle",
+      "unit_noun": "kilowatts",
+      "shard_x": "feeder_west",
+      "shard_y": "feeder_east",
+      "shard_z": "tie_breaker"
+    },
+    {
+      "theme_id": "drone_corridor",
+      "domain_story": "urban UAV logistics airspace corridor slot arbitrator",
+      "struct_noun": "CorridorSlotTable",
+      "bucket_a": "express_slots",
+      "bucket_b": "cargo_slots",
+      "capacity_noun": "sector_cap",
+      "epoch_noun": "radar_epoch",
+      "unit_noun": "slots",
+      "shard_x": "corridor_high",
+      "shard_y": "corridor_low",
+      "shard_z": "vertiport_pad"
+    },
+    {
+      "theme_id": "fab_wafer_lot",
+      "domain_story": "semiconductor cleanroom lithography wafer lot coordinator",
+      "struct_noun": "CleanroomLotState",
+      "bucket_a": "litho_wafers",
+      "bucket_b": "etch_wafers",
+      "capacity_noun": "cassette_max",
+      "epoch_noun": "lot_rev",
+      "unit_noun": "wafers",
+      "shard_x": "chamber_euv",
+      "shard_y": "chamber_etch",
+      "shard_z": "load_port"
+    },
+    {
+      "theme_id": "maritime_berth",
+      "domain_story": "automated container port berth crane TEU quota balancer",
+      "struct_noun": "BerthCraneQuota",
+      "bucket_a": "quay_teus",
+      "bucket_b": "yard_teus",
+      "capacity_noun": "berth_limit",
+      "epoch_noun": "tide_seq",
+      "unit_noun": "TEUs",
+      "shard_x": "quay_inner",
+      "shard_y": "quay_outer",
+      "shard_z": "rail_spur"
+    }
+  ]
+}

@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NL-ConcBench Specification Task Schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "pattern",
+    "scenario",
+    "difficulty",
+    "primitives",
+    "natural_language_spec",
+    "crate_constraints",
+    "interface_contract",
+    "formal_contract",
+    "behavioral_constraints",
+    "structural_constraints"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "nl-concbench/1" },
+    "id": { "type": "string", "pattern": "^[0-9]{2}_[a-z0-9_]+$" },
+    "pattern": { "type": "string", "minLength": 3 },
+    "scenario": { "type": "string", "minLength": 5 },
+    "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+    "primitives": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" }
+    },
+    "natural_language_spec": { "type": "string", "minLength": 60 },
+    "crate_constraints": {
+      "type": "object",
+      "required": ["edition", "forbid_unsafe", "external_dependencies", "crate_layout"],
+      "additionalProperties": false,
+      "properties": {
+        "edition": { "type": "string" },
+        "forbid_unsafe": { "const": true },
+        "external_dependencies": { "type": "array", "maxItems": 0 },
+        "crate_layout": { "const": "single_binary_src_main_rs" }
+      }
+    },
+    "interface_contract": {
+      "type": "object",
+      "required": ["structs", "enums", "functions", "main_obligation"],
+      "additionalProperties": false,
+      "properties": {
+        "structs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "fields"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "type"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": { "type": "string" },
+                    "type": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "enums": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "variants"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "variants": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string" }
+              }
+            }
+          }
+        },
+        "functions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "params", "returns", "role"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "params": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "type"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": { "type": "string" },
+                    "type": { "type": "string" }
+                  }
+                }
+              },
+              "returns": { "type": "string" },
+              "role": { "type": "string" }
+            }
+          }
+        },
+        "main_obligation": { "type": "string" }
+      }
+    },
+    "formal_contract": {
+      "type": "object",
+      "required": ["require_init", "protocol_obligations", "domain_contract"],
+      "additionalProperties": false,
+      "properties": {
+        "require_init": { "type": "boolean" },
+        "protocol_obligations": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "domain_contract": {
+          "type": ["object", "null"]
+        }
+      }
+    },
+    "behavioral_constraints": {
+      "type": "object",
+      "required": ["oracle_kind", "parameters", "properties"],
+      "additionalProperties": false,
+      "properties": {
+        "oracle_kind": { "type": "string" },
+        "parameters": { "type": "object" },
+        "properties": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "structural_constraints": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["kind", "pattern"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["must_contain", "must_not_contain", "min_occurrences"] },
+          "pattern": { "type": "string" },
+          "min": { "type": "integer", "minimum": 1 },
+          "rationale": { "type": "string" }
+        }
+      }
+    }
+  }
+}

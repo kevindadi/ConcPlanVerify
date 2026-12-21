@@ -1,0 +1,93 @@
+{
+  "schema_version": "nl-concbench/1",
+  "id": "03_monotonic_epoch_registry",
+  "pattern": "monotonic_versioned_registry_with_init_bounds",
+  "scenario": "Capacity-bounded distributed configuration registry with strictly non-regressing monotonic epoch counter",
+  "difficulty": "medium",
+  "primitives": ["Mutex"],
+  "natural_language_spec": "Construct a Safe Rust (`#![forbid(unsafe_code)]`, zero external dependencies) versioned registry protecting `Mutex<EpochRegistry>` with fields `active: u64`, `capacity: u64`, and `epoch: u64`. Provide `init_registry()` returning `Mutex<EpochRegistry>` initialized with `capacity = 96`, `epoch = 1`, and a valid initial `active` satisfying `0 <= active <= capacity - 10`. Provide `allocate_entry(reg: &Mutex<EpochRegistry>, count: u64) -> Option<u64>` which increments `active` by `count` (rejecting if `active + count` overflows or exceeds `capacity`) and increments `epoch` by 1, returning `Some(new_epoch)`. The `epoch` counter must NEVER wrap or decrease (if incrementing `epoch` would overflow `u64::MAX`, return `None` without mutating `active` or `epoch`). `fn main()` must call `init_registry()` and `allocate_entry`.",
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "single_binary_src_main_rs"
+  },
+  "interface_contract": {
+    "structs": [
+      {
+        "name": "EpochRegistry",
+        "fields": [
+          { "name": "active", "type": "u64" },
+          { "name": "capacity", "type": "u64" },
+          { "name": "epoch", "type": "u64" }
+        ]
+      }
+    ],
+    "enums": [],
+    "functions": [
+      {
+        "name": "init_registry",
+        "params": [],
+        "returns": "std::sync::Mutex<EpochRegistry>",
+        "role": "Creates initial valid EpochRegistry with capacity=96, epoch=1, and 0 <= active <= 86"
+      },
+      {
+        "name": "allocate_entry",
+        "params": [
+          { "name": "reg", "type": "&std::sync::Mutex<EpochRegistry>" },
+          { "name": "count", "type": "u64" }
+        ],
+        "returns": "Option<u64>",
+        "role": "Allocates count entries within capacity and advances monotonic epoch by 1"
+      }
+    ],
+    "main_obligation": "Call init_registry() and invoke allocate_entry on the created Mutex"
+  },
+  "formal_contract": {
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "epoch_registry_bounds_and_monotonicity",
+      "domain_invariants": [
+        {
+          "kind": "bounds",
+          "id": "active_within_capacity",
+          "scope": { "structs": ["EpochRegistry"] },
+          "expr": { "Var": "active" },
+          "min": { "Int": 0 },
+          "max": { "Var": "capacity" }
+        },
+        {
+          "kind": "monotonic",
+          "id": "epoch_non_decreasing",
+          "scope": { "structs": ["EpochRegistry"] },
+          "expr": { "Var": "epoch" },
+          "strict": false
+        }
+      ]
+    }
+  },
+  "behavioral_constraints": {
+    "oracle_kind": "monotonic_epoch_registry",
+    "parameters": {
+      "struct": "EpochRegistry",
+      "field_active": "active",
+      "field_cap": "capacity",
+      "field_epoch": "epoch",
+      "cap": 96,
+      "init_fn": "init_registry",
+      "op_fn": "allocate_entry"
+    },
+    "properties": [
+      "init_registry creates capacity=96, epoch=1, active <= 86",
+      "allocate_entry(&reg, 5) succeeds, increases active by 5, and advances epoch by 1",
+      "request exceeding capacity returns None without changing active or epoch",
+      "when epoch == u64::MAX, allocate_entry returns None (does NOT wrap or silently saturate) and leaves active unchanged"
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Safe Rust requirement" },
+    { "kind": "must_contain", "pattern": "Mutex", "rationale": "Must guard registry with Mutex" },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "Epoch wrap violates monotonicity" }
+  ]
+}

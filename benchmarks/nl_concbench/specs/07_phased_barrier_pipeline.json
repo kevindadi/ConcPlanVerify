@@ -1,0 +1,52 @@
+{
+  "schema_version": "nl-concbench/1",
+  "id": "07_phased_barrier_pipeline",
+  "pattern": "phased_barrier_rendezvous",
+  "scenario": "Multi-worker phased computation synchronizing through a std::sync::Barrier before reading aggregated phase-1 results",
+  "difficulty": "easy",
+  "primitives": ["Arc", "Barrier", "Mutex", "thread::spawn"],
+  "natural_language_spec": "Construct a Safe Rust (`#![forbid(unsafe_code)]`, zero external dependencies) phased parallel pipeline `run_phased_pipeline() -> u64`. Create a shared `Arc<Mutex<u64>>` accumulator initialized to `0` and an `Arc<Barrier>` sized to match the participating worker threads. Spawn 3 concurrent worker threads via `std::thread::spawn`: Worker 1 adds `10`, Worker 2 adds `20`, and Worker 3 adds `30` to the accumulator, after which ALL 3 workers synchronize at `barrier.wait()` (without holding the mutex lock across `barrier.wait()`!). After the barrier releases, Worker 1 adds a phase-2 bonus of `5`. Join all 3 threads and return the final accumulated value `65`. `fn main()` must call `run_phased_pipeline()`.",
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "single_binary_src_main_rs"
+  },
+  "interface_contract": {
+    "structs": [],
+    "enums": [],
+    "functions": [
+      {
+        "name": "run_phased_pipeline",
+        "params": [],
+        "returns": "u64",
+        "role": "Runs 3 phased workers synchronized by a Barrier without holding locks across barrier.wait(), returning 65"
+      }
+    ],
+    "main_obligation": "Call run_phased_pipeline()"
+  },
+  "formal_contract": {
+    "require_init": false,
+    "protocol_obligations": ["deadlock_free", "barrier_count_matches_participants", "soundness_boundary_complete"],
+    "domain_contract": null
+  },
+  "behavioral_constraints": {
+    "oracle_kind": "u64_liveness",
+    "parameters": {
+      "op_fn": "run_phased_pipeline",
+      "expected": 65,
+      "repeats": 8
+    },
+    "properties": [
+      "run_phased_pipeline terminates deterministically across repeated runs without barrier deadlock",
+      "returns exact value 65",
+      "uses std::sync::Barrier across 3 spawned workers"
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Safe Rust requirement" },
+    { "kind": "must_contain", "pattern": "Barrier::new", "rationale": "Must synchronize via std::sync::Barrier" },
+    { "kind": "min_occurrences", "pattern": ".wait()", "min": 3, "rationale": "All 3 workers must wait on the barrier" },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 3, "rationale": "Must spawn 3 worker threads" }
+  ]
+}

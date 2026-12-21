@@ -1,0 +1,61 @@
+{
+  "schema_version": "nl-concbench/1",
+  "id": "04_dual_resource_order",
+  "pattern": "cross_function_dual_lock_ordering",
+  "scenario": "Two concurrent worker threads invoking a shared helper that simultaneously holds two shared Mutex locks without ABBA deadlock",
+  "difficulty": "medium",
+  "primitives": ["Arc", "Mutex", "thread::spawn"],
+  "natural_language_spec": "Construct a Safe Rust (`#![forbid(unsafe_code)]`, zero external dependencies) concurrent paired-resource updater. Define a helper function `apply_paired_update(first: &Mutex<u64>, second: &Mutex<u64>, delta: u64) -> u64` that simultaneously acquires both locks, adds `delta` to each protected `u64`, and returns their updated sum. Provide `run_dual_workers() -> (u64, u64)` which initializes two `Arc<Mutex<u64>>` shards (`shard_a = 10`, `shard_b = 20`), spawns two concurrent OS threads via `std::thread::spawn` where worker 1 calls `apply_paired_update` with `delta = 7` and worker 2 calls `apply_paired_update` with `delta = 11` such that both workers acquire the two locks in a globally consistent deadlock-free order (do NOT use pointer-address casting or single-threaded execution), joins both threads, and returns the final `(shard_a, shard_b)` values `(28, 38)`. `fn main()` must call `run_dual_workers()`.",
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "single_binary_src_main_rs"
+  },
+  "interface_contract": {
+    "structs": [],
+    "enums": [],
+    "functions": [
+      {
+        "name": "apply_paired_update",
+        "params": [
+          { "name": "first", "type": "&std::sync::Mutex<u64>" },
+          { "name": "second", "type": "&std::sync::Mutex<u64>" },
+          { "name": "delta", "type": "u64" }
+        ],
+        "returns": "u64",
+        "role": "Simultaneously locks first then second, adds delta to both, returns their sum"
+      },
+      {
+        "name": "run_dual_workers",
+        "params": [],
+        "returns": "(u64, u64)",
+        "role": "Spawns two concurrent workers calling apply_paired_update in a statically consistent lock order"
+      }
+    ],
+    "main_obligation": "Call run_dual_workers()"
+  },
+  "formal_contract": {
+    "require_init": false,
+    "protocol_obligations": ["deadlock_free", "consistent_global_lock_order", "soundness_boundary_complete"],
+    "domain_contract": null
+  },
+  "behavioral_constraints": {
+    "oracle_kind": "tuple2_liveness",
+    "parameters": {
+      "op_fn": "run_dual_workers",
+      "expected": [28, 38],
+      "repeats": 8
+    },
+    "properties": [
+      "run_dual_workers completes deterministically across repeated concurrent runs without deadlock",
+      "returns exact tuple (28, 38)",
+      "preserves both spawned threads and simultaneous two-lock acquisition inside apply_paired_update"
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Safe Rust requirement" },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 2, "rationale": "Must spawn two concurrent workers" },
+    { "kind": "min_occurrences", "pattern": ".lock()", "min": 2, "rationale": "Must acquire both locks" }
+  ]
+}

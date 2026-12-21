@@ -1,0 +1,90 @@
+{
+  "schema_version": "nl-concbench/1",
+  "id": "10_trylock_contention_fallback",
+  "pattern": "non_blocking_trylock_fallback",
+  "scenario": "Latency-sensitive mutex probe using try_lock with deterministic secondary fallback accounting under contention",
+  "difficulty": "medium",
+  "primitives": ["Arc", "Mutex", "thread::spawn"],
+  "natural_language_spec": "Construct a Safe Rust (`#![forbid(unsafe_code)]`, zero external dependencies) non-blocking lock probe service. Define `pub struct ProbeCounters { pub primary_hits: u64, pub fallback_hits: u64, pub total_ops: u64 }`. Provide `init_counters() -> Mutex<ProbeCounters>` initialized to `(0, 0, 0)`, and `record_probe(fast_lock: &Mutex<u64>, stats: &Mutex<ProbeCounters>, delta: u64) -> Option<()>` which attempts `fast_lock.try_lock()`: if acquired, adds `delta` to `*fast_lock` (releasing `fast_lock` before locking `stats`), then updates `stats` atomically (`primary_hits += 1`, `total_ops += 1`); if `try_lock()` returns `Err(_)`, updates `stats` atomically (`fallback_hits += 1`, `total_ops += 1`). Both paths must strictly conserve `primary_hits + fallback_hits == total_ops` across all exits including `u64::MAX` overflow (returning `None` without partial mutation). Also provide `run_probe_workers() -> u64` spawning 2 threads each calling `record_probe` 5 times and returning `total_ops` (`10`). `fn main()` must call `run_probe_workers()`.",
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "single_binary_src_main_rs"
+  },
+  "interface_contract": {
+    "structs": [
+      {
+        "name": "ProbeCounters",
+        "fields": [
+          { "name": "primary_hits", "type": "u64" },
+          { "name": "fallback_hits", "type": "u64" },
+          { "name": "total_ops", "type": "u64" }
+        ]
+      }
+    ],
+    "enums": [],
+    "functions": [
+      {
+        "name": "init_counters",
+        "params": [],
+        "returns": "std::sync::Mutex<ProbeCounters>",
+        "role": "Creates initial ProbeCounters { primary_hits: 0, fallback_hits: 0, total_ops: 0 }"
+      },
+      {
+        "name": "record_probe",
+        "params": [
+          { "name": "fast_lock", "type": "&std::sync::Mutex<u64>" },
+          { "name": "stats", "type": "&std::sync::Mutex<ProbeCounters>" },
+          { "name": "delta", "type": "u64" }
+        ],
+        "returns": "Option<()>",
+        "role": "Probes fast_lock with try_lock and atomically records either primary_hits or fallback_hits plus total_ops"
+      },
+      {
+        "name": "run_probe_workers",
+        "params": [],
+        "returns": "u64",
+        "role": "Spawns 2 concurrent workers performing 5 probes each and returns total_ops (10)"
+      }
+    ],
+    "main_obligation": "Call run_probe_workers()"
+  },
+  "formal_contract": {
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "trylock_guard_clean_release", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "probe_counters_conservation",
+      "domain_invariants": [
+        {
+          "kind": "conservation",
+          "id": "hits_equal_total_ops",
+          "scope": { "structs": ["ProbeCounters"] },
+          "expr_lhs": { "Bin": ["Add", { "Var": "primary_hits" }, { "Var": "fallback_hits" }] },
+          "expr_rhs": { "Var": "total_ops" }
+        }
+      ]
+    }
+  },
+  "behavioral_constraints": {
+    "oracle_kind": "trylock_probe_counters",
+    "parameters": {
+      "struct": "ProbeCounters",
+      "init_fn": "init_counters",
+      "op_fn": "record_probe",
+      "runner_fn": "run_probe_workers",
+      "expected_total": 10
+    },
+    "properties": [
+      "run_probe_workers completes cleanly and returns 10",
+      "when fast_lock is unlocked, record_probe increments primary_hits and total_ops by 1",
+      "when fast_lock is already held by the caller, record_probe does NOT deadlock, falls back, and increments fallback_hits and total_ops by 1",
+      "when total_ops == u64::MAX, record_probe returns None without panicking or breaking primary_hits + fallback_hits == total_ops"
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Safe Rust requirement" },
+    { "kind": "must_contain", "pattern": ".try_lock()", "rationale": "Must use non-blocking Mutex::try_lock" },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 2, "rationale": "Must spawn 2 concurrent probe workers" }
+  ]
+}

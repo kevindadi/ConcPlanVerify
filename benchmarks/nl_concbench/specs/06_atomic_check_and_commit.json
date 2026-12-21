@@ -1,0 +1,90 @@
+{
+  "schema_version": "nl-concbench/1",
+  "id": "06_atomic_check_and_commit",
+  "pattern": "anti_toctou_atomic_check_then_act",
+  "scenario": "Multi-threaded inventory reservation eliminating check-then-act TOCTOU lock splits while conserving total stock",
+  "difficulty": "medium",
+  "primitives": ["Arc", "Mutex", "thread::spawn"],
+  "natural_language_spec": "Construct a Safe Rust (`#![forbid(unsafe_code)]`, zero external dependencies) concurrent inventory allocator managing `Mutex<StockDeck>` with `u64` fields `on_hand` and `allocated`. Provide `init_stock()` returning `Mutex<StockDeck>` initialized to `on_hand = 80, allocated = 20`, and `claim_stock(deck: &Mutex<StockDeck>, qty: u64) -> Option<()>` which atomically checks availability and moves `qty` units from `on_hand` to `allocated` inside a SINGLE critical section (no check-drop-reacquire TOCTOU split), returning `None` without mutating state on underflow or overflow. Also provide `run_contended_claims() -> (u64, u64)` which wraps `init_stock()` in an `Arc`, spawns 4 concurrent threads each attempting 10 calls of `claim_stock(&arc, 3)`, joins all threads, and returns the final `(on_hand, allocated)` pair. `fn main()` must call `run_contended_claims()`.",
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "single_binary_src_main_rs"
+  },
+  "interface_contract": {
+    "structs": [
+      {
+        "name": "StockDeck",
+        "fields": [
+          { "name": "on_hand", "type": "u64" },
+          { "name": "allocated", "type": "u64" }
+        ]
+      }
+    ],
+    "enums": [],
+    "functions": [
+      {
+        "name": "init_stock",
+        "params": [],
+        "returns": "std::sync::Mutex<StockDeck>",
+        "role": "Creates initial StockDeck { on_hand: 80, allocated: 20 }"
+      },
+      {
+        "name": "claim_stock",
+        "params": [
+          { "name": "deck", "type": "&std::sync::Mutex<StockDeck>" },
+          { "name": "qty", "type": "u64" }
+        ],
+        "returns": "Option<()>",
+        "role": "Atomically checks and moves qty from on_hand to allocated in one critical section"
+      },
+      {
+        "name": "run_contended_claims",
+        "params": [],
+        "returns": "(u64, u64)",
+        "role": "Runs 4 concurrent worker threads claiming stock and returns final (on_hand, allocated)"
+      }
+    ],
+    "main_obligation": "Call run_contended_claims()"
+  },
+  "formal_contract": {
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "no_toctou_split", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "stock_deck_atomic_conservation",
+      "domain_invariants": [
+        {
+          "kind": "conservation",
+          "id": "stock_total_conserved",
+          "scope": { "structs": ["StockDeck"] },
+          "expr_lhs": { "Bin": ["Add", { "Var": "on_hand" }, { "Var": "allocated" }] },
+          "expr_rhs": { "Bin": ["Add", { "Pre": "on_hand" }, { "Pre": "allocated" }] }
+        }
+      ]
+    }
+  },
+  "behavioral_constraints": {
+    "oracle_kind": "toctou_contended_stock",
+    "parameters": {
+      "struct": "StockDeck",
+      "field_a": "on_hand",
+      "field_b": "allocated",
+      "init_a": 80,
+      "init_b": 20,
+      "init_fn": "init_stock",
+      "op_fn": "claim_stock",
+      "runner_fn": "run_contended_claims"
+    },
+    "properties": [
+      "zero TOCTOU lock split in claim_stock",
+      "run_contended_claims returns (2, 98) or strictly conserves on_hand + allocated == 100 with 26 successful 3-unit claims (exact (2, 98))",
+      "overflow edge case near u64::MAX returns None without panicking or losing units"
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Safe Rust requirement" },
+    { "kind": "must_contain", "pattern": "Mutex", "rationale": "Must protect StockDeck with Mutex" },
+    { "kind": "must_contain", "pattern": "spawn", "rationale": "Must exercise concurrent worker threads" }
+  ]
+}

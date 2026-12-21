@@ -2,7 +2,9 @@
 
 ## 1. Strict Git Tracking Hygiene (Tool-Only Repository)
 
-This repository is strictly for the **ConcPlanVerify tool** (`src/concplan/`, Rust backends, developer/MCP scripts, Agent Skill, tool docs, examples, and core tests).
+This repository is strictly for the **ConcPlanVerify tool** (`src/concplan/`, Rust backends, developer/MCP scripts, Agent Skill, spec-only `benchmarks/` definitions, tool docs, examples, and core tests).
+
+- **`benchmarks/`** — Public, specification-only concurrency benchmark definitions (natural language specifications + declarative interface/formal/behavioral constraints ONLY; **NEVER** put reference Rust solutions, generated LLM code, or experiment outputs in `benchmarks/`).
 
 **NEVER commit or track non-tool, research, paper, or local files in Git:**
 

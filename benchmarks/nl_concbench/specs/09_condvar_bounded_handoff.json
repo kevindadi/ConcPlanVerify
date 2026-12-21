@@ -1,0 +1,61 @@
+{
+  "schema_version": "nl-concbench/1",
+  "id": "09_condvar_bounded_handoff",
+  "pattern": "condvar_producer_consumer_handoff",
+  "scenario": "Condition-variable synchronized producer-consumer single-slot handoff guarded against spurious wakeups and missed notifications",
+  "difficulty": "hard",
+  "primitives": ["Arc", "Mutex", "Condvar", "thread::spawn"],
+  "natural_language_spec": "Construct a Safe Rust (`#![forbid(unsafe_code)]`, zero external dependencies) condition-variable handoff gate `run_condvar_handoff() -> u64`. Share a pair `Arc<(Mutex<HandoffSlot>, Condvar)>` where `pub struct HandoffSlot { pub ready: bool, pub payload: u64 }` starts with `ready = false, payload = 0`. Spawn two concurrent threads via `std::thread::spawn`: (1) the producer locks the mutex, sets `payload = 42` and `ready = true`, and notifies via `Condvar::notify_one` (or `notify_all`); (2) the consumer locks the mutex, waits in a `while !slot.ready` loop calling `cvar.wait(slot)` to guard against both missed wakeups and spurious wakeups, reads `slot.payload`, resets `slot.ready = false`, and returns the received value. Join both threads and return `42`. `fn main()` must call `run_condvar_handoff()`.",
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "single_binary_src_main_rs"
+  },
+  "interface_contract": {
+    "structs": [
+      {
+        "name": "HandoffSlot",
+        "fields": [
+          { "name": "ready", "type": "bool" },
+          { "name": "payload", "type": "u64" }
+        ]
+      }
+    ],
+    "enums": [],
+    "functions": [
+      {
+        "name": "run_condvar_handoff",
+        "params": [],
+        "returns": "u64",
+        "role": "Synchronizes a producer and consumer thread over Arc<(Mutex<HandoffSlot>, Condvar)>, returning 42"
+      }
+    ],
+    "main_obligation": "Call run_condvar_handoff()"
+  },
+  "formal_contract": {
+    "require_init": false,
+    "protocol_obligations": ["deadlock_free", "no_lost_wakeup", "spurious_wakeup_safe", "soundness_boundary_complete"],
+    "domain_contract": null
+  },
+  "behavioral_constraints": {
+    "oracle_kind": "u64_liveness",
+    "parameters": {
+      "op_fn": "run_condvar_handoff",
+      "expected": 42,
+      "repeats": 8
+    },
+    "properties": [
+      "run_condvar_handoff terminates cleanly regardless of whether producer or consumer acquires the lock first",
+      "returns exact payload 42",
+      "uses Condvar::wait inside a predicate loop paired with notify_one/notify_all"
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Safe Rust requirement" },
+    { "kind": "must_contain", "pattern": "Condvar::new", "rationale": "Must use std::sync::Condvar" },
+    { "kind": "must_contain", "pattern": ".wait(", "rationale": "Consumer must wait on Condvar" },
+    { "kind": "must_contain", "pattern": "while ", "rationale": "Must guard Condvar wait with a predicate loop against spurious wakeups" },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 2, "rationale": "Must spawn producer and consumer threads" }
+  ]
+}

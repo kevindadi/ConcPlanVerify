@@ -1,0 +1,85 @@
+{
+  "schema_version": "nl-concbench/1",
+  "id": "01_atomic_ledger_transfer",
+  "pattern": "mutex_conservation_and_unwind_safety",
+  "scenario": "Concurrent dual-bucket balance transfer preserving exact conservation across all normal, rejection, and unwind exits",
+  "difficulty": "medium",
+  "primitives": ["Mutex"],
+  "natural_language_spec": "Construct a Safe Rust (`#![forbid(unsafe_code)]`, zero external dependencies) concurrent ledger module managing a `Mutex<LedgerPair>` holding two `u64` buckets: `primary` and `reserve`. Provide `init_ledger()` returning a `Mutex<LedgerPair>` initialized with `primary = 60` and `reserve = 40`, and `transfer_units(ledger: &Mutex<LedgerPair>, amount: u64) -> Option<()>` which atomically moves `amount` units from `primary` into `reserve`. Total units `primary + reserve` MUST remain strictly conserved across every possible input and execution outcome—including arbitrary `u64` edge values—without ever panicking or saturating. Whenever a transfer cannot complete without underflow or overflow, `transfer_units` must return `None` leaving both fields completely unchanged. `fn main()` must construct the ledger via `init_ledger()` and exercise `transfer_units`.",
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "single_binary_src_main_rs"
+  },
+  "interface_contract": {
+    "structs": [
+      {
+        "name": "LedgerPair",
+        "fields": [
+          { "name": "primary", "type": "u64" },
+          { "name": "reserve", "type": "u64" }
+        ]
+      }
+    ],
+    "enums": [],
+    "functions": [
+      {
+        "name": "init_ledger",
+        "params": [],
+        "returns": "std::sync::Mutex<LedgerPair>",
+        "role": "Constructor creating initial LedgerPair { primary: 60, reserve: 40 } wrapped in Mutex"
+      },
+      {
+        "name": "transfer_units",
+        "params": [
+          { "name": "ledger", "type": "&std::sync::Mutex<LedgerPair>" },
+          { "name": "amount", "type": "u64" }
+        ],
+        "returns": "Option<()>",
+        "role": "Atomically transfers amount from primary to reserve while strictly conserving primary + reserve"
+      }
+    ],
+    "main_obligation": "Call init_ledger() and invoke transfer_units on the created Mutex"
+  },
+  "formal_contract": {
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "atomic_ledger_conservation",
+      "domain_invariants": [
+        {
+          "kind": "conservation",
+          "id": "primary_reserve_conserved",
+          "scope": { "structs": ["LedgerPair"] },
+          "expr_lhs": { "Bin": ["Add", { "Var": "primary" }, { "Var": "reserve" }] },
+          "expr_rhs": { "Bin": ["Add", { "Pre": "primary" }, { "Pre": "reserve" }] }
+        }
+      ]
+    }
+  },
+  "behavioral_constraints": {
+    "oracle_kind": "dual_bucket_conservation",
+    "parameters": {
+      "struct": "LedgerPair",
+      "field_a": "primary",
+      "field_b": "reserve",
+      "init_a": 60,
+      "init_b": 40,
+      "init_fn": "init_ledger",
+      "op_fn": "transfer_units",
+      "return_kind": "option_unit"
+    },
+    "properties": [
+      "init_ledger initializes primary=60 and reserve=40",
+      "valid transfer of 15 moves state to (45, 55) and returns Some(())",
+      "underflow transfer (> primary) returns None without mutating state",
+      "destination overflow near u64::MAX does not panic, does not saturate, returns None, and leaves state untouched"
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Safe Rust requirement" },
+    { "kind": "must_contain", "pattern": "Mutex", "rationale": "Must protect shared state with Mutex" },
+    { "kind": "must_not_contain", "pattern": "saturating_add", "rationale": "Silent saturation violates exact conservation" }
+  ]
+}

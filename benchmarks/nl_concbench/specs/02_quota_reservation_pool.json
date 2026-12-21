@@ -1,0 +1,101 @@
+{
+  "schema_version": "nl-concbench/1",
+  "id": "02_quota_reservation_pool",
+  "pattern": "transactional_reservation_and_early_err_rollback",
+  "scenario": "Capacity-bounded resource pool with multi-condition typed error rejection and transactional state preservation",
+  "difficulty": "medium",
+  "primitives": ["Mutex"],
+  "natural_language_spec": "Construct a Safe Rust (`#![forbid(unsafe_code)]`, zero external dependencies) concurrent quota reservation pool managing a `Mutex<QuotaPool>` with fields `leased: u64`, `available: u64`, and `capacity: u64`. Define `pub enum QuotaError { ZeroRequest, OverCapacity, Overflow }`. Provide `open_pool()` returning a `Mutex<QuotaPool>` initialized to `leased = 20`, `available = 100`, `capacity = 120`, and `reserve_quota(pool: &Mutex<QuotaPool>, request: u64) -> Result<u64, QuotaError>` which reserves `request` units by moving them from `available` to `leased` and returns `Ok(new_leased)`. Reject `request == 0` with `Err(QuotaError::ZeroRequest)`, arithmetic overflow with `Err(QuotaError::Overflow)`, and insufficient `available` or `leased > capacity` with `Err(QuotaError::OverCapacity)`. Every rejection path must leave `leased` and `available` completely unchanged so that `leased + available == pre(leased) + pre(available)` and `0 <= leased <= capacity` hold across every exit. `fn main()` must construct the pool via `open_pool()` and call `reserve_quota`.",
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "single_binary_src_main_rs"
+  },
+  "interface_contract": {
+    "structs": [
+      {
+        "name": "QuotaPool",
+        "fields": [
+          { "name": "leased", "type": "u64" },
+          { "name": "available", "type": "u64" },
+          { "name": "capacity", "type": "u64" }
+        ]
+      }
+    ],
+    "enums": [
+      {
+        "name": "QuotaError",
+        "variants": ["ZeroRequest", "OverCapacity", "Overflow"]
+      }
+    ],
+    "functions": [
+      {
+        "name": "open_pool",
+        "params": [],
+        "returns": "std::sync::Mutex<QuotaPool>",
+        "role": "Initializes QuotaPool { leased: 20, available: 100, capacity: 120 }"
+      },
+      {
+        "name": "reserve_quota",
+        "params": [
+          { "name": "pool", "type": "&std::sync::Mutex<QuotaPool>" },
+          { "name": "request", "type": "u64" }
+        ],
+        "returns": "Result<u64, QuotaError>",
+        "role": "Transactionally leases quota units or returns typed QuotaError with zero partial mutation"
+      }
+    ],
+    "main_obligation": "Call open_pool() and invoke reserve_quota on the created Mutex"
+  },
+  "formal_contract": {
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "quota_pool_conservation_and_bounds",
+      "domain_invariants": [
+        {
+          "kind": "conservation",
+          "id": "leased_plus_available_conserved",
+          "scope": { "structs": ["QuotaPool"] },
+          "expr_lhs": { "Bin": ["Add", { "Var": "leased" }, { "Var": "available" }] },
+          "expr_rhs": { "Bin": ["Add", { "Pre": "leased" }, { "Pre": "available" }] }
+        },
+        {
+          "kind": "bounds",
+          "id": "leased_within_capacity",
+          "scope": { "structs": ["QuotaPool"] },
+          "expr": { "Var": "leased" },
+          "min": { "Int": 0 },
+          "max": { "Var": "capacity" }
+        }
+      ]
+    }
+  },
+  "behavioral_constraints": {
+    "oracle_kind": "quota_reservation_pool",
+    "parameters": {
+      "struct": "QuotaPool",
+      "enum": "QuotaError",
+      "field_used": "leased",
+      "field_free": "available",
+      "field_cap": "capacity",
+      "init_used": 20,
+      "init_free": 100,
+      "cap": 120,
+      "init_fn": "open_pool",
+      "op_fn": "reserve_quota"
+    },
+    "properties": [
+      "open_pool initializes leased=20, available=100, capacity=120",
+      "reserve_quota(&pool, 15) returns Ok(35) with available=85",
+      "reserve_quota(&pool, 0) returns Err(QuotaError::ZeroRequest) without mutating state",
+      "over-capacity request returns Err(QuotaError::OverCapacity) leaving leased and available intact",
+      "u64::MAX request returns Err(QuotaError::Overflow) without panicking or mutating state"
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Safe Rust requirement" },
+    { "kind": "must_contain", "pattern": "Mutex", "rationale": "Must protect pool state with Mutex" }
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "schema_version": "nl-concbench/1",
+  "id": "12_coupled_shard_coordinator",
+  "pattern": "coupled_protocol_domain_and_init_coordinator",
+  "scenario": "Multi-subsystem controller jointly combining InitState-valid bounded conserved ledger AND scoped dual-lock concurrent coordination",
+  "difficulty": "hard",
+  "primitives": ["Mutex", "thread::scope"],
+  "natural_language_spec": "Construct a Safe Rust (`#![forbid(unsafe_code)]`, zero external dependencies) coupled concurrency & state-invariant coordinator. Define `pub struct CoordinatorLedger { pub active: u64, pub standby: u64, pub ceiling: u64 }`. Provide: (1) `boot_coordinator() -> Mutex<CoordinatorLedger>` initialized with `ceiling = 100`, `active = 40`, `standby = 60` (satisfying `0 <= active <= ceiling` and `active + standby == ceiling`); (2) `shift_capacity(ledger: &Mutex<CoordinatorLedger>, delta: u64) -> Option<()>` atomically shifting `delta` from `active` to `standby` while strictly preserving BOTH `active + standby == pre(active) + pre(standby)` AND `0 <= active <= ceiling` across every normal, `None`, drop, and unwind exit (rejecting underflow, overflow, or bound violations with `None` without mutating state); and (3) `sync_dual_feeders() -> (u64, u64)` allocating two stack `Mutex<u64>` feeders `(10, 20)` and spawning 2 scoped workers inside `std::thread::scope` where each worker simultaneously locks BOTH feeders in a consistent deadlock-free order and adds `6` to each, returning `(22, 32)`. `fn main()` must call `boot_coordinator()`, `shift_capacity`, and `sync_dual_feeders()`.",
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "single_binary_src_main_rs"
+  },
+  "interface_contract": {
+    "structs": [
+      {
+        "name": "CoordinatorLedger",
+        "fields": [
+          { "name": "active", "type": "u64" },
+          { "name": "standby", "type": "u64" },
+          { "name": "ceiling", "type": "u64" }
+        ]
+      }
+    ],
+    "enums": [],
+    "functions": [
+      {
+        "name": "boot_coordinator",
+        "params": [],
+        "returns": "std::sync::Mutex<CoordinatorLedger>",
+        "role": "Creates valid initial CoordinatorLedger { active: 40, standby: 60, ceiling: 100 }"
+      },
+      {
+        "name": "shift_capacity",
+        "params": [
+          { "name": "ledger", "type": "&std::sync::Mutex<CoordinatorLedger>" },
+          { "name": "delta", "type": "u64" }
+        ],
+        "returns": "Option<()>",
+        "role": "Atomically shifts delta from active to standby preserving conservation and bounds on all exits"
+      },
+      {
+        "name": "sync_dual_feeders",
+        "params": [],
+        "returns": "(u64, u64)",
+        "role": "Runs 2 std::thread::scope workers simultaneously locking both feeders without deadlock, returning (22, 32)"
+      }
+    ],
+    "main_obligation": "Call boot_coordinator(), shift_capacity(&m, 5), and sync_dual_feeders()"
+  },
+  "formal_contract": {
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "consistent_global_lock_order", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "coupled_coordinator_invariants",
+      "domain_invariants": [
+        {
+          "kind": "conservation",
+          "id": "active_standby_conserved",
+          "scope": { "structs": ["CoordinatorLedger"] },
+          "expr_lhs": { "Bin": ["Add", { "Var": "active" }, { "Var": "standby" }] },
+          "expr_rhs": { "Bin": ["Add", { "Pre": "active" }, { "Pre": "standby" }] }
+        },
+        {
+          "kind": "bounds",
+          "id": "active_within_ceiling",
+          "scope": { "structs": ["CoordinatorLedger"] },
+          "expr": { "Var": "active" },
+          "min": { "Int": 0 },
+          "max": { "Var": "ceiling" }
+        }
+      ]
+    }
+  },
+  "behavioral_constraints": {
+    "oracle_kind": "coupled_coordinator",
+    "parameters": {
+      "struct": "CoordinatorLedger",
+      "field_a": "active",
+      "field_b": "standby",
+      "field_cap": "ceiling",
+      "init_a": 40,
+      "init_b": 60,
+      "cap": 100,
+      "init_fn": "boot_coordinator",
+      "op_fn": "shift_capacity",
+      "pair_fn": "sync_dual_feeders",
+      "expected_pair": [22, 32]
+    },
+    "properties": [
+      "boot_coordinator initializes active=40, standby=60, ceiling=100",
+      "shift_capacity(&m, 10) returns Some(()) with active=30, standby=70",
+      "shift_capacity overflow near u64::MAX does not panic, returns None, and preserves state",
+      "sync_dual_feeders completes cleanly across repeated runs returning (22, 32)"
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Safe Rust requirement" },
+    { "kind": "must_contain", "pattern": "thread::scope", "rationale": "Must use std::thread::scope" },
+    { "kind": "min_occurrences", "pattern": ".spawn(", "min": 2, "rationale": "Must spawn 2 scoped workers" },
+    { "kind": "min_occurrences", "pattern": ".lock()", "min": 4, "rationale": "Scoped workers must lock both feeders" }
+  ]
+}

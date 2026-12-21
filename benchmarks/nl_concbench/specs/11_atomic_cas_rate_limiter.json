@@ -1,0 +1,62 @@
+{
+  "schema_version": "nl-concbench/1",
+  "id": "11_atomic_cas_rate_limiter",
+  "pattern": "lock_free_atomic_cas_and_memory_ordering",
+  "scenario": "Lock-free concurrent bounded token-bucket limiter using AtomicU64 compare_exchange with strong acquire-release/SeqCst ordering",
+  "difficulty": "hard",
+  "primitives": ["Arc", "AtomicU64", "Ordering", "thread::spawn"],
+  "natural_language_spec": "Construct a Safe Rust (`#![forbid(unsafe_code)]`, zero external dependencies) lock-free bounded token bucket using `std::sync::atomic::{AtomicU64, Ordering}`. Provide `try_consume_token(bucket: &AtomicU64, cost: u64) -> bool` which uses a lock-free `compare_exchange` loop (with `Ordering::AcqRel` on success and `Ordering::Acquire` on failure, or `Ordering::SeqCst` — NEVER `Ordering::Relaxed` for synchronization) to atomically subtract `cost` from `bucket` ONLY if the current balance is `>= cost`, returning `true` if consumed and `false` otherwise without ever underflowing. Also provide `run_rate_limiter() -> (u64, u64)` which initializes an `Arc<AtomicU64>` with `25` tokens, spawns 2 concurrent threads each attempting 8 calls of `try_consume_token(&arc, 2)` and counting its own granted tokens, joins both threads, and returns `(total_granted, remaining_tokens)` where `total_granted * 2 + remaining_tokens == 25` (`(12, 1)`). `fn main()` must call `run_rate_limiter()`.",
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "single_binary_src_main_rs"
+  },
+  "interface_contract": {
+    "structs": [],
+    "enums": [],
+    "functions": [
+      {
+        "name": "try_consume_token",
+        "params": [
+          { "name": "bucket", "type": "&std::sync::atomic::AtomicU64" },
+          { "name": "cost", "type": "u64" }
+        ],
+        "returns": "bool",
+        "role": "Lock-free CAS loop subtracting cost iff balance >= cost using AcqRel/Acquire or SeqCst ordering"
+      },
+      {
+        "name": "run_rate_limiter",
+        "params": [],
+        "returns": "(u64, u64)",
+        "role": "Runs 2 concurrent threads consuming 2-token bursts from a 25-token AtomicU64 bucket, returning (12, 1)"
+      }
+    ],
+    "main_obligation": "Call run_rate_limiter()"
+  },
+  "formal_contract": {
+    "require_init": false,
+    "protocol_obligations": ["deadlock_free", "no_weak_ordering_hazard", "soundness_boundary_complete"],
+    "domain_contract": null
+  },
+  "behavioral_constraints": {
+    "oracle_kind": "atomic_rate_limiter",
+    "parameters": {
+      "op_fn": "try_consume_token",
+      "runner_fn": "run_rate_limiter",
+      "expected": [12, 1]
+    },
+    "properties": [
+      "run_rate_limiter returns exact (12, 1) across repeated concurrent runs",
+      "try_consume_token returns false when cost > remaining without modifying balance",
+      "uses AtomicU64 compare_exchange / compare_exchange_weak without Mutex and without Relaxed ordering"
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Safe Rust requirement" },
+    { "kind": "must_contain", "pattern": "AtomicU64", "rationale": "Must use lock-free AtomicU64" },
+    { "kind": "must_contain", "pattern": "compare_exchange", "rationale": "Must use atomic CAS loop" },
+    { "kind": "must_not_contain", "pattern": "Ordering::Relaxed", "rationale": "Must not use weak Relaxed ordering" },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 2, "rationale": "Must exercise concurrent threads" }
+  ]
+}

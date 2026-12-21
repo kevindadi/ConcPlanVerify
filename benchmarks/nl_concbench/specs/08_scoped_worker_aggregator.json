@@ -1,0 +1,52 @@
+{
+  "schema_version": "nl-concbench/1",
+  "id": "08_scoped_worker_aggregator",
+  "pattern": "structured_scoped_concurrency",
+  "scenario": "Stack-borrowed dual-shard aggregator using std::thread::scope with deadlock-free simultaneous lock acquisition",
+  "difficulty": "medium",
+  "primitives": ["Mutex", "thread::scope"],
+  "natural_language_spec": "Construct a Safe Rust (`#![forbid(unsafe_code)]`, zero external dependencies) structured-concurrency shard aggregator `aggregate_scoped_shards() -> (u64, u64)`. Allocate two stack-owned `Mutex<u64>` shards initialized to `left = 100` and `right = 200` (borrowed directly without `Arc`). Inside `std::thread::scope(|s| ...)`, spawn 2 scoped workers where each worker simultaneously acquires locks on BOTH `left` and `right` in a globally consistent deadlock-free order: Worker 1 adds `12` to `left` and `8` to `right`; Worker 2 adds `5` to `left` and `15` to `right`. After the scope exits, return `(117, 223)`. `fn main()` must call `aggregate_scoped_shards()`.",
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "single_binary_src_main_rs"
+  },
+  "interface_contract": {
+    "structs": [],
+    "enums": [],
+    "functions": [
+      {
+        "name": "aggregate_scoped_shards",
+        "params": [],
+        "returns": "(u64, u64)",
+        "role": "Uses std::thread::scope with 2 scoped workers simultaneously locking stack-borrowed Mutexes, returning (117, 223)"
+      }
+    ],
+    "main_obligation": "Call aggregate_scoped_shards()"
+  },
+  "formal_contract": {
+    "require_init": false,
+    "protocol_obligations": ["deadlock_free", "consistent_global_lock_order", "soundness_boundary_complete"],
+    "domain_contract": null
+  },
+  "behavioral_constraints": {
+    "oracle_kind": "tuple2_liveness",
+    "parameters": {
+      "op_fn": "aggregate_scoped_shards",
+      "expected": [117, 223],
+      "repeats": 8
+    },
+    "properties": [
+      "aggregate_scoped_shards terminates cleanly across repeated runs without deadlock",
+      "returns exact tuple (117, 223)",
+      "uses std::thread::scope with 2 spawned scoped workers holding both locks"
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Safe Rust requirement" },
+    { "kind": "must_contain", "pattern": "thread::scope", "rationale": "Must use structured std::thread::scope" },
+    { "kind": "min_occurrences", "pattern": ".spawn(", "min": 2, "rationale": "Must spawn 2 scoped workers" },
+    { "kind": "min_occurrences", "pattern": ".lock()", "min": 4, "rationale": "Both workers must lock both shards" }
+  ]
+}
