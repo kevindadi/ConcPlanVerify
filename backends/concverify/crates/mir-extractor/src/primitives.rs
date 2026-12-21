@@ -151,59 +151,99 @@ pub fn is_blocking_guard_across_await(ty_str: &str) -> bool {
     )
 }
 
-/// Classify a MIR type string into a lock/permit guard kind, if recognized.
-pub fn classify_guard_type(ty_str: &str) -> Option<GuardKind> {
-    let t = ty_str.trim();
-    // Strip leading references if present.
-    let t = t.trim_start_matches('&').trim_start_matches("mut ").trim();
+/// Extract the outer type path (everything before the first `<`), stripping
+/// leading references (`&`, `&mut `).
+fn outer_type_path(ty_str: &str) -> &str {
+    let mut t = ty_str.trim();
+    loop {
+        if let Some(rest) = t.strip_prefix('&') {
+            t = rest.trim_start();
+            if let Some(rest) = t.strip_prefix("mut ") {
+                t = rest.trim_start();
+            } else if let Some(rest) = t.strip_prefix('\'') {
+                t = rest
+                    .split_once(char::is_whitespace)
+                    .map_or(rest, |(_, r)| r.trim_start());
+                if let Some(rest) = t.strip_prefix("mut ") {
+                    t = rest.trim_start();
+                }
+            }
+        } else {
+            break;
+        }
+    }
+    t.split('<').next().unwrap_or(t).trim()
+}
 
-    if t.starts_with("tokio::sync::") || t.contains("::tokio::sync::") {
-        if t.contains("SemaphorePermit") {
+/// Classify a MIR type string into a lock/permit guard kind, if recognized.
+/// Inspects only the outer type constructor so wrappers like
+/// `PoisonError<MutexGuard<T>>`, `TryLockError<MutexGuard<T>>`, or
+/// `Result<MutexGuard<T>, E>` return `None`.
+pub fn classify_guard_type(ty_str: &str) -> Option<GuardKind> {
+    let outer = outer_type_path(ty_str);
+    let short = outer.rsplit("::").next().unwrap_or(outer);
+
+    let is_tokio = outer.starts_with("tokio::sync::") || outer.contains("::tokio::sync::");
+    let is_parking_lot = outer.starts_with("parking_lot::")
+        || outer.contains("::parking_lot::")
+        || outer.starts_with("lock_api::")
+        || outer.contains("::lock_api::");
+    let is_std = outer.starts_with("std::sync::") || outer.contains("::std::sync::");
+
+    if is_tokio {
+        if matches!(short, "SemaphorePermit" | "OwnedSemaphorePermit") {
             return Some(GuardKind::SemaphorePermit);
         }
-        if t.contains("MutexGuard<")
-            || t.contains("OwnedMutexGuard<")
-            || t.contains("RwLockReadGuard<")
-            || t.contains("RwLockWriteGuard<")
-            || t.contains("RwLockMappedWriteGuard<")
-            || t.contains("OwnedRwLockReadGuard<")
-            || t.contains("OwnedRwLockWriteGuard<")
-            || t.contains("OwnedRwLockMappedWriteGuard<")
-        {
+        if matches!(
+            short,
+            "MutexGuard"
+                | "OwnedMutexGuard"
+                | "RwLockReadGuard"
+                | "RwLockWriteGuard"
+                | "RwLockMappedWriteGuard"
+                | "OwnedRwLockReadGuard"
+                | "OwnedRwLockWriteGuard"
+                | "OwnedRwLockMappedWriteGuard"
+        ) {
             return Some(GuardKind::AsyncTokio);
         }
         return None;
     }
 
-    if t.starts_with("parking_lot::")
-        || t.contains("::parking_lot::")
-        || t.starts_with("lock_api::")
-        || t.contains("::lock_api::")
-    {
-        if t.contains("MutexGuard<")
-            || t.contains("MappedMutexGuard<")
-            || t.contains("RwLockReadGuard<")
-            || t.contains("RwLockWriteGuard<")
-            || t.contains("RwLockUpgradableReadGuard<")
-            || t.contains("MappedRwLockReadGuard<")
-            || t.contains("MappedRwLockWriteGuard<")
-        {
+    if is_parking_lot {
+        if matches!(
+            short,
+            "MutexGuard"
+                | "MappedMutexGuard"
+                | "RwLockReadGuard"
+                | "RwLockWriteGuard"
+                | "RwLockUpgradableReadGuard"
+                | "MappedRwLockReadGuard"
+                | "MappedRwLockWriteGuard"
+        ) {
             return Some(GuardKind::BlockingParkingLot);
         }
         return None;
     }
 
-    if t.contains("std::sync::") && (t.contains("MutexGuard<") || t.contains("RwLockReadGuard<") || t.contains("RwLockWriteGuard<")) {
-        return Some(GuardKind::BlockingStd);
+    if is_std {
+        if matches!(
+            short,
+            "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard"
+        ) {
+            return Some(GuardKind::BlockingStd);
+        }
+        return None;
     }
 
-    // Fallback for short/re-exported guard names (e.g., `MutexGuard<'_, T>`).
-    if t.contains("SemaphorePermit") {
+    if matches!(short, "SemaphorePermit" | "OwnedSemaphorePermit") {
         return Some(GuardKind::SemaphorePermit);
     }
-    if t.starts_with("MutexGuard<")
-        || t.starts_with("RwLockReadGuard<")
-        || t.starts_with("RwLockWriteGuard<")
+    if outer == short
+        && matches!(
+            short,
+            "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard"
+        )
     {
         return Some(GuardKind::BlockingStd);
     }
@@ -543,6 +583,54 @@ pub fn is_sync_or_guard_ty(ty_str: &str) -> bool {
     MARKERS.iter().any(|m| ty_str.contains(m))
 }
 
+/// True ONLY for sync resource types (Mutex, RwLock, Condvar, Barrier,
+/// Semaphore, Channel, Atomic) — explicitly excludes guard and permit types.
+pub fn is_sync_resource_ty(ty_str: &str) -> bool {
+    if classify_guard_type(ty_str).is_some()
+        || ty_str.contains("MutexGuard<")
+        || ty_str.contains("RwLockReadGuard<")
+        || ty_str.contains("RwLockWriteGuard<")
+        || ty_str.contains("OwnedMutexGuard<")
+        || ty_str.contains("OwnedRwLock")
+        || ty_str.contains("SemaphorePermit")
+    {
+        return false;
+    }
+    const MARKERS: &[&str] = &[
+        "Mutex<",
+        "RwLock<",
+        "Condvar",
+        "Barrier",
+        "Semaphore",
+        "Sender<",
+        "Receiver<",
+        "SyncSender<",
+        "Atomic",
+    ];
+    MARKERS.iter().any(|m| ty_str.contains(m))
+}
+
+/// True for lock guard types (and `LockResult<Guard>` wrappers). Returns false
+/// for `Arc<Mutex<T>>`, `Mutex<String>`, `Barrier`, `Sender`, etc.
+pub fn is_guard_or_lock_result_ty(ty_str: &str) -> bool {
+    if matches!(
+        classify_guard_type(ty_str),
+        Some(
+            GuardKind::BlockingStd
+                | GuardKind::BlockingParkingLot
+                | GuardKind::AsyncTokio
+        )
+    ) {
+        return true;
+    }
+    (ty_str.contains("Result<") || ty_str.contains("Option<") || ty_str.contains("ControlFlow<"))
+        && (ty_str.contains("MutexGuard<")
+            || ty_str.contains("RwLockReadGuard<")
+            || ty_str.contains("RwLockWriteGuard<")
+            || ty_str.contains("OwnedMutexGuard<")
+            || ty_str.contains("OwnedRwLock"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -640,6 +728,18 @@ mod tests {
             Some(GuardKind::SemaphorePermit)
         );
         assert!(!is_blocking_guard_across_await("tokio::sync::SemaphorePermit<'_>"));
+        assert_eq!(
+            classify_guard_type("std::sync::PoisonError<std::sync::MutexGuard<'_, u64>>"),
+            None
+        );
+        assert_eq!(
+            classify_guard_type("std::sync::TryLockError<std::sync::MutexGuard<'_, u64>>"),
+            None
+        );
+        assert_eq!(
+            classify_guard_type("std::result::Result<std::sync::MutexGuard<'_, u64>, ()>"),
+            None
+        );
     }
 
     #[test]
