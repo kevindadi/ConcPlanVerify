@@ -71,6 +71,12 @@ def build_mcp_server_entry(
         "PYTHONPATH": str(SRC_DIR.resolve()),
         "PYTHONUTF8": "1",
     }
+    if str(SRC_DIR) not in sys.path:
+        sys.path.insert(0, str(SRC_DIR))
+    from concplan.core.toolchain import find_concverify, find_concverify_mir
+    for key, path in (("CONCVERIFY_BIN", find_concverify()), ("CONCVERIFY_MIR", find_concverify_mir())):
+        if path:
+            env[key] = str(path.resolve())
     if concir_bin is not None:
         args.extend(["--binary", str(concir_bin.resolve())])
         env["CONCIR_BACKEND"] = str(concir_bin.resolve())
@@ -313,6 +319,10 @@ def main(argv: list[str] | None = None) -> int:
             f"v{check['server_info'].get('version')} ({check['tool_count']} tools)",
             flush=True,
         )
+
+        for key in ("concverify", "concverify_mir", "smt_solver"):
+            tool = check["toolchain_status"].get(key, {})
+            print(f"    {key} = {tool.get('path') or 'unavailable'}")
 
     target_path = (
         Path(args.config_path).expanduser().resolve()

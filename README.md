@@ -102,7 +102,7 @@ ConcPlanVerify/
 │   ├── setup_dev.py                # Developer bootstrapper (submodules, Rust backends, editable install, health check)
 │   └── install_mcp.py              # MCP server installer & host configurator (+ optional Skill install & stdio verify)
 ├── skills/
-│   └── concplan/SKILL.md           # Agent Skill guiding external hosts across the 14 zero-API-key MCP tools
+│   └── concplan/SKILL.md           # Agent Skill guiding external hosts across the 16 zero-API-key MCP tools
 ├── backends/
 │   ├── unipn/                      # Unified Petri Net engine (`hln` colored nets, `por`, `temporal`, `refinement`)
 │   ├── concir/                     # 7-crate Rust workspace (`concir-backend` SSoT CLI)
@@ -116,7 +116,7 @@ ConcPlanVerify/
 │   ├── code_verify/                # `AstHolePurityPlugin` (O1), `O3DataGuardPlugin` (O3), `SpnMirRefinementPlugin` (O2 + symbol attribution)
 │   ├── pipeline/                   # `subtask_refiner.py`, `build_approved_plan`, `run_e2e_pipeline`, 6 NL-only examples, manifest
 │   ├── cli/                        # `concplan` CLI (`plan`, `revise`, `build [--monolithic-fill]`, `e2e`, `mcp`)
-│   ├── mcp/                        # Zero-dependency stdio MCP server (`concplan-mcp`, 17 tools, 9 resources, 3 prompts)
+│   ├── mcp/                        # Zero-dependency stdio MCP server (`concplan-mcp`, 19 tools, 9 resources, 3 prompts)
 │   └── prompts/                    # Bundled prompt assets loaded via `importlib.resources`
 ├── examples/                       # NL-only concurrency benchmarks (each directory contains ONLY `spec.md`)
 ├── docs/
@@ -148,7 +148,7 @@ cargo build --release --manifest-path backends/spn/Cargo.toml   # optional: O2 M
 
 ### 2. Deliver as MCP + Agent Skill (`scripts/install_mcp.py`)
 
-When used as an MCP backend by an external coding agent (Claude Code, Cursor, Codex, Antigravity, etc.), the **14 deterministic formal-verification and codegen tools require zero extra LLM API keys** — the host agent itself drives planning and hole filling using [`skills/concplan/SKILL.md`](skills/concplan/SKILL.md).
+When used as an MCP backend by an external coding agent (Claude Code, Cursor, Codex, Antigravity, etc.), the **16 deterministic formal-verification and codegen tools require zero extra LLM API keys** — the host agent itself drives planning and hole filling using [`skills/concplan/SKILL.md`](skills/concplan/SKILL.md).
 
 ```bash
 # Preview MCP config & run live JSON-RPC stdio handshake self-test
@@ -205,7 +205,7 @@ python -m concplan verify-refinement --spec program.json --impl-net impl_net.jso
 
 ### MCP Server (`concplan-mcp`)
 
-ConcPlanVerify exposes **17** MCP tools (`concplan_plan`, `concplan_revise_plan`, `concplan_build_plan`, `concplan_validate_contract`, `concplan_lower_scir`, `concplan_check_model`, `concplan_summarize_modules`, `concplan_explore_model`, `concplan_check_req`, `concplan_verify_design`, `concplan_repair_model`, `concplan_export_cvn`, `concplan_codegen_skeleton`, `concplan_fill_holes`, `concplan_verify_code`, `concplan_list_examples`, `concplan_toolchain_status`), **9** documentation/prompt resources, and **3** guided prompts (`plan_concurrent_rust`, `revise_plan_with_feedback`, `repair_hole_violations`):
+ConcPlanVerify exposes **19** MCP tools (`concplan_plan`, `concplan_revise_plan`, `concplan_build_plan`, `concplan_validate_contract`, `concplan_lower_scir`, `concplan_check_model`, `concplan_summarize_modules`, `concplan_explore_model`, `concplan_check_req`, `concplan_verify_design`, `concplan_repair_model`, `concplan_export_cvn`, `concplan_codegen_skeleton`, `concplan_fill_holes`, `concplan_verify_code`, `concplan_analyze_crate`, `concplan_verify_domain`, `concplan_list_examples`, `concplan_toolchain_status`), **9** documentation/prompt resources, and **3** guided prompts (`plan_concurrent_rust`, `revise_plan_with_feedback`, `repair_hole_violations`):
 
 ```powershell
 python -m concplan mcp --list-tools
@@ -234,3 +234,7 @@ cargo test --manifest-path backends/concir/Cargo.toml
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — Submodule/backend builds, `.env` hygiene, multi-protocol LLM configuration, and MCP + Skill installation.
 - [`docs/MODEL_VERIFICATION_SEMANTICS.md`](docs/MODEL_VERIFICATION_SEMANTICS.md) — Sound bounded verification verdicts and conservative POR rules.
 - [`docs/REFINEMENT_SPEC.md`](docs/REFINEMENT_SPEC.md) — Schemas, CLI exit codes, and MCP wire contracts.
+
+## Unified verification
+
+The 19 MCP tools include `concplan_analyze_crate` and `concplan_verify_domain` from `backends/concverify/`. Use the [backend guide](backends/concverify/README.md) for the CLI commands and current coverage limits.

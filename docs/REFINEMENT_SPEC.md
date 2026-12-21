@@ -63,10 +63,14 @@ Emitted by `LlmTraceRecorder` in both Plan directories (`<plan_dir>/llm_trace/`)
 
 ## 3. MCP Surface (`concplan-mcp`, v0.8.0)
 
-- **Tools (17):**
+- **Tools (19):**
   - Plan Mode: `concplan_plan`, `concplan_revise_plan`, `concplan_build_plan`
   - Discovery & Validation: `concplan_toolchain_status`, `concplan_list_examples`, `concplan_validate_contract`
   - Model Verification: `concplan_lower_scir`, `concplan_check_model`, `concplan_summarize_modules`, `concplan_explore_model`, `concplan_check_req`, `concplan_verify_design`, `concplan_repair_model`, `concplan_export_cvn`
-  - Codegen & Static/MIR Verification: `concplan_codegen_skeleton`, `concplan_fill_holes`, `concplan_verify_code`
+  - Codegen & Static/MIR Verification: `concplan_codegen_skeleton`, `concplan_fill_holes`, `concplan_verify_code`, `concplan_analyze_crate`, `concplan_verify_domain`
 - **Resources (9):** `concplan://docs/{readme,architecture,refinement-spec}`, `concplan://prompts/{plan-intent-contract,scir-generation,plan-scir-repair,plan-blueprint-md,anchor-rust-synthesis,hole-repair}`
 - **Prompts (3):** `plan_concurrent_rust`, `revise_plan_with_feedback`, `repair_hole_violations`
+
+## Unified verification
+
+The 19 MCP tools include `concplan_analyze_crate` and `concplan_verify_domain` from `backends/concverify/`. Pass --codegen-map to extract-mir and verify-refinement for Anchor field binding. Refinement checks implementation properties and static facts before comparing observable synchronization labels. Invariant scope filters functions, locks and structs. An unmatched invariant produces UNKNOWN.

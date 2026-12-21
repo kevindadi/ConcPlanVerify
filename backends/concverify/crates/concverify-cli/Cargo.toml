@@ -1,0 +1,19 @@
+[package]
+name = "concverify-cli"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+serde_json.workspace=true
+sync-ir={path="../sync-ir"}
+protocol-engine={path="../protocol-engine"}
+codegen={path="../codegen"}
+domain-smt={path="../domain-smt"}
+[[bin]]
+name="concverify"
+path="src/main.rs"
+
+
+[[test]]
+name="cli"
+path="../../tests/cli.rs"

@@ -1,0 +1,695 @@
+use protocol_engine::{model_check::verify_sync, sem::outcome::Outcome};
+use std::{fs, process::Command};
+use sync_ir::sync::*;
+fn check(ir: &SyncIR) -> Outcome {
+    let c = serde_json::from_str(
+        r#"{"name":"protocol","properties":[{"kind":"deadlock_free","id":"dl"}]}"#,
+    )
+    .unwrap();
+    verify_sync(ir, &c, true).outcome
+}
+fn extract(label: &str, source: &str) -> SyncIR {
+    let dir = std::env::temp_dir().join(format!("concverify-{}-{label}", std::process::id()));
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[workspace]\n[package]\nname='probe'\nversion='0.1.0'\nedition='2024'",
+    )
+    .unwrap();
+    fs::write(dir.join("src/main.rs"), source).unwrap();
+    fs::write(
+        dir.join("map.json"),
+        if label == "helper" {
+            r#"{"hole_ranges":{"business":{"file":"main.rs","start_line":5,"end_line":5}}}"#
+        } else {
+            "{}"
+        },
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO"))
+        .current_dir(&dir)
+        .args(["check", "--offline"])
+        .env("RUSTC_WRAPPER", env!("CARGO_BIN_EXE_concverify-mir"))
+        .env(
+            "CONCVERIFY_MIR_FLAGS",
+            "--out sync.json --codegen-map map.json",
+        )
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let ir = serde_json::from_slice(&fs::read(dir.join("sync.json")).unwrap()).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    ir
+}
+const WORKERS: &str = r#"
+use std::sync::{Arc,Mutex};
+struct S{a:Mutex<u64>,b:Mutex<u64>}
+fn w1(s:Arc<S>){
+ let _x=s.a.lock().unwrap();
+ let _y=s.b.lock().unwrap();
+}
+fn w2(s:Arc<S>){
+ let _x=s.b.lock().unwrap();
+ let _y=s.a.lock().unwrap();
+}
+fn main(){
+ let s=Arc::new(S{a:Mutex::new(5),b:Mutex::new(0)});
+ let t=s.clone();
+ let h=std::thread::spawn(move||w1(t));
+ let k=std::thread::spawn(move||w2(s));
+ h.join().unwrap();k.join().unwrap();
+}
+"#;
+#[test]
+fn workers() {
+    for (case, src, expected) in [
+        ("same", WORKERS.replace("w2(s)", "w1(s)"), Outcome::Pass),
+        ("abba", WORKERS.into(), Outcome::Fail),
+    ] {
+        let ir = extract(case, &src);
+        let c = serde_json::from_str(
+            r#"{"name":"workers","properties":[{"kind":"deadlock_free","id":"dl"}]}"#,
+        )
+        .unwrap();
+        let report = verify_sync(&ir, &c, true);
+        if expected == Outcome::Fail {
+            assert!(
+                report
+                    .diagnostics
+                    .iter()
+                    .any(|d| !d.causal_trace.is_empty())
+            );
+            assert!(
+                ir.locations
+                    .values()
+                    .any(|p| p.file.ends_with("main.rs") && p.line == 5)
+            );
+        }
+        assert_eq!(
+            report.outcome, expected,
+            "{:?} {report:?}",
+            ir.facts.soundness_boundary
+        );
+    }
+}
+#[test]
+fn suspended() {
+    let ir = extract(
+        "suspend",
+        r#"async fn pending(){}
+ async fn worker(m:&std::sync::Mutex<u32>){
+ let g=m.lock().unwrap();
+ pending().await;
+ drop(g);
+ }
+ fn main(){}"#,
+    );
+    assert_eq!(
+        check(&ir),
+        Outcome::Fail,
+        "{:?}",
+        ir.facts.soundness_boundary
+    );
+    assert_eq!(ir.facts.lock_across_await[0].yield_span.line, 4);
+}
+
+#[test]
+fn helper_in_macro() {
+    let ir = extract(
+        "helper",
+        r#"use std::sync::Mutex;
+ fn inner(m:&Mutex<u32>){let _g=m.lock().unwrap();}
+ macro_rules! hidden {($m:expr)=>{inner($m)}}
+ fn main(){let m=Mutex::new(0);
+ hidden!(&m);
+ }"#,
+    );
+    assert_eq!(check(&ir), Outcome::Fail);
+    let p = &ir.facts.o1_purity[0];
+    assert_eq!(p.chain[1], "inner");
+    assert_eq!(p.span.line, 5);
+    assert!(!p.pure);
+}
+#[test]
+fn dynamic_alias() {
+    let ir = extract(
+        "dynamic",
+        r#"use std::sync::{Arc,Mutex};
+ fn f(v:Vec<Arc<Mutex<u64>>>,i:usize){let _g=v[i].lock().unwrap();}
+ fn main(){}"#,
+    );
+    assert_eq!(check(&ir), Outcome::Unknown);
+    assert!(!ir.facts.soundness_boundary.alias_complete);
+}
+#[test]
+fn split() {
+    let ir = extract(
+        "split",
+        r#"fn main(){let m=std::sync::Mutex::new(5);
+ let g=m.lock().unwrap();
+ let x=*g;
+ drop(g);
+ if x>0{*m.lock().unwrap()-=1;}
+ }"#,
+    );
+    assert_eq!(check(&ir), Outcome::Fail);
+    let a = &ir.facts.toctou_splits[0];
+    assert_eq!(
+        (
+            a.read_span.line,
+            a.drop_span.line,
+            a.reacquire_span.line,
+            a.write_span.line
+        ),
+        (3, 4, 5, 5)
+    );
+}
+#[test]
+fn exits() {
+    let ir = extract(
+        "exits",
+        r#"use std::sync::Mutex;
+ struct Pair{a:i64,b:i64}
+ fn transfer(m:&Mutex<Pair>,amt:i64,ok:Result<(),()>)->Result<(),()>{
+ let mut g=m.lock().unwrap();
+ g.a-=amt;
+ ok?;
+ g.b+=amt;
+ Ok(())
+ }
+ fn main(){}"#,
+    );
+    let sec = &ir.sections[0];
+    assert!(sec.blocks.iter().any(|b| matches!(
+        b.next,
+        Terminator::Exit(Exit {
+            kind: ExitKind::UnwindExit,
+            ..
+        })
+    )));
+    assert!(sec.complete, "{sec:?}");
+    assert!(sec.blocks.iter().any(|b| matches!(
+        b.next,
+        Terminator::Exit(Exit {
+            kind: ExitKind::EarlyReturnErr,
+            ..
+        })
+    )));
+}
+
+#[test]
+fn unsafe_boundary() {
+    let ir = extract(
+        "unsafe",
+        r#"fn main(){unsafe {std::hint::unreachable_unchecked()}}"#,
+    );
+    assert!(!ir.facts.soundness_boundary.unsafe_free);
+    assert_eq!(check(&ir), Outcome::Unknown);
+}
+fn conservation() -> DomainInvariant {
+    let sum = |a, b| Expr::Bin(Binary::Add, Box::new(a), Box::new(b));
+    DomainInvariant::Conservation {
+        scope: Default::default(),
+        id: "sum".into(),
+        expr_lhs: sum(Expr::Var("a".into()), Expr::Var("b".into())),
+        expr_rhs: sum(Expr::Pre("a".into()), Expr::Pre("b".into())),
+    }
+}
+fn domain(label: &str, src: &str, inv: DomainInvariant) -> Vec<domain_smt::ResultRow> {
+    let ir = extract(label, src);
+    let s = &ir.sections[0];
+    assert!(s.complete, "{s:?}");
+    domain_smt::verify(
+        s,
+        &inv,
+        "auto",
+        &std::env::temp_dir().join("concverify-tests"),
+    )
+}
+const TRANSFER: &str = r#"use std::sync::Mutex;
+ struct Pair{a:u64,b:u64}
+ fn transfer(m:&Mutex<Pair>,amt:u64,ok:Result<(),()>)->Result<(),()>{
+ let mut g=m.lock().unwrap();
+ if g.a>=amt && g.b<=100 && amt<=100 {
+ g.a-=amt;
+ g.b+=amt;
+ }
+ Ok(())
+ }
+ fn main(){}"#;
+#[test]
+fn valid_transfer() {
+    let rows = domain("valid", TRANSFER, conservation());
+    assert!(rows.iter().all(|r| r.verdict == "PASS"), "{rows:?}");
+}
+#[test]
+fn buggy_transfer() {
+    let rows = domain("buggy", &TRANSFER.replace("b+=amt", "b+=0"), conservation());
+    assert!(
+        rows.iter()
+            .any(|r| r.verdict == "FAIL" && r.model["amt"] != "0"),
+        "{rows:?}"
+    );
+}
+#[test]
+fn error_transfer() {
+    let rows = domain(
+        "error",
+        &TRANSFER.replace("g.b+=", "ok?;g.b+="),
+        conservation(),
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.verdict == "FAIL" && matches!(r.exit, Some(ExitKind::EarlyReturnErr))),
+        "{rows:?}"
+    );
+}
+const LEASE: &str = r#"use std::sync::Mutex;
+ struct Pool{active:u64}
+ fn take(m:&Mutex<Pool>,cap:u64){
+ let mut g=m.lock().unwrap();
+ if g.active<cap {g.active+=1;}
+ }
+ fn main(){}"#;
+fn bounds() -> DomainInvariant {
+    DomainInvariant::Bounds {
+        scope: Default::default(),
+        id: "leases".into(),
+        expr: Expr::Var("active".into()),
+        min: Expr::Int(0),
+        max: Expr::Var("cap".into()),
+    }
+}
+#[test]
+fn leases() {
+    let rows = domain("lease", LEASE, bounds());
+    assert!(rows.iter().all(|r| r.verdict == "PASS"), "{rows:?}");
+}
+#[test]
+fn missing_guard() {
+    let rows = domain("unguarded", &LEASE.replace("if g.active<cap", ""), bounds());
+    assert!(
+        rows.iter()
+            .any(|r| r.verdict == "FAIL" && r.model["active"] == r.model["cap"]),
+        "{rows:?}"
+    );
+}
+#[test]
+fn missing_solver() {
+    let ir = extract("missing", LEASE);
+    let inv = DomainInvariant::Predicate {
+        scope: Default::default(),
+        id: "nonlinear".into(),
+        pre: None,
+        post: Expr::Bin(
+            Binary::Eq,
+            Box::new(Expr::Bin(
+                Binary::Mul,
+                Box::new(Expr::Var("active".into())),
+                Box::new(Expr::Var("cap".into())),
+            )),
+            Box::new(Expr::Int(0)),
+        ),
+        check_err_exits: true,
+    };
+    let rows = domain_smt::verify(
+        &ir.sections[0],
+        &inv,
+        "nonexistent-concverify-solver",
+        &std::env::temp_dir().join("concverify-tests"),
+    );
+    assert!(
+        rows.iter().all(|r| r.verdict == "UNKNOWN"
+            && r.reason == "solver_unavailable"
+            && r.query.as_ref().unwrap().exists()),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn readers() {
+    let ir = extract(
+        "readers",
+        r#"fn main(){
+ let m=std::sync::RwLock::new(0);
+ let _read=m.read().unwrap();
+ }"#,
+    );
+    assert_eq!(check(&ir), Outcome::Pass, "{:?}", ir.facts);
+}
+
+#[test]
+fn checked_and_saturating() {
+    let rows = domain(
+        "idioms",
+        r#"use std::sync::Mutex;
+ struct Pool{active:u64}
+ fn f(m:&Mutex<Pool>)->Option<()>{
+ let mut g=m.lock().unwrap();
+ g.active=g.active.checked_add(1)?;
+ g.active=g.active.saturating_sub(1);
+ Some(())
+ }
+ fn main(){}"#,
+        DomainInvariant::Conservation {
+            scope: Default::default(),
+            id: "cancel".into(),
+            expr_lhs: Expr::Var("active".into()),
+            expr_rhs: Expr::Pre("active".into()),
+        },
+    );
+    assert!(rows.iter().all(|r| r.verdict == "PASS"), "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|r| matches!(r.exit, Some(ExitKind::EarlyReturnErr)))
+    );
+}
+
+#[test]
+fn finite_channel_retains_payload_and_boundary() {
+    let ir = extract(
+        "channel",
+        r#"fn main(){
+ let (tx,rx)=std::sync::mpsc::sync_channel(1);
+ tx.send(42).unwrap();
+ let _msg=rx.recv().unwrap();
+ }"#,
+    );
+    let ops = &ir.program.modules[0].functions[0].body;
+    assert!(
+        ops.iter()
+            .any(|s| matches!(&s.op,sync_ir::ast::Op::ChannelSend{value,..} if value=="42")),
+        "{ir:?}"
+    );
+    assert_eq!(check(&ir), Outcome::Unknown);
+}
+
+#[test]
+fn validator_residual() {
+    let src = TRANSFER
+        .replace("ok:Result<(),()>", "ok:bool")
+        .replace("g.b+=", "validate(ok)?;g.b+=")
+        + "\nfn validate(ok:bool)->Result<(),()>{if ok{Ok(())}else{Err(())}}";
+    let rows = domain("validator", &src, conservation());
+    assert!(
+        rows.iter().any(|r| r.verdict == "FAIL"
+            && matches!(r.exit, Some(ExitKind::EarlyReturnErr))
+            && r.model["ok"] == "false"),
+        "{rows:?}"
+    );
+}
+#[test]
+fn explicit_drop() {
+    let ir = extract(
+        "explicit",
+        r#"fn main(){
+ let m=std::sync::Mutex::new(1u64);
+ let mut g=m.lock().unwrap();
+ *g=2;
+ drop(g);
+ }"#,
+    );
+    assert!(ir.sections[0].blocks.iter().any(|b| matches!(
+        b.next,
+        Terminator::Exit(Exit {
+            kind: ExitKind::DropExit,
+            ..
+        })
+    )));
+}
+
+const PAIR: &str = r#"use std::sync::{Mutex,Condvar,Arc};
+fn main(){
+ let p=Arc::new((Mutex::new(false),Condvar::new()));
+ let pair=p.clone();
+ let h=std::thread::spawn(move||{let mut g=p.0.lock().unwrap();*g=true;p.1.notify_one();});
+ let mut g=pair.0.lock().unwrap();
+ while !*g {g=pair.1.wait(g).unwrap();}
+ h.join().unwrap();
+}"#;
+#[test]
+fn condition() {
+    for (case, src, expected) in [
+        ("wake", PAIR.to_string(), Outcome::Pass),
+        ("lost", PAIR.replace("p.1.notify_one();", ""), Outcome::Fail),
+    ] {
+        let ir = extract(case, &src);
+        let c=serde_json::from_str(r#"{"name":"c","properties":[{"kind":"deadlock_free","id":"dl"},{"kind":"health","id":"health","checks":["lost_wakeup","partial_deadlock","resource_leak","double_lock"]}]}"#).unwrap();
+        let r = verify_sync(&ir, &c, true);
+        assert_eq!(
+            r.outcome, expected,
+            "{case} {:?} {:?} {:?}",
+            r.invalid, ir.facts.soundness_boundary, ir.program
+        );
+    }
+}
+const TWO: &str = r#"use std::sync::Mutex;
+fn transfer(a:&Mutex<u64>,b:&Mutex<u64>,amt:u64,ok:Result<(),()>)->Result<(),()>{
+ let mut ga=a.lock().unwrap();let mut gb=b.lock().expect("ok");
+ if *ga>=amt && *gb<=100 && amt<=100{*ga-=amt; *gb+=amt;}
+ Ok(())
+}
+fn main(){}"#;
+#[test]
+fn nested() {
+    for (case, src) in [
+        ("valid2", TWO.to_string()),
+        ("broken2", TWO.replace("gb+=amt", "gb+=0")),
+        ("err2", TWO.replace("*gb+=", "ok?;*gb+=")),
+    ] {
+        let ir = extract(case, &src);
+        assert_eq!(ir.sections.len(), 1, "{:?}", ir.sections);
+        let sec = &ir.sections[0];
+        assert!(sec.complete && sec.locks == ["a", "b"], "{sec:?}");
+        let rows = domain_smt::verify(
+            sec,
+            &conservation(),
+            "auto",
+            &std::env::temp_dir().join("concverify-tests"),
+        );
+        if case == "valid2" {
+            assert!(rows.iter().all(|r| r.verdict == "PASS"), "{rows:?}")
+        } else {
+            assert!(
+                rows.iter().any(|r| r.verdict == "FAIL"
+                    && r.model["amt"] != "0"
+                    && (case != "err2" || matches!(r.exit, Some(ExitKind::EarlyReturnErr)))),
+                "{rows:?}"
+            )
+        }
+    }
+}
+#[test]
+fn idioms() {
+    for (label, body) in [
+        ("iflet", "if let Ok(mut g)=m.lock(){*g+=1;}"),
+        ("matching", "match m.lock(){Ok(mut g)=>*g+=1,Err(_)=>()}"),
+        ("question", "let mut g=m.lock()?;*g+=1;"),
+    ] {
+        let src = format!(
+            "use std::sync::*; fn f(m:&Mutex<u64>)->Result<(),PoisonError<MutexGuard<'_,u64>>>{{ {body} Ok(()) }} fn main(){{}}"
+        );
+        let ir = extract(label, &src);
+        assert!(ir.sections[0].complete, "{label} {:?}", ir.sections);
+        assert_eq!(
+            check(&ir),
+            Outcome::Pass,
+            "{label} {:?}",
+            sync_ir::validate::validate(&ir.program)
+        );
+    }
+}
+
+#[test]
+fn release_workflows() {
+    use serde_json::{Value, json};
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let cli = base
+        .join("target/release")
+        .join(format!("concverify{}", std::env::consts::EXE_SUFFIX));
+    if !cli.is_file() {
+        assert!(
+            Command::new("rustup")
+                .current_dir(&base)
+                .args([
+                    "run",
+                    "stable",
+                    "cargo",
+                    "build",
+                    "--offline",
+                    "--release",
+                    "--bin",
+                    "concverify"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let root = base.join("target").join(format!(
+        "workflow-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let program: Value = serde_json::from_str(include_str!("fixtures/abba.json")).unwrap();
+    let ir = json!({"schema":"concverify-sync-ir/1","program":program,"locations":{},"sections":[],"facts":{"effects":{},"o1_purity":[],"o3_data_guards":[],"lock_across_await":[],"toctou_splits":[],"soundness_boundary":{"unsafe_free":true,"alias_complete":true,"color_complete":true,"unmodeled_ops":[]}}});
+    fs::write(root.join("ir.json"), ir.to_string()).unwrap();
+    fs::write(root.join("c.json"), include_str!("fixtures/deadlock.json")).unwrap();
+    let run = |args: &str, code: i32| {
+        let output = Command::new(&cli)
+            .env("CONCVERIFY_MIR", env!("CARGO_BIN_EXE_concverify-mir"))
+            .current_dir(&root)
+            .args(args.split_whitespace())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{args}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            result["verdict"],
+            ["PASS", "FAIL", "ERROR", "UNKNOWN", "INVALID", "UNSUPPORTED"][code as usize]
+        );
+        result
+    };
+
+    let mut fixed = ir;
+    fixed["program"]["modules"][0]["functions"][2]["body"] =
+        fixed["program"]["modules"][0]["functions"][1]["body"].clone();
+    fs::write(root.join("spec.json"), fixed.to_string()).unwrap();
+    run("explore spec.json c.json", 0);
+    run("codegen spec.json --out anchor", 0);
+    let source = root.join("anchor/src/main.rs");
+    let original = fs::read_to_string(&source).unwrap();
+    let mut map: Value =
+        serde_json::from_slice(&fs::read(root.join("anchor/codegen.json")).unwrap()).unwrap();
+    for hole in map["fn_holes"].as_array().unwrap().clone() {
+        map["fn_hole_ranges"][hole["id"].as_str().unwrap()] = hole.clone();
+    }
+    let mut filled=original.replace("let _ = &shared;", "let _a=shared.r_main__a.lock().unwrap(); let v=1; let _b=shared.r_main__b.lock().unwrap(); let _=v;");
+    assert_ne!(original, filled);
+    let mut lines = filled.lines().map(String::from).collect::<Vec<_>>();
+    let i = lines
+        .iter()
+        .rposition(|line| line.contains("let _a="))
+        .unwrap();
+    lines[i] = lines[i].replace("let _=v;", "\n let _=v;");
+    map["hole_ranges"]["pure"] = json!({"file":"src/main.rs","start_line":i+2,"end_line":i+2});
+    fs::write(root.join("anchor/codegen.json"), map.to_string()).unwrap();
+    filled = lines.join("\n");
+    let extract =
+        "extract-mir --project-dir anchor --out mir.json --codegen-map anchor/codegen.json";
+    let refine = "verify-refinement --spec spec.json --impl mir.json --contract c.json --codegen-map anchor/codegen.json";
+    fs::write(&source, &filled).unwrap();
+    run(extract, 0);
+    let imp: SyncIR = serde_json::from_slice(&fs::read(root.join("mir.json")).unwrap()).unwrap();
+    assert!(imp.facts.o1_purity.iter().all(|p| p.pure));
+    run(refine, 0);
+    let mut bad = serde_json::to_value(&imp).unwrap();
+    bad["facts"]["o1_purity"] = json!([{"hole_id":"impure","pure":false,"chain":["t1","helper"],"span":{"file":"src/main.rs","line":1,"col":1,"end_line":1,"end_col":1}}]);
+    fs::write(root.join("bad.json"), bad.to_string()).unwrap();
+    run(&refine.replace("mir.json", "bad.json"), 1);
+    fs::write(root.join("never.json"),r#"{"name":"never","properties":[{"id":"never","kind":"unreachable","bad":{"kind":"function_completed","function":"main::t1"}}]}"#).unwrap();
+    run(
+        &refine.replace("--contract c.json", "--contract never.json"),
+        1,
+    );
+    lines[i] = lines[i]
+        .replace("__a", "__tmp")
+        .replace("__b", "__a")
+        .replace("__tmp", "__b");
+    fs::write(&source, lines.join("\n")).unwrap();
+    run(extract, 0);
+    run(refine, 1);
+    fs::create_dir_all(root.join("probe/src")).unwrap();
+    fs::write(
+        root.join("probe/Cargo.toml"),
+        "[workspace]\n[package]\nname='probe'\nversion='0.1.0'\nedition='2024'",
+    )
+    .unwrap();
+    let write = |s: &str| fs::write(root.join("probe/src/main.rs"), s).unwrap();
+    write(PAIR);
+    assert_eq!(run("analyze-crate probe", 0)["complete"], true);
+    write(&PAIR.replace("p.1.notify_one();", ""));
+    run("analyze-crate probe", 1);
+    let mut inv = json!(conservation());
+    let contract = |v: &Value| {
+        fs::write(
+            root.join("d.json"),
+            json!({"name":"sum","domain_invariants":[v]}).to_string(),
+        )
+        .unwrap()
+    };
+    let analyze = "analyze-crate probe --out model.json --contract d.json";
+    let verify = "verify-domain model.json d.json";
+    let both = TRANSFER.replace(".unwrap()", ".expect(\"ok\")")
+        + "\nstruct Metrics{hits:u64} fn bump(m:&Mutex<Metrics>){let mut g=m.lock().unwrap();g.hits+=1;}";
+    for scope in [json!({}), json!({"structs":["Pair"]})] {
+        inv["scope"] = scope;
+        contract(&inv);
+        write(&both);
+        assert_eq!(run(analyze, 0)["complete"], true);
+        run(verify, 0);
+        write(&both.replace("b+=amt", "b+=0"));
+        run(analyze, 1);
+        run(verify, 1);
+    }
+    inv["scope"] = json!({"structs":["NonExistent"]});
+    contract(&inv);
+    assert_eq!(run(verify, 3)["reason"], "no_matching_section");
+    assert!(!root.join("concplan-out").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn atomic_orderings() {
+    let ir = extract(
+        "atomics",
+        r#"use std::sync::atomic::{AtomicU64,Ordering::*};
+ static X:AtomicU64=AtomicU64::new(0);
+ fn main(){
+ let h=std::thread::spawn(||{X.store(2,Release);X.fetch_add(1,AcqRel);});
+ X.load(Acquire);X.load(Relaxed);let _=X.compare_exchange(3,4,SeqCst,Relaxed);
+ h.join().unwrap();
+ }"#,
+    );
+    let c=serde_json::from_str(r#"{"name":"atom","properties":[{"kind":"health","id":"weak","checks":["weak_ordering_hazard"]}]}"#).unwrap();
+    let report = verify_sync(&ir, &c, false);
+    assert_eq!(
+        report.outcome,
+        Outcome::Fail,
+        "{:?} {:?} {:?}",
+        report.invalid,
+        ir.facts.soundness_boundary,
+        ir.program
+    );
+}
+
+#[test]
+fn scalar_wait() {
+    let src = PAIR
+        .replace("new(false)", "new(0u64)")
+        .replace("*g=true", "*g=1")
+        .replace("!*g", "*g==0");
+    let ir = extract("numeric", &src);
+    assert_eq!(
+        check(&ir),
+        Outcome::Pass,
+        "{:?}",
+        ir.facts.soundness_boundary
+    );
+}

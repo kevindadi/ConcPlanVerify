@@ -184,3 +184,16 @@ def from_dir(directory: Path | str, *, label: str | None = None) -> ToolchainCon
         spn=find_spn(),
         label=label or d.name,
     )
+
+
+CONCVERIFY_RELEASE = REPO / "backends/concverify/target/release"
+
+
+def find_concverify(explicit: Path | str | None = None) -> Path | None:
+    return find_binary("concverify", explicit=explicit, env_var="CONCVERIFY_BIN",
+                       search_dirs=(CONCVERIFY_RELEASE,), check_toolchain_env=False)
+
+
+def find_concverify_mir(explicit: Path | str | None = None) -> Path | None:
+    return find_binary("concverify-mir", explicit=explicit, env_var="CONCVERIFY_MIR",
+                       search_dirs=(CONCVERIFY_RELEASE,), check_toolchain_env=False)

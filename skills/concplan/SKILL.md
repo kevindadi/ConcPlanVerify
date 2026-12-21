@@ -7,7 +7,7 @@ description: Design, formally verify, and implement concurrent Rust programs usi
 
 Use this skill together with the **`concplan`** MCP server (`concplan-mcp`).
 
-**Core principle:** You (the host coding agent) act as the reasoning and synthesis engine; `concplan-mcp` provides deterministic, zero-API-key formal verification (`UniPN` / `ConcIR` / `SPN`) and `#![forbid(unsafe_code)]` skeleton generation. Prefer the **14 deterministic MCP tools** directly rather than calling internal LLM wrapper tools (`concplan_plan` / `concplan_build_plan`), unless the user explicitly asks to invoke ConcPlanVerify's standalone LLM pipeline.
+**Core principle:** You (the host coding agent) act as the reasoning and synthesis engine; `concplan-mcp` provides deterministic, zero-API-key formal verification (`UniPN` / `ConcIR` / `SPN`) and `#![forbid(unsafe_code)]` skeleton generation. Prefer the **16 deterministic MCP tools** directly rather than calling internal LLM wrapper tools (`concplan_plan` / `concplan_build_plan`), unless the user explicitly asks to invoke ConcPlanVerify's standalone LLM pipeline.
 
 ## Step 0: Preflight Check
 
@@ -72,3 +72,9 @@ Never jump directly into writing concurrent Rust before proving the synchronizat
 | Model Verification & Repair | `concplan_lower_scir`, `concplan_check_model`, `concplan_summarize_modules`, `concplan_explore_model`, `concplan_repair_model`, `concplan_check_req`, `concplan_verify_design`, `concplan_export_cvn` |
 | Safe Rust Codegen & Verification | `concplan_codegen_skeleton`, `concplan_fill_holes`, `concplan_verify_code` |
 | Standalone Sub-LLM Orchestration *(optional)* | `concplan_plan`, `concplan_revise_plan`, `concplan_build_plan` |
+
+## Existing Rust crates and business invariants
+
+Use `concplan_analyze_crate` on a trusted local `crate_dir`. Cargo runs offline and can execute build scripts. Supply an optional `codegen_map` path for Anchor hole attribution and a `contract` for protocol and domain checks. Inspect MIR facts, guard spans, lock cycles and the soundness boundary. The default checks cover deadlock, partial deadlock, lost wakeups, double locking and resource leaks.
+
+Use `concplan_verify_domain` with `sync_ir` and a `contract` containing `domain_invariants`. Both inputs accept JSON objects or file paths. Choose `auto`, `z3` or `cvc5` for `solver`. Inspect each exit, variable assignment and saved SMT query relative to the reported workdir. Treat UNKNOWN and incomplete reports as unresolved. Keep the existing verification gates enabled during migration.

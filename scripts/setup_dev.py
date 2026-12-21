@@ -165,7 +165,7 @@ def _health_check() -> int:
         sys.path.insert(0, src_dir)
 
     import concplan
-    from concplan.core.toolchain import find_concir_backend, find_lockbud, find_spn
+    from concplan.core.toolchain import find_concir_backend, find_lockbud, find_spn, find_concverify, find_concverify_mir
     from concplan.mcp.server import create_server
 
     concir_bin = find_concir_backend()
@@ -181,6 +181,9 @@ def _health_check() -> int:
 
     report = {
         "concplan_version": concplan.__version__,
+        "concverify": str(find_concverify() or "") or None,
+        "concverify_mir": str(find_concverify_mir() or "") or None,
+        "smt_solver": os.environ.get("CONCVERIFY_SMT_SOLVER") or shutil.which("z3") or shutil.which("cvc5"),
         "python": sys.executable,
         "concir_backend": {
             "available": concir_bin is not None and concir_ok,
@@ -227,6 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--with-third-party", action="store_true", help="Also initialize optional third_party submodules.")
     p.add_argument("--skip-python", action="store_true", help="Skip `pip install -e .`.")
     p.add_argument("--legacy-openai", action="store_true", help="Install optional legacy `openai` SDK extra.")
+    p.add_argument("--skip-concverify", action="store_true", help="Skip both unified Rust binaries.")
     p.add_argument("--skip-concir", action="store_true", help="Skip building concir-backend.")
     p.add_argument("--skip-spn", action="store_true", help="Skip building optional spn MIR analyzer.")
     p.add_argument("--require-spn", action="store_true", help="Fail setup if optional spn build fails.")
@@ -243,6 +247,19 @@ def main(argv: list[str] | None = None) -> int:
             _install_python_package(legacy_openai=args.legacy_openai)
         if not args.skip_concir:
             _build_concir(offline=args.offline)
+        if not args.skip_concverify:
+            manifest = REPO_ROOT / "backends" / "concverify" / "Cargo.toml"
+            for channel, binary in (("stable", "concverify"), ("nightly-2026-11-25", "concverify-mir")):
+                cmd = ["cargo", f"+{channel}", "build", "--release", "--manifest-path", str(manifest), "--bin", binary]
+                if binary == "concverify-mir":
+                    if not any(tc.startswith(channel) for tc in _installed_rust_toolchains()):
+                        print(f"[WARN] Skipping MIR extraction. Install with rustup toolchain install {channel} "
+                              "--component rustc-dev,rust-src,llvm-tools-preview", file=sys.stderr)
+                        continue
+                    cmd.extend(["-p", "mir-extractor"])
+                if args.offline:
+                    cmd.append("--offline")
+                _run(cmd)
         if not args.skip_spn:
             _build_spn(offline=args.offline, require_spn=args.require_spn)
     return _health_check()

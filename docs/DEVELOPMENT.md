@@ -61,7 +61,7 @@ rm -rf "$BUILD_TMP"
 
 ## 2. Delivering ConcPlanVerify as an MCP Server + Skill (`scripts/install_mcp.py`)
 
-When integrated into an external coding agent (Claude Code, Cursor, Codex, Antigravity, etc.), **the host agent acts as the reasoning engine** while `concplan-mcp` serves as its deterministic formal verification and Safe Rust skeleton backend. The 14 atomic verification/codegen MCP tools require **no extra LLM API key**.
+When integrated into an external coding agent (Claude Code, Cursor, Codex, Antigravity, etc.), **the host agent acts as the reasoning engine** while `concplan-mcp` serves as its deterministic formal verification and Safe Rust skeleton backend. The 16 atomic verification/codegen MCP tools require **no extra LLM API key**.
 
 Use [`scripts/install_mcp.py`](../scripts/install_mcp.py) to verify the live JSON-RPC 2.0 stdio handshake, register the MCP server, and optionally install the companion workflow skill ([`skills/concplan/SKILL.md`](../skills/concplan/SKILL.md)):
 
@@ -109,3 +109,7 @@ Only needed if running standalone `concplan plan` / `revise` / `build` / `e2e` c
 | `chat_completions` (`chat-completions`, `openai`) | `POST <base>/chat/completions` | `Authorization: Bearer <key>` | Stdlib HTTP OpenAI-compatible Chat Completions endpoint. |
 
 Base URLs with or without a trailing `/` or `/v1` are normalized automatically to prevent duplicate `/v1/v1` segments.
+
+## Unified verification
+
+The 19 MCP tools include `concplan_analyze_crate` and `concplan_verify_domain` from `backends/concverify/`. Run python scripts/setup_dev.py to build both binaries. Use --skip-concverify to omit both. The MIR wrapper requires nightly-2026-11-25 with rustc-dev, rust-src and llvm-tools-preview. Install Z3 or cvc5 for domain proofs.
