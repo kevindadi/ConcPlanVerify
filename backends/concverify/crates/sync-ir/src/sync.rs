@@ -12,10 +12,23 @@ pub enum Schema {
     V1,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InitState {
+    #[serde(default)]
+    pub struct_names: Vec<String>,
+    pub function: String,
+    pub lock: String,
+    pub values: BTreeMap<String, Expr>,
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<SourceSpan>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncIR {
     pub schema: Schema,
     pub program: Program,
     pub sections: Vec<CriticalSectionIr>,
+    #[serde(default)]
+    pub initializations: Vec<InitState>,
     pub facts: MirFacts,
     pub locations: BTreeMap<String, SourceSpan>,
 }
@@ -43,7 +56,7 @@ pub enum ScalarTy {
     U128,
     Usize,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Binary {
     Add,
     Sub,
@@ -60,7 +73,7 @@ pub enum Binary {
     SaturatingAdd,
     SaturatingSub,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Expr {
     Int(#[serde(deserialize_with = "integer")] i128),
     Bool(bool),
@@ -70,12 +83,13 @@ pub enum Expr {
     Bin(Binary, Box<Expr>, Box<Expr>),
     If(Box<Expr>, Box<Expr>, Box<Expr>),
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExitKind {
     Normal,
     EarlyReturnErr,
     DropExit,
     UnwindExit,
+    Init,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Exit {
@@ -247,6 +261,103 @@ pub struct InvariantScope {
     pub structs: Vec<String>,
 }
 impl DomainInvariant {
+    pub fn id(&self) -> &str {
+        match self {
+            DomainInvariant::Conservation { id, .. }
+            | DomainInvariant::Bounds { id, .. }
+            | DomainInvariant::Monotonic { id, .. }
+            | DomainInvariant::Predicate { id, .. } => id,
+        }
+    }
+
+    pub fn scope(&self) -> &InvariantScope {
+        match self {
+            DomainInvariant::Conservation { scope, .. }
+            | DomainInvariant::Bounds { scope, .. }
+            | DomainInvariant::Monotonic { scope, .. }
+            | DomainInvariant::Predicate { scope, .. } => scope,
+        }
+    }
+
+    pub fn has_init_obligation(&self) -> bool {
+        fn has_pre(e: &Expr) -> bool {
+            match e {
+                Expr::Pre(_) => true,
+                Expr::Not(a) => has_pre(a),
+                Expr::Bin(_, a, b) => has_pre(a) || has_pre(b),
+                Expr::If(c, a, b) => has_pre(c) || has_pre(a) || has_pre(b),
+                _ => false,
+            }
+        }
+        match self {
+            DomainInvariant::Monotonic { .. } => false,
+            DomainInvariant::Conservation {
+                expr_lhs, expr_rhs, ..
+            } => !has_pre(expr_lhs) && !has_pre(expr_rhs),
+            DomainInvariant::Bounds { expr, min, max, .. } => {
+                !has_pre(expr) && !has_pre(min) && !has_pre(max)
+            }
+            DomainInvariant::Predicate { post, .. } => !has_pre(post),
+        }
+    }
+
+    pub fn matches_init(&self, init: &InitState) -> bool {
+        use DomainInvariant::*;
+        let (scope, exprs): (&InvariantScope, Vec<&Expr>) = match self {
+            Conservation {
+                scope,
+                expr_lhs,
+                expr_rhs,
+                ..
+            } => (scope, vec![expr_lhs, expr_rhs]),
+            Bounds {
+                scope,
+                expr,
+                min,
+                max,
+                ..
+            } => (scope, vec![expr, min, max]),
+            Monotonic { scope, expr, .. } => (scope, vec![expr]),
+            Predicate { scope, post, .. } => (scope, vec![post]),
+        };
+        if scope.locks.is_empty() && scope.structs.is_empty() {
+            fn collect_vars<'a>(e: &'a Expr, out: &mut BTreeSet<&'a str>) {
+                match e {
+                    Expr::Var(k) => {
+                        out.insert(k.as_str());
+                    }
+                    Expr::Not(a) => collect_vars(a, out),
+                    Expr::Bin(_, a, b) => {
+                        collect_vars(a, out);
+                        collect_vars(b, out);
+                    }
+                    Expr::If(a, b, c) => {
+                        collect_vars(a, out);
+                        collect_vars(b, out);
+                        collect_vars(c, out);
+                    }
+                    _ => {}
+                }
+            }
+            let mut vars = BTreeSet::new();
+            for e in &exprs {
+                collect_vars(e, &mut vars);
+            }
+            if vars.is_empty() {
+                return true;
+            }
+            if init.complete {
+                return vars.iter().all(|k| init.values.contains_key(*k));
+            }
+            return vars
+                .iter()
+                .any(|k| init.values.contains_key(*k) || init.lock == *k);
+        }
+        (scope.locks.is_empty() || scope.locks.contains(&init.lock))
+            && (scope.structs.is_empty()
+                || scope.structs.iter().any(|k| init.struct_names.contains(k)))
+    }
+
     pub fn matches(&self, s: &CriticalSectionIr) -> bool {
         use DomainInvariant::*;
         let (scope, exprs) = match self {

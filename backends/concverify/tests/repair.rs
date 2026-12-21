@@ -145,6 +145,7 @@ fn refinement_requires_complete_graphs() {
         program: parse(BUGGY),
         facts: MirFacts::default(),
         sections: vec![],
+        initializations: vec![],
         locations: Default::default(),
     };
     let b = AnalysisBounds::default();
