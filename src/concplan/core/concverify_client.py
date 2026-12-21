@@ -40,7 +40,7 @@ class ConcverifyClient:
 
     def analyze_crate(self, crate: Path, directory: Path, contract: Path | None = None,
                       solver: str = "auto", codegen_map: Path | None = None) -> dict[str, Any]:
-        args = ["analyze-crate", str(crate.resolve())]
+        args = ["analyze-crate", str(crate.resolve()), "--out", "concplan-out/concverify/sync_ir.json"]
         if contract:
             args.extend(["--contract", str(contract.resolve())])
         if codegen_map:

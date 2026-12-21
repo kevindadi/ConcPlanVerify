@@ -78,7 +78,16 @@ fn run(a: &[String]) -> Result<Value> {
     if opt(a, "--solver").is_some_and(|name| !matches!(name, "z3" | "cvc5" | "auto")) {
         return Err("invalid solver".into());
     }
-    let out = PathBuf::from(opt(a, "--out").unwrap_or("concplan-out/concverify/sync_ir.json"));
+    let tmp = env::temp_dir().join(format!(
+        "concverify-report-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    let out = opt(a, "--out")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| tmp.join("sync_ir.json"));
     if cmd == "extract-mir" {
         let ir = extract(flag("--project-dir")?, &out, opt(a, "--codegen-map"))?;
         let boundary = &ir.facts.soundness_boundary;
@@ -247,22 +256,7 @@ fn run(a: &[String]) -> Result<Value> {
         if !boundary.unsafe_free
             || !boundary.alias_complete
             || !boundary.color_complete
-            || ir.sections.is_empty()
-            || boundary.unmodeled_ops.iter().any(|op| {
-                !matches!(
-                    op.reason.as_str(),
-                    "assertion" | "branch_requires_cfg" | "nonlinear_goto" | "unmodeled_terminator"
-                ) && ![
-                    "::branch",
-                    "::from_residual",
-                    "::checked_add",
-                    "::checked_sub",
-                    "::saturating_add",
-                    "::saturating_sub",
-                ]
-                .iter()
-                .any(|suffix| op.reason.ends_with(suffix))
-            })
+            || !boundary.unmodeled_ops.is_empty()
             || ir.facts.o3_data_guards.iter().any(|g| {
                 g.required_lock
                     .as_ref()
@@ -272,15 +266,23 @@ fn run(a: &[String]) -> Result<Value> {
             reason = Some("missing_sections_or_incomplete_guard_evidence");
             complete = false;
         } else {
-            let dir = Path::new(opt(a, "--query-dir").unwrap_or("concplan-out/concverify/queries"));
-            for s in &ir.sections {
-                for invariant in &invariants {
+            let dir = opt(a, "--query-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| tmp.join("queries"));
+            for invariant in &invariants {
+                let mut matched = false;
+                for s in ir.sections.iter().filter(|s| invariant.matches(s)) {
+                    matched = true;
                     rows.extend(domain_smt::verify(
                         s,
                         invariant,
                         opt(a, "--solver").unwrap_or("auto"),
-                        dir,
+                        &dir,
                     ));
+                }
+                if !matched {
+                    complete = false;
+                    reason = Some("no_matching_section");
                 }
             }
             if rows.iter().any(|r| !r.complete) {
@@ -297,7 +299,7 @@ fn run(a: &[String]) -> Result<Value> {
     Ok(response(
         verdict.as_str(),
         complete,
-        json!({"protocol":protocol,"domain":rows,"facts":ir.facts,"locations":ir.locations,"reason":reason}),
+        json!({"sync_ir_path":if cmd=="analyze-crate"{Some(&out)}else{None},"protocol":protocol,"domain":rows,"facts":ir.facts,"locations":ir.locations,"reason":reason}),
     ))
 }
 fn main() {
