@@ -112,14 +112,252 @@ pub(crate) fn const_expr<'tcx>(
     Some(Expr::Int(value))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ConstValue {
+    Scalar(Expr),
+    Struct(String, Map<String, Expr>, bool),
+}
+
+fn eval_pure_constructor<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    callee: rustc_hir::def_id::DefId,
+    arg_vals: &[ConstValue],
+    depth: usize,
+) -> Option<ConstValue> {
+    if depth >= 3 || !callee.is_local() {
+        return None;
+    }
+    if !matches!(
+        tcx.def_kind(callee),
+        rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn
+    ) {
+        return None;
+    }
+    if tcx.fn_sig(callee).skip_binder().safety().is_unsafe() {
+        return None;
+    }
+    if let Some(lid) = callee.as_local()
+        && let Some(hir) = tcx.hir_maybe_body_owned_by(lid)
+    {
+        use rustc_hir::intravisit::Visitor;
+        let mut s = Safety(vec![]);
+        s.visit_body(hir);
+        if !s.0.is_empty() {
+            return None;
+        }
+    }
+    let body = tcx.optimized_mir(callee);
+    if body.local_decls.iter().any(|d| {
+        let t = d.ty.to_string();
+        t.contains("*mut ") || t.contains("*const ")
+    }) {
+        return None;
+    }
+    if arg_vals.len() != body.arg_count {
+        return None;
+    }
+    let mut env = Map::<Local, ConstValue>::new();
+    for (i, v) in arg_vals.iter().enumerate() {
+        env.insert(Local::from_usize(i + 1), v.clone());
+    }
+    let resolve_op = |op: &Operand<'tcx>, env: &Map<Local, ConstValue>| -> Option<ConstValue> {
+        if let Some(e) = const_expr(tcx, body, op) {
+            return Some(ConstValue::Scalar(e));
+        }
+        let p = operand(op)?;
+        if p.projection.is_empty() {
+            return env.get(&p.local).cloned();
+        }
+        None
+    };
+    let mut overflow_flags = Map::<Local, bool>::new();
+    let mut cur = START_BLOCK;
+    let mut visited = Set::new();
+    for _ in 0..64 {
+        if !visited.insert(cur) {
+            return None;
+        }
+        let bb = &body.basic_blocks[cur];
+        for stmt in &bb.statements {
+            let StatementKind::Assign(pair) = &stmt.kind else {
+                continue;
+            };
+            let (dst, rv) = &**pair;
+            if !dst.projection.is_empty() {
+                return None;
+            }
+            match rv {
+                Rvalue::Use(op, _) => {
+                    if let Some(v) = resolve_op(op, &env) {
+                        env.insert(dst.local, v);
+                    }
+                }
+                Rvalue::UnaryOp(UnOp::Neg, op) => {
+                    if let Some(ConstValue::Scalar(Expr::Int(v))) = resolve_op(op, &env) {
+                        let neg = v.checked_neg()?;
+                        env.insert(dst.local, ConstValue::Scalar(Expr::Int(neg)));
+                    } else {
+                        return None;
+                    }
+                }
+                Rvalue::UnaryOp(UnOp::Not, op) => {
+                    if let Some(ConstValue::Scalar(Expr::Bool(b))) = resolve_op(op, &env) {
+                        env.insert(dst.local, ConstValue::Scalar(Expr::Bool(!b)));
+                    } else {
+                        return None;
+                    }
+                }
+                Rvalue::BinaryOp(op, args) => {
+                    let a = resolve_op(&args.0, &env)?;
+                    let b = resolve_op(&args.1, &env)?;
+                    match (a, b) {
+                        (
+                            ConstValue::Scalar(Expr::Int(x)),
+                            ConstValue::Scalar(Expr::Int(y)),
+                        ) => match op {
+                            BinOp::AddWithOverflow | BinOp::Add => {
+                                let (r, ov) = x.overflowing_add(y);
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Int(r)));
+                                overflow_flags.insert(dst.local, ov);
+                            }
+                            BinOp::SubWithOverflow | BinOp::Sub => {
+                                let (r, ov) = x.overflowing_sub(y);
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Int(r)));
+                                overflow_flags.insert(dst.local, ov);
+                            }
+                            BinOp::MulWithOverflow | BinOp::Mul => {
+                                let (r, ov) = x.overflowing_mul(y);
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Int(r)));
+                                overflow_flags.insert(dst.local, ov);
+                            }
+                            BinOp::Eq => {
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Bool(x == y)));
+                            }
+                            BinOp::Ne => {
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Bool(x != y)));
+                            }
+                            BinOp::Lt => {
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Bool(x < y)));
+                            }
+                            BinOp::Le => {
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Bool(x <= y)));
+                            }
+                            BinOp::Gt => {
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Bool(x > y)));
+                            }
+                            BinOp::Ge => {
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Bool(x >= y)));
+                            }
+                            _ => return None,
+                        },
+                        (
+                            ConstValue::Scalar(Expr::Bool(x)),
+                            ConstValue::Scalar(Expr::Bool(y)),
+                        ) => match op {
+                            BinOp::Eq => {
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Bool(x == y)));
+                            }
+                            BinOp::Ne => {
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Bool(x != y)));
+                            }
+                            BinOp::BitAnd => {
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Bool(x && y)));
+                            }
+                            BinOp::BitOr => {
+                                env.insert(dst.local, ConstValue::Scalar(Expr::Bool(x || y)));
+                            }
+                            _ => return None,
+                        },
+                        _ => return None,
+                    }
+                }
+                Rvalue::Aggregate(k, fields) => {
+                    if let AggregateKind::Adt(id, ..) = &**k
+                        && tcx.adt_def(*id).is_struct()
+                    {
+                        let adt = tcx.adt_def(*id);
+                        let sname = tcx.item_name(*id).to_string();
+                        let mut vals = Map::new();
+                        let mut complete = true;
+                        for (f, fv) in adt.non_enum_variant().fields.iter().zip(fields.iter()) {
+                            let fty = fv.ty(body, tcx);
+                            if is_scalar_ty(fty) {
+                                if let Some(ConstValue::Scalar(e)) = resolve_op(fv, &env) {
+                                    vals.insert(f.name.to_string(), e);
+                                } else {
+                                    complete = false;
+                                }
+                            }
+                        }
+                        env.insert(dst.local, ConstValue::Struct(sname, vals, complete));
+                    } else {
+                        return None;
+                    }
+                }
+                Rvalue::Ref(..) | Rvalue::RawPtr(..) => return None,
+                _ => return None,
+            }
+        }
+        cur = match &bb.terminator().kind {
+            TerminatorKind::Goto { target, .. } => *target,
+            TerminatorKind::Return => return env.get(&RETURN_PLACE).cloned(),
+            TerminatorKind::Assert {
+                target,
+                cond,
+                expected,
+                ..
+            } => {
+                let p = operand(cond)?;
+                let ok = if !p.projection.is_empty() {
+                    let ov = overflow_flags.get(&p.local).copied().unwrap_or(false);
+                    ov == *expected
+                } else if let Some(ConstValue::Scalar(Expr::Bool(b))) = env.get(&p.local) {
+                    *b == *expected
+                } else {
+                    return None;
+                };
+                if ok { *target } else { return None }
+            }
+            TerminatorKind::SwitchInt { discr, targets } => {
+                let v = match resolve_op(discr, &env)? {
+                    ConstValue::Scalar(Expr::Bool(b)) => u128::from(b),
+                    ConstValue::Scalar(Expr::Int(i)) if i >= 0 => i as u128,
+                    _ => return None,
+                };
+                targets.target_for_value(v)
+            }
+            TerminatorKind::Call {
+                func,
+                args,
+                destination,
+                target: Some(next),
+                ..
+            } => {
+                let (nested, _) = func.const_fn_def()?;
+                let mut nested_args = Vec::with_capacity(args.len());
+                for a in args {
+                    nested_args.push(resolve_op(&a.node, &env)?);
+                }
+                let ret = eval_pure_constructor(tcx, nested, &nested_args, depth + 1)?;
+                env.insert(destination.local, ret);
+                *next
+            }
+            _ => return None,
+        };
+    }
+    None
+}
+
 fn collect_body_inits<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
 ) -> (Map<Local, Expr>, Map<Local, (String, Map<String, Expr>, bool)>) {
     let mut assign_count = Map::<Local, usize>::new();
     let mut mutated = Set::<Local>::new();
+    let mut call_mutated = Set::<Local>::new();
     for arg in body.args_iter() {
         mutated.insert(arg);
+        call_mutated.insert(arg);
     }
     for bb in body.basic_blocks.iter() {
         for stmt in &bb.statements {
@@ -128,11 +366,13 @@ fn collect_body_inits<'tcx>(
                 *assign_count.entry(dst.local).or_default() += 1;
                 if !dst.projection.is_empty() {
                     mutated.insert(dst.local);
+                    call_mutated.insert(dst.local);
                 }
                 match rv {
                     Rvalue::Ref(_, rustc_middle::mir::BorrowKind::Mut { .. }, p)
                     | Rvalue::RawPtr(rustc_middle::mir::RawPtrKind::Mut, p) => {
                         mutated.insert(p.local);
+                        call_mutated.insert(p.local);
                     }
                     _ => {}
                 }
@@ -145,6 +385,7 @@ fn collect_body_inits<'tcx>(
     }
 
     let is_ssa = |l: Local| assign_count.get(&l) == Some(&1) && !mutated.contains(&l);
+    let is_call_ssa = |l: Local| assign_count.get(&l) == Some(&1) && !call_mutated.contains(&l);
 
     let mut const_locals = Map::<Local, Expr>::new();
     let mut struct_inits = Map::<Local, (String, Map<String, Expr>, bool)>::new();
@@ -226,6 +467,55 @@ fn collect_body_inits<'tcx>(
                         }
                     }
                     _ => {}
+                }
+            }
+            if let TerminatorKind::Call {
+                func,
+                args,
+                destination,
+                ..
+            } = &bb.terminator().kind
+                && destination.projection.is_empty()
+                && is_call_ssa(destination.local)
+                && let Some((callee, _)) = func.const_fn_def()
+                && callee.is_local()
+            {
+                let mut folded_args = Vec::with_capacity(args.len());
+                let mut all_const = true;
+                for a in args {
+                    if let Some(e) = const_expr(tcx, body, &a.node).or_else(|| {
+                        operand(&a.node)
+                            .filter(|p| p.projection.is_empty())
+                            .and_then(|p| const_locals.get(&p.local).cloned())
+                    }) {
+                        folded_args.push(ConstValue::Scalar(e));
+                    } else if let Some(p) = operand(&a.node).filter(|p| p.projection.is_empty())
+                        && let Some((sn, vals, comp)) = struct_inits.get(&p.local)
+                    {
+                        folded_args.push(ConstValue::Struct(sn.clone(), vals.clone(), *comp));
+                    } else {
+                        all_const = false;
+                        break;
+                    }
+                }
+                if all_const
+                    && let Some(ret) = eval_pure_constructor(tcx, callee, &folded_args, 0)
+                {
+                    match ret {
+                        ConstValue::Scalar(e) => {
+                            if const_locals.get(&destination.local) != Some(&e) {
+                                const_locals.insert(destination.local, e);
+                                changed = true;
+                            }
+                        }
+                        ConstValue::Struct(sn, vals, comp) => {
+                            let entry = (sn, vals, comp);
+                            if struct_inits.get(&destination.local) != Some(&entry) {
+                                struct_inits.insert(destination.local, entry);
+                                changed = true;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1731,7 +2021,7 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
 
         for (start, r) in &lock_ids {
             if ins.get(start).is_some_and(Set::is_empty) {
-                sections.push(crate::section::extract(tcx, body, *start, &n, r, &lock_ids));
+                sections.push(crate::section::extract(tcx, d, body, *start, &n, r, &lock_ids));
             }
         }
 
