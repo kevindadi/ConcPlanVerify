@@ -37,6 +37,7 @@ fn load(p: &str) -> Result<SyncIR> {
         schema: Schema::V1,
         program,
         sections: vec![],
+        initializations: vec![],
         facts: MirFacts {
             soundness_boundary: SoundnessBoundary {
                 unsafe_free: true,
@@ -98,6 +99,146 @@ fn response(v: &str, complete: bool, mut data: Value) -> Value {
     data["complete"] = complete.into();
     data
 }
+
+struct DomainCheckResult {
+    rows: Vec<domain_smt::ResultRow>,
+    complete: bool,
+    has_fail: bool,
+    reason: Option<&'static str>,
+    init_status: &'static str,
+}
+
+fn run_domain_checks(
+    ir: &SyncIR,
+    invariants: &[sync_ir::sync::DomainInvariant],
+    solver: &str,
+    dir: &Path,
+    require_init: bool,
+) -> DomainCheckResult {
+    if invariants.is_empty() {
+        return DomainCheckResult {
+            rows: vec![],
+            complete: true,
+            has_fail: false,
+            reason: None,
+            init_status: "not_instantiated",
+        };
+    }
+    let boundary = &ir.facts.soundness_boundary;
+    if !boundary.complete()
+        || ir.facts.o3_data_guards.iter().any(|g| {
+            g.required_lock
+                .as_ref()
+                .is_none_or(|k| !g.definitely_held_locks.contains(k))
+        })
+    {
+        return DomainCheckResult {
+            rows: vec![],
+            complete: false,
+            has_fail: false,
+            reason: Some("missing_sections_or_incomplete_guard_evidence"),
+            init_status: "incomplete",
+        };
+    }
+
+    let mut rows = vec![];
+    let mut complete = true;
+    let mut reason = None;
+    let mut any_init_fail = false;
+    let mut any_init_incomplete = false;
+    let mut any_init_pass = false;
+    let mut any_init_missing = false;
+
+    for invariant in invariants {
+        let matched_sections: Vec<_> = ir
+            .sections
+            .iter()
+            .filter(|s| invariant.matches(s))
+            .collect();
+        let matched_structs: std::collections::BTreeSet<&str> = matched_sections
+            .iter()
+            .flat_map(|s| s.struct_names.iter().map(String::as_str))
+            .collect();
+        if matched_sections.is_empty() {
+            complete = false;
+            reason = Some("no_matching_section");
+        } else {
+            for s in matched_sections {
+                rows.extend(domain_smt::verify(s, invariant, solver, dir));
+            }
+        }
+
+        if invariant.has_init_obligation() {
+            let unscoped_init = invariant.scope().locks.is_empty()
+                && invariant.scope().structs.is_empty();
+            let mut matched_init = false;
+            for init in &ir.initializations {
+                let matches = invariant.matches_init(init)
+                    || (unscoped_init
+                        && !init.complete
+                        && init
+                            .struct_names
+                            .iter()
+                            .any(|s| matched_structs.contains(s.as_str())));
+                if !matches {
+                    continue;
+                }
+                if let Some(init_row) = domain_smt::verify_init(init, invariant, solver, dir) {
+                    matched_init = true;
+                    match init_row.verdict.as_str() {
+                        "FAIL" => any_init_fail = true,
+                        "PASS" => any_init_pass = true,
+                        _ => any_init_incomplete = true,
+                    }
+                    rows.push(init_row);
+                }
+            }
+            if !matched_init {
+                any_init_missing = true;
+                if require_init {
+                    any_init_incomplete = true;
+                    complete = false;
+                    reason = Some("missing_initialization");
+                    rows.push(domain_smt::ResultRow {
+                        function: String::new(),
+                        id: invariant.id().to_string(),
+                        verdict: "UNKNOWN".into(),
+                        complete: false,
+                        reason: "missing_initialization".into(),
+                        exit: Some(sync_ir::sync::ExitKind::Init),
+                        span: None,
+                        model: Default::default(),
+                        query: None,
+                    });
+                }
+            }
+        }
+    }
+
+    if rows.iter().any(|r| !r.complete) {
+        complete = false;
+    }
+    let has_fail = rows.iter().any(|r| r.verdict == "FAIL");
+    let init_status = if any_init_fail {
+        "failed"
+    } else if any_init_incomplete {
+        "incomplete"
+    } else if any_init_missing {
+        "not_instantiated"
+    } else if any_init_pass {
+        "verified"
+    } else {
+        "verified"
+    };
+
+    DomainCheckResult {
+        rows,
+        complete,
+        has_fail,
+        reason,
+        init_status,
+    }
+}
 fn run(a: &[String]) -> Result<Value> {
     let arg = |i: usize| a.get(i).map(String::as_str).ok_or("missing argument");
     let flag = |k| opt(a, k).ok_or("missing required option");
@@ -129,14 +270,7 @@ fn run(a: &[String]) -> Result<Value> {
         ));
     }
     if cmd == "validate-contract" {
-        let mut doc = read(arg(1)?)?;
-        let has_domain = doc
-            .get("domain_invariants")
-            .and_then(Value::as_array)
-            .is_some_and(|v| !v.is_empty());
-        if has_domain && doc.get("properties").is_none() {
-            doc["properties"] = json!([]);
-        }
+        let doc = read(arg(1)?)?;
         let req_doc = opt(a, "--requirements").map(read).transpose()?;
         let strict_entities = !has_flag(a, "--no-strict-entities");
         let require_non_vacuous = !has_flag(a, "--no-require-non-vacuous");
@@ -338,15 +472,6 @@ fn run(a: &[String]) -> Result<Value> {
             }
             Ok(())
         };
-        if !invariants.is_empty() {
-            let resp = response(
-                "UNKNOWN",
-                false,
-                json!({"reason":"domain_refinement_not_supported"}),
-            );
-            write_ref_out(&resp)?;
-            return Ok(resp);
-        }
         let spec = load(flag("--spec")?)?;
         let facts = &ir.facts;
         if facts.o1_purity.iter().any(|p| !p.pure)
@@ -432,18 +557,18 @@ fn run(a: &[String]) -> Result<Value> {
                         }
                     }
                 }
-                if kept_props.is_empty() {
-                    kept_props = serde_json::from_value(json!([
-                        {"kind":"deadlock_free","id":"deadlock"},
-                        {"kind":"health","id":"health","checks":["partial_deadlock","lost_wakeup","double_lock","resource_leak"]}
-                    ]))?;
-                }
                 impl_contract.properties = kept_props;
                 impl_contract.preserved = kept_pres;
             }
+            if impl_contract.properties.is_empty() {
+                impl_contract.properties = serde_json::from_value(json!([
+                    {"kind":"deadlock_free","id":"deadlock"},
+                    {"kind":"health","id":"health","checks":["partial_deadlock","lost_wakeup","double_lock","resource_leak"]}
+                ]))?;
+            }
             verify_sync(&ir, &impl_contract, false)
         };
-        if report.outcome != Outcome::Pass || !report.complete {
+        if matches!(report.outcome, Outcome::Invalid | Outcome::Unsupported) {
             let resp = response(
                 report.outcome.as_str(),
                 report.complete,
@@ -452,31 +577,88 @@ fn run(a: &[String]) -> Result<Value> {
             write_ref_out(&resp)?;
             return Ok(resp);
         }
-        let map = opt(a, "--codegen-map").map(read).transpose()?;
-        let resp = match refinement::sync::compare_mapped(
-            &ir,
-            &spec,
-            &(&contract.bounds).into(),
-            map.as_ref(),
-        ) {
-            Err(o) => response(
-                o.as_str(),
-                false,
-                json!({"reason":"refinement_graph_incomplete"}),
-            ),
-            Ok(r) => response(
-                if r.simulated
-                    && r.lock_divergences.is_empty()
-                    && (r.deadlocked_impl_states.is_empty() || r.spec_has_deadlock)
-                {
-                    "PASS"
-                } else {
-                    "FAIL"
-                },
-                true,
-                json!({"simulation":r,"protocol":report,"facts":ir.facts}),
-            ),
+
+        let mut any_fail = report.outcome == Outcome::Fail;
+        let mut complete = report.complete && report.outcome != Outcome::Unknown;
+        let mut reason = if report.outcome == Outcome::Unknown {
+            Some("protocol_incomplete")
+        } else {
+            None
         };
+
+        let simulation = if report.outcome == Outcome::Pass && report.complete {
+            let map = opt(a, "--codegen-map").map(read).transpose()?;
+            match refinement::sync::compare_mapped(
+                &ir,
+                &spec,
+                &(&contract.bounds).into(),
+                map.as_ref(),
+            ) {
+                Err(o) => {
+                    if o == Outcome::Fail {
+                        any_fail = true;
+                    } else {
+                        complete = false;
+                        if reason.is_none() {
+                            reason = Some("refinement_graph_incomplete");
+                        }
+                    }
+                    Value::Null
+                }
+                Ok(r) => {
+                    let sim_ok = r.simulated
+                        && r.lock_divergences.is_empty()
+                        && (r.deadlocked_impl_states.is_empty() || r.spec_has_deadlock);
+                    if !sim_ok {
+                        any_fail = true;
+                    }
+                    serde_json::to_value(&r)?
+                }
+            }
+        } else {
+            Value::Null
+        };
+
+        let dir = opt(a, "--query-dir")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| tmp.join("queries"));
+        let require_init = has_flag(a, "--require-init");
+        let dom = run_domain_checks(
+            &ir,
+            &invariants,
+            opt(a, "--solver").unwrap_or("auto"),
+            &dir,
+            require_init,
+        );
+        if dom.has_fail {
+            any_fail = true;
+        }
+        if !dom.complete {
+            complete = false;
+        }
+        if reason.is_none() {
+            reason = dom.reason;
+        }
+
+        let verdict = if any_fail {
+            "FAIL"
+        } else if !complete {
+            "UNKNOWN"
+        } else {
+            "PASS"
+        };
+        let resp = response(
+            verdict,
+            complete,
+            json!({
+                "simulation": simulation,
+                "protocol": report,
+                "domain": dom.rows,
+                "facts": ir.facts,
+                "init_status": dom.init_status,
+                "reason": reason,
+            }),
+        );
         write_ref_out(&resp)?;
         return Ok(resp);
     }
@@ -555,53 +737,30 @@ fn run(a: &[String]) -> Result<Value> {
         .then(|| verify_sync(&ir, &contract, !a.iter().any(|s| s == "--no-por")));
     let mut verdict = protocol.as_ref().map_or(Outcome::Pass, |r| r.outcome);
     let mut complete = protocol.as_ref().is_none_or(|r| r.complete);
-    let mut rows = vec![];
     let mut reason = if verdict == Outcome::Unknown {
         Some("protocol_incomplete")
     } else {
         None
     };
-    let boundary = &ir.facts.soundness_boundary;
-    if !invariants.is_empty() {
-        if !boundary.unsafe_free
-            || !boundary.alias_complete
-            || !boundary.color_complete
-            || !boundary.unmodeled_ops.is_empty()
-            || ir.facts.o3_data_guards.iter().any(|g| {
-                g.required_lock
-                    .as_ref()
-                    .is_none_or(|k| !g.definitely_held_locks.contains(k))
-            })
-        {
-            reason = Some("missing_sections_or_incomplete_guard_evidence");
-            complete = false;
-        } else {
-            let dir = opt(a, "--query-dir")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| tmp.join("queries"));
-            for invariant in &invariants {
-                let mut matched = false;
-                for s in ir.sections.iter().filter(|s| invariant.matches(s)) {
-                    matched = true;
-                    rows.extend(domain_smt::verify(
-                        s,
-                        invariant,
-                        opt(a, "--solver").unwrap_or("auto"),
-                        &dir,
-                    ));
-                }
-                if !matched {
-                    complete = false;
-                    reason = Some("no_matching_section");
-                }
-            }
-            if rows.iter().any(|r| !r.complete) {
-                complete = false;
-            }
-            if rows.iter().any(|r| r.verdict == "FAIL") {
-                verdict = Outcome::Fail;
-            }
-        }
+    let dir = opt(a, "--query-dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| tmp.join("queries"));
+    let require_init = has_flag(a, "--require-init");
+    let dom = run_domain_checks(
+        &ir,
+        &invariants,
+        opt(a, "--solver").unwrap_or("auto"),
+        &dir,
+        require_init,
+    );
+    if !dom.complete {
+        complete = false;
+    }
+    if dom.has_fail {
+        verdict = Outcome::Fail;
+    }
+    if reason.is_none() {
+        reason = dom.reason;
     }
     if verdict == Outcome::Pass && !complete {
         verdict = Outcome::Unknown;
@@ -609,7 +768,7 @@ fn run(a: &[String]) -> Result<Value> {
     Ok(response(
         verdict.as_str(),
         complete,
-        json!({"sync_ir_path":if cmd=="analyze-crate"{Some(&out)}else{None},"protocol":protocol,"domain":rows,"facts":ir.facts,"locations":ir.locations,"reason":reason}),
+        json!({"sync_ir_path":if cmd=="analyze-crate"{Some(&out)}else{None},"protocol":protocol,"domain":dom.rows,"init_status":dom.init_status,"facts":ir.facts,"locations":ir.locations,"reason":reason}),
     ))
 }
 fn main() {
