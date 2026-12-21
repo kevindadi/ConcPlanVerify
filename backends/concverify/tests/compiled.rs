@@ -1590,3 +1590,139 @@ fn main() {
     });
     assert!(has_nondet_branch, "{body:?}");
 }
+
+#[test]
+fn poison_recovery_unwrap_or_else_is_sound_and_complete() {
+    let src = r#"#![forbid(unsafe_code)]
+use std::sync::Mutex;
+struct Vault { a: u64, b: u64 }
+fn transfer(m: &Mutex<Vault>, amt: u64) -> Option<()> {
+    let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+    let na = g.a.checked_sub(amt)?;
+    let nb = g.b.checked_add(amt)?;
+    g.a = na;
+    g.b = nb;
+    Some(())
+}
+fn main() {
+    let m = Mutex::new(Vault { a: 10, b: 20 });
+    let _ = transfer(&m, 5);
+}
+"#;
+    let ir = extract("poison_recover_ok", src);
+    assert!(
+        ir.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir.facts.soundness_boundary
+    );
+    assert_eq!(ir.sections.len(), 1);
+    assert!(ir.sections[0].complete, "{:?}", ir.sections[0]);
+    let rows = domain("poison_recover_ok_dom", src, conservation());
+    assert!(!rows.is_empty() && rows.iter().all(|r| r.verdict == "PASS"), "{rows:?}");
+}
+
+#[test]
+fn impure_unwrap_or_else_closure_stays_fail_closed() {
+    let src = r#"#![forbid(unsafe_code)]
+use std::sync::Mutex;
+fn helper(other: &Mutex<u64>) { drop(other.lock()); }
+fn main() {
+    let m = Mutex::new(1u64);
+    let o = Mutex::new(2u64);
+    let mut g = m.lock().unwrap_or_else(|e| { helper(&o); e.into_inner() });
+    *g += 1;
+}
+"#;
+    let ir = extract("poison_recover_impure", src);
+    assert!(
+        !ir.facts.soundness_boundary.complete(),
+        "impure unwrap_or_else closure must not be treated as transparent poison recovery: {:?}",
+        ir.facts.soundness_boundary
+    );
+}
+
+#[test]
+fn match_lock_ok_err_and_option_ok_or_are_complete() {
+    let src = r#"#![forbid(unsafe_code)]
+use std::sync::Mutex;
+struct Vault { a: u64, b: u64 }
+fn transfer(m: &Mutex<Vault>, amt: u64) -> Result<(), &'static str> {
+    let mut g = match m.lock() {
+        Ok(guard) => guard,
+        Err(_) => return Err("poisoned"),
+    };
+    let na = g.a.checked_sub(amt).ok_or("underflow")?;
+    let nb = g.b.checked_add(amt).ok_or("overflow")?;
+    g.a = na;
+    g.b = nb;
+    Ok(())
+}
+fn main() {
+    let m = Mutex::new(Vault { a: 10, b: 20 });
+    let _ = transfer(&m, 5);
+}
+"#;
+    let ir = extract("match_lock_ok_or", src);
+    assert!(
+        ir.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir.facts.soundness_boundary
+    );
+    assert_eq!(ir.sections.len(), 1);
+    assert!(ir.sections[0].complete, "{:?}", ir.sections[0]);
+    let rows = domain("match_lock_ok_or_dom", src, conservation());
+    assert!(!rows.is_empty() && rows.iter().all(|r| r.verdict == "PASS"), "{rows:?}");
+}
+
+#[test]
+fn readonly_struct_field_bound_does_not_report_missing_variable() {
+    let src = r#"#![forbid(unsafe_code)]
+use std::sync::Mutex;
+struct Pool { a: u64, b: u64, limit: u64 }
+fn transfer(m: &Mutex<Pool>, amt: u64) -> Option<()> {
+    let mut g = m.lock().unwrap();
+    let na = g.a.checked_sub(amt)?;
+    let nb = g.b.checked_add(amt)?;
+    g.a = na;
+    g.b = nb;
+    Some(())
+}
+fn main() {
+    let m = Mutex::new(Pool { a: 10, b: 20, limit: 50 });
+    let _ = transfer(&m, 5);
+}
+"#;
+    let inv = DomainInvariant::Bounds {
+        id: "a_le_limit".into(),
+        scope: Default::default(),
+        expr: Expr::Var("a".into()),
+        min: Expr::Int(0),
+        max: Expr::Var("limit".into()),
+    };
+    let rows = domain("readonly_field_bound", src, inv);
+    assert!(
+        !rows.is_empty() && rows.iter().all(|r| r.verdict == "PASS"),
+        "untouched read-only field `limit` must stay bound to Pre(limit): {rows:?}"
+    );
+}
+
+#[test]
+fn safe_const_ptr_cast_preserves_unsafe_free() {
+    let src = r#"#![forbid(unsafe_code)]
+use std::sync::Mutex;
+fn cmp_addr(a: &Mutex<u64>, b: &Mutex<u64>) -> bool {
+    (a as *const Mutex<u64> as usize) < (b as *const Mutex<u64> as usize)
+}
+fn main() {
+    let a = Mutex::new(1u64);
+    let b = Mutex::new(2u64);
+    let _ = cmp_addr(&a, &b);
+}
+"#;
+    let ir = extract("safe_ptr_cast", src);
+    assert!(
+        ir.facts.soundness_boundary.unsafe_free,
+        "safe `#![forbid(unsafe_code)]` pointer-to-usize cast must keep unsafe_free=true: {:?}",
+        ir.facts.soundness_boundary
+    );
+}

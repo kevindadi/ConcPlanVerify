@@ -18,6 +18,13 @@ enum RefTarget {
 #[derive(Clone, Default)]
 struct State {
     guards: Map<Local, String>,
+    /// LockResult / ControlFlow temporaries whose inner guard was already moved out
+    /// on the `Ok`/`Continue` edge; dropping the moved-out temporary is a compiler drop-flag no-op.
+    moved_lock_results: Set<Local>,
+    /// Statically known enum discriminant values on the active control-flow edge
+    /// (e.g., drop-elaboration `switchInt(discriminant(lock_result))` inside the `Ok` arm).
+    known_discriminants: Map<Local, u128>,
+    known_disc_locals: Map<Local, u128>,
     refs: Map<Local, RefTarget>,
     values: Map<Local, Expr>,
     fields: Map<String, Expr>,
@@ -248,15 +255,28 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         if guard.is_none()
             && let TerminatorKind::Call {
                 ref func,
+                ref args,
                 destination,
                 target: Some(after),
                 ..
             } = body.basic_blocks[next].terminator().kind
         {
             let path = self.tcx.def_path_str(func.const_fn_def()?.0);
-            if path.ends_with("::expect") || path.ends_with("::unwrap") {
+            if path.ends_with("::expect")
+                || path.ends_with("::unwrap")
+                || crate::lower::is_poison_recover_call(
+                    self.tcx,
+                    &path,
+                    args,
+                    body,
+                    destination.local,
+                )
+            {
                 guard = Some(destination.local);
-            } else if !path.ends_with("::branch") {
+            } else if path.ends_with("::branch") {
+                state.moved_lock_results.insert(call_dest.local);
+                state.moved_lock_results.insert(destination.local);
+            } else {
                 return None;
             }
             entry = after;
@@ -268,21 +288,39 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             else {
                 return None;
             };
+            state.moved_lock_results.insert(call_dest.local);
+            // Locate the discriminant source local in `entry` so drop elaboration's
+            // redundant `switchInt(discriminant(lock_result))` resolves deterministically.
+            let disc_src = body.basic_blocks[entry]
+                .statements
+                .iter()
+                .rev()
+                .find_map(|st| {
+                    if let StatementKind::Assign(pair) = &st.kind
+                        && let Rvalue::Discriminant(p) = &pair.1
+                        && p.projection.is_empty()
+                    {
+                        Some(p.local)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(call_dest.local);
             // Scan all switch arms to locate the arm assigning the guard local
             // (works for `Ok`, `Some`, and `Continue` regardless of discriminant).
             let mut found = None;
-            for arm_bb in targets.all_targets() {
-                if body.basic_blocks[*arm_bb].is_cleanup {
+            for (disc_val, arm_bb) in targets.iter() {
+                if body.basic_blocks[arm_bb].is_cleanup {
                     continue;
                 }
-                for stmt in &body.basic_blocks[*arm_bb].statements {
+                for stmt in &body.basic_blocks[arm_bb].statements {
                     if let StatementKind::Assign(pair) = &stmt.kind
                         && primitives::classify_guard_type(
                             &body.local_decls[pair.0.local].ty.to_string(),
                         )
                         .is_some()
                     {
-                        found = Some((*arm_bb, pair.0.local));
+                        found = Some((Some(disc_val), arm_bb, pair.0.local));
                         break;
                     }
                 }
@@ -290,7 +328,27 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     break;
                 }
             }
-            let (arm_bb, g_local) = found?;
+            if found.is_none() {
+                let arm_bb = targets.otherwise();
+                if !body.basic_blocks[arm_bb].is_cleanup {
+                    for stmt in &body.basic_blocks[arm_bb].statements {
+                        if let StatementKind::Assign(pair) = &stmt.kind
+                            && primitives::classify_guard_type(
+                                &body.local_decls[pair.0.local].ty.to_string(),
+                            )
+                            .is_some()
+                        {
+                            found = Some((None, arm_bb, pair.0.local));
+                            break;
+                        }
+                    }
+                }
+            }
+            let (disc_val, arm_bb, g_local) = found?;
+            if let Some(dv) = disc_val {
+                state.known_discriminants.insert(disc_src, dv);
+                state.known_discriminants.insert(call_dest.local, dv);
+            }
             entry = arm_bb;
             guard = Some(g_local);
         }
@@ -299,11 +357,27 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         let ty = body.local_decls[local].ty;
         if let rustc_middle::ty::Adt(_, args) = ty.kind()
             && let Some(payload) = args.types().next()
-            && let Some(def) = payload.ty_adt_def()
+            && let rustc_middle::ty::Adt(def, payload_args) = payload.kind()
         {
             let key = self.tcx.item_name(def.did()).to_string();
             if !self.section.struct_names.contains(&key) {
                 self.section.struct_names.push(key);
+            }
+            // Seed all scalar struct fields into `section.inputs` so read-only fields
+            // referenced by domain invariants (e.g. `limit` / `capacity`) stay bound to `Pre(field)`.
+            if def.is_struct() {
+                for field in &def.non_enum_variant().fields {
+                    let fname = field.name.to_string();
+                    if !self.root_param_names.contains(&fname)
+                        && let Some(st) = scalar(
+                            field
+                                .ty(self.tcx, *payload_args)
+                                .skip_normalization(),
+                        )
+                    {
+                        self.section.inputs.entry(fname).or_insert(st);
+                    }
+                }
             }
         }
         state.guards.insert(local, lock);
@@ -383,12 +457,18 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                         self.expr(body, op, &s)
                     }
                     Rvalue::Discriminant(p) => {
-                        if p.projection.is_empty()
-                            && s.checked.contains_key(&p.local)
-                            && let Some(adt) = body.local_decls[p.local].ty.ty_adt_def()
-                        {
-                            self.disc_adts
-                                .insert((dk.0, dk.1, dst.local.as_usize()), (p.local, adt.did()));
+                        if p.projection.is_empty() {
+                            if let Some(&dv) = s.known_discriminants.get(&p.local) {
+                                s.known_disc_locals.insert(dst.local, dv);
+                            }
+                            if s.checked.contains_key(&p.local)
+                                && let Some(adt) = body.local_decls[p.local].ty.ty_adt_def()
+                            {
+                                self.disc_adts.insert(
+                                    (dk.0, dk.1, dst.local.as_usize()),
+                                    (p.local, adt.did()),
+                                );
+                            }
                         }
                         None
                     }
@@ -628,6 +708,18 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                                 ),
                             );
                         }
+                    } else if path.ends_with("::ok_or") && !d.is_local() {
+                        if let Some(p) = arg {
+                            if let Some(c) = s.checked.get(&p.local).cloned() {
+                                s.checked.insert(destination.local, c);
+                            }
+                            if let Some(v) = s.values.get(&p.local).cloned() {
+                                s.values.insert(destination.local, v);
+                            }
+                            if let Some(es) = s.callee_err_spans.get(&p.local).cloned() {
+                                s.callee_err_spans.insert(destination.local, es);
+                            }
+                        }
                     } else if path.ends_with("::branch") {
                         if let Some(p) = arg {
                             if let Some(c) = s.checked.get(&p.local) {
@@ -758,6 +850,12 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                             }
                         }
                     } else if let Some(p) = operand(discr)
+                        && p.projection.is_empty()
+                        && let Some(&dv) = s.known_disc_locals.get(&p.local)
+                    {
+                        i = targets.target_for_value(dv);
+                        continue;
+                    } else if let Some(p) = operand(discr)
                         && let Some((src_local, adt_did)) =
                             self.disc_adts.get(&(dk.0, dk.1, p.local.as_usize())).copied()
                         && let Some(cond) = s.checked.get(&src_local).cloned()
@@ -838,6 +936,11 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                             span: Some(exit_span),
                             post: s.fields,
                         })
+                    } else if place.projection.is_empty()
+                        && s.moved_lock_results.contains(&place.local)
+                    {
+                        i = *target;
+                        continue;
                     } else if !place
                         .ty(body, self.tcx)
                         .ty

@@ -12,7 +12,7 @@ use rustc_middle::mir::*;
 use rustc_middle::ty::{self, TyCtxt};
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
 
-pub const MAX_SPECIALIZE_DEPTH: usize = 4;
+pub const MAX_SPECIALIZE_DEPTH: usize = 6;
 pub const MAX_SPECIALIZATIONS_PER_CALLEE: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -612,6 +612,16 @@ fn solve_body<'tcx>(
                     | PrimitiveOp::Deref
                     | PrimitiveOp::TryBranch
                     | PrimitiveOp::TransparentWrapper,
+                ) => args
+                    .first()
+                    .and_then(|a| operand(&a.node))
+                    .and_then(|p| resolve_place(body, p, &locals)),
+                None if crate::lower::is_poison_recover_call(
+                    tcx,
+                    &path,
+                    args,
+                    body,
+                    destination.local,
                 ) => args
                     .first()
                     .and_then(|a| operand(&a.node))

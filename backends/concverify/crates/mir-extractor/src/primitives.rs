@@ -547,13 +547,16 @@ pub fn classify_path(raw_path: &str) -> Option<PrimitiveOp> {
         }
     }
 
-    // 10. Transparent alias-preserving wrappers (`Result::unwrap`, `expect`, `clone`, `as_ref`, `ok`)
-    if matches!(method, "unwrap" | "expect" | "clone" | "as_ref" | "ok")
+    // 10. Transparent alias-preserving wrappers (`Result::unwrap`, `expect`, `clone`, `as_ref`, `ok`,
+    // `Option::ok_or`, and `PoisonError::into_inner`).
+    if (matches!(method, "unwrap" | "expect" | "clone" | "as_ref" | "ok")
         && (prefix.starts_with("std::")
             || prefix.starts_with("core::")
             || prefix.starts_with("alloc::")
             || prefix.contains("Result")
-            || prefix.contains("Option"))
+            || prefix.contains("Option")))
+        || (method == "ok_or" && prefix.contains("Option"))
+        || (method == "into_inner" && prefix.contains("PoisonError"))
     {
         return Some(PrimitiveOp::TransparentWrapper);
     }

@@ -1118,6 +1118,41 @@ fn main() {
             self.assertIn("post(UnwindExit):", fb_inline)
             self.assertIn("self.b += amt", fb_inline)
 
+            # 3. MCP concplan_analyze_crate trims raw `locations` by default (saving tokens)
+            #    while preserving `sync_ir_path`, `diagnosis`, and `include_locations=True` opt-in.
+            from concplan.mcp.server import create_server
+
+            srv = create_server(workdir=Path(tmp) / "mcp-slim")
+            slim = srv.handle_message({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "concplan_analyze_crate",
+                    "arguments": {"crate_dir": str(inline_dir), "contract": contract, "require_init": True},
+                },
+            })["result"]["structuredContent"]
+            self.assertEqual(slim["verdict"], "FAIL")
+            self.assertNotIn("locations", slim)
+            self.assertGreater(slim.get("locations_count", 0), 0)
+            self.assertTrue(Path(slim["sync_ir_path"]).is_file())
+            full = srv.handle_message({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "concplan_analyze_crate",
+                    "arguments": {
+                        "crate_dir": str(inline_dir),
+                        "contract": contract,
+                        "require_init": True,
+                        "include_locations": True,
+                    },
+                },
+            })["result"]["structuredContent"]
+            self.assertIn("locations", full)
+            self.assertIsInstance(full["locations"], dict)
+
 
 if __name__ == "__main__":
     unittest.main()

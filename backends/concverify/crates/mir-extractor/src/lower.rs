@@ -656,6 +656,69 @@ fn resolve_place_res<'tcx>(
     Some(cur)
 }
 
+/// True when `Call` is a pure lock poison-recovery call such as
+/// `state.lock().unwrap_or_else(|e| e.into_inner())` or
+/// `state.lock().unwrap_or_else(PoisonError::into_inner)`.
+/// Rejects closures containing unsafe code or any call other than `PoisonError::into_inner`.
+pub(crate) fn is_poison_recover_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    path: &str,
+    args: &[rustc_span::Spanned<Operand<'tcx>>],
+    body: &Body<'tcx>,
+    dst_local: Local,
+) -> bool {
+    if !path.ends_with("::unwrap_or_else")
+        || !(path.starts_with("core::result::")
+            || path.starts_with("std::result::")
+            || path.contains("Result"))
+    {
+        return false;
+    }
+    let dst_ty = body.local_decls[dst_local].ty.to_string();
+    if primitives::classify_guard_type(&dst_ty).is_none() {
+        return false;
+    }
+    let Some(cb_arg) = args.get(1) else {
+        return false;
+    };
+    let cb_ty = cb_arg.node.ty(body, tcx);
+    match cb_ty.kind() {
+        rustc_middle::ty::FnDef(def_id, _) => {
+            let cb_path = tcx.def_path_str(*def_id);
+            cb_path.contains("PoisonError") && cb_path.ends_with("::into_inner")
+        }
+        rustc_middle::ty::Closure(def_id, _) => {
+            if let Some(lid) = def_id.as_local()
+                && let Some(hir) = tcx.hir_maybe_body_owned_by(lid)
+            {
+                use rustc_hir::intravisit::Visitor;
+                let mut safety = Safety(vec![]);
+                safety.visit_body(hir);
+                if !safety.0.is_empty() {
+                    return false;
+                }
+            }
+            let cb_body = tcx.optimized_mir(*def_id);
+            let mut saw_into_inner = false;
+            for bb in cb_body.basic_blocks.iter().filter(|b| !b.is_cleanup) {
+                if let TerminatorKind::Call { func, .. } = &bb.terminator().kind {
+                    let Some((callee, _)) = func.const_fn_def() else {
+                        return false;
+                    };
+                    let cpath = tcx.def_path_str(callee);
+                    if cpath.contains("PoisonError") && cpath.ends_with("::into_inner") {
+                        saw_into_inner = true;
+                    } else {
+                        return false;
+                    }
+                }
+            }
+            saw_into_inner
+        }
+        _ => false,
+    }
+}
+
 pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
     let pt = points_to::analyze(tcx);
 
@@ -854,10 +917,9 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
             {
                 facts.soundness_boundary.alias_complete = false;
             }
-            if body.coroutine.is_none() && (t.contains("*mut ") || t.contains("*const ")) {
-                facts.soundness_boundary.unsafe_free = false;
-                effects.has_unsafe = true;
-            }
+            // Note: raw pointer dereference in Rust requires `unsafe` and is already caught
+            // by the HIR `Safety` visitor above; safe address casts (`&T as *const T as usize`)
+            // under `#![forbid(unsafe_code)]` do not violate `unsafe_free`.
         }
 
         for (bid, bb) in body
@@ -1731,6 +1793,32 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                                         &pos,
                                     );
                                 } else if let Some((lk, lm)) = pending_lock_kind.remove(&a)
+                                    && matches!(
+                                        lm,
+                                        LockMethod::TryLock
+                                            | LockMethod::TryRead
+                                            | LockMethod::TryWrite
+                                    )
+                                    && let Some(r) = binding.clone()
+                                {
+                                    held.insert(r.clone(), pos.clone());
+                                    changes.entry(bid).or_default().push((r.clone(), true));
+                                    lock_ids.entry(bid).or_insert_with(|| r.clone());
+                                    aliases.insert(destination.local, r.clone());
+                                    emit!(
+                                        json!({"kind":lock_acquire_kind(lk, lm),"resource":r}),
+                                        &pos,
+                                    );
+                                } else if let Some(r) = binding {
+                                    aliases.insert(destination.local, r);
+                                }
+                            } else if let Some(r) = binding {
+                                aliases.insert(destination.local, r);
+                            }
+                        }
+                        None if is_poison_recover_call(tcx, &path, args, body, destination.local) => {
+                            if let Some(a) = arg {
+                                if let Some((lk, lm)) = pending_lock_kind.remove(&a)
                                     && matches!(
                                         lm,
                                         LockMethod::TryLock

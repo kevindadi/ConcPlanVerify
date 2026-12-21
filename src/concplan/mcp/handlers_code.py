@@ -52,7 +52,17 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             out_path=ir_out,
         )
         diag = DiagnosticRouter.classify(res, current_solver=solver)
+        include_locations = bool(args.get("include_locations", False))
         out = dict(res.payload)
+        if not include_locations:
+            raw_locs = out.pop("locations", None)
+            if isinstance(raw_locs, dict):
+                out["locations_count"] = len(raw_locs)
+            proto = out.get("protocol")
+            if isinstance(proto, dict) and "locations" in proto:
+                proto = dict(proto)
+                proto.pop("locations", None)
+                out["protocol"] = proto
         out["workdir"] = str(directory.resolve())
         if res.artifact_path and Path(res.artifact_path).is_file():
             out["sync_ir_path"] = res.artifact_path
@@ -85,7 +95,17 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             require_init=require_init,
         )
         diag = DiagnosticRouter.classify(res, current_solver=solver)
+        include_locations = bool(args.get("include_locations", False))
         out = dict(res.payload)
+        if not include_locations:
+            raw_locs = out.pop("locations", None)
+            if isinstance(raw_locs, dict):
+                out["locations_count"] = len(raw_locs)
+            proto = out.get("protocol")
+            if isinstance(proto, dict) and "locations" in proto:
+                proto = dict(proto)
+                proto.pop("locations", None)
+                out["protocol"] = proto
         out["workdir"] = str(directory.resolve())
         out["verdict"] = res.verdict.value
         out["complete"] = res.complete
@@ -270,6 +290,11 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
                     "codegen_map": {"type": "string"},
                     "solver": solver_schema,
                     "require_init": {"type": "boolean", "default": False},
+                    "include_locations": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Include raw per-statement MIR locations map (omitted by default to save LLM context tokens; always saved on disk at sync_ir_path).",
+                    },
                 },
                 "required": ["crate_dir"],
                 "additionalProperties": False,
