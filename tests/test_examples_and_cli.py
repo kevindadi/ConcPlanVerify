@@ -400,7 +400,6 @@ class UnifiedCliTests(unittest.TestCase):
                     "build",
                     "--plan", str(plan_dir),
                     "--approve",
-                    "--codegen-mode", "anchor",
                     "--provider", "scripted",
                     "--hole-script", str(hole_s),
                     "--ast-only",

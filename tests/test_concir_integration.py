@@ -68,7 +68,7 @@ class ConcirIntegrationTests(unittest.TestCase):
         r_unsup = c.explore(FIXTURES / "abstract_unsupported.json", FIXTURES / "rwlock_unsupported_contract.json")
         self.assertEqual((r_unsup.kind, r_unsup.status), ("semantic", "unsupported"))
 
-    def test_repair_and_retired_replay_placeholder(self):
+    def test_repair_solves_cycle_and_verifies_pass(self):
         c = self.client()
         r = c.repair(
             FIXTURES / "single_cycle.json",
@@ -84,22 +84,17 @@ class ConcirIntegrationTests(unittest.TestCase):
         re_exp = c.explore(repaired_prog, FIXTURES / "single_cycle_contract.json")
         self.assertEqual((re_exp.kind, re_exp.status), ("semantic", "pass"))
 
-        # Legacy replay is retired in unified concverify and returns an explicit placeholder.
-        rp = c.replay(r.artifact_path)
-        self.assertEqual((rp.kind, rp.status), ("semantic", "unsupported"))
-        self.assertTrue((rp.payload or {}).get("retired"))
-
-    def test_retired_legacy_commands_return_explicit_placeholders(self):
+    def test_retired_legacy_placeholders_removed(self):
         c = self.client()
-        for res in (
-            c.repair_context(FIXTURES / "single_cycle.json", FIXTURES / "single_cycle_contract.json"),
-            c.evaluate_patch({}, {}),
-            c.check_req({"schema": "concir-req-ir/1"}),
-            c.verify_design({"schema": "concir-req-ir/1"}, FIXTURES / "single_cycle.json"),
-            c.export_cvn(FIXTURES / "already_correct.json"),
+        for retired_method in (
+            "check_req",
+            "verify_design",
+            "export_cvn",
+            "repair_context",
+            "evaluate_patch",
+            "replay",
         ):
-            self.assertEqual((res.kind, res.status), ("semantic", "unsupported"))
-            self.assertTrue((res.payload or {}).get("retired"))
+            self.assertFalse(hasattr(c, retired_method), f"{retired_method} should be removed")
 
 
 if __name__ == "__main__":

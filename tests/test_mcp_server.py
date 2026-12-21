@@ -73,16 +73,18 @@ class McpProtocolTests(unittest.TestCase):
 
         tools = self.server.handle_message({"jsonrpc": "2.0", "id": 4, "method": "tools/list"})["result"]["tools"]
         tool_names = {t["name"] for t in tools}
-        self.assertEqual(len(tool_names), 19)
+        self.assertEqual(len(tool_names), 17)
         self.assertIn("concplan_analyze_crate", tool_names)
         self.assertIn("concplan_verify_domain", tool_names)
+        self.assertIn("concplan_diagnose_report", tool_names)
         self.assertIn("concplan_plan", tool_names)
         self.assertIn("concplan_revise_plan", tool_names)
         self.assertIn("concplan_build_plan", tool_names)
         self.assertIn("concplan_explore_model", tool_names)
-        self.assertIn("concplan_check_req", tool_names)
-        self.assertIn("concplan_verify_design", tool_names)
         self.assertIn("concplan_verify_code", tool_names)
+        self.assertNotIn("concplan_check_req", tool_names)
+        self.assertNotIn("concplan_verify_design", tool_names)
+        self.assertNotIn("concplan_export_cvn", tool_names)
 
         resources = self.server.handle_message({"jsonrpc": "2.0", "id": 5, "method": "resources/list"})["result"]["resources"]
         uris = {r["uri"] for r in resources}
@@ -132,7 +134,7 @@ class McpProtocolTests(unittest.TestCase):
         self.assertEqual(lines[0], {"jsonrpc": "2.0", "id": 1, "result": {}})
         self.assertEqual(lines[1]["error"]["code"], -32700)
         self.assertEqual(lines[2]["id"], 2)
-        self.assertEqual(len(lines[2]["result"]["tools"]), 19)
+        self.assertEqual(len(lines[2]["result"]["tools"]), 17)
 
 
 class McpOfflineToolsTests(unittest.TestCase):
@@ -309,7 +311,30 @@ class McpOfflineToolsTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
-        self.assertEqual(len(data["tools"]), 19)
+        self.assertEqual(len(data["tools"]), 17)
+
+    def test_diagnose_report_tool(self):
+        report = {
+            "command": "analyze-crate",
+            "verdict": "FAIL",
+            "complete": True,
+            "domain": [
+                {
+                    "function": "transfer",
+                    "id": "sum_cons",
+                    "verdict": "FAIL",
+                    "complete": True,
+                    "exit": "UnwindExit",
+                    "model": {"a": "10", "b": "18446744073709551615", "amt": "1"},
+                    "query": "queries/vc-1.smt2",
+                }
+            ],
+        }
+        res, payload = _call_tool(self.server, "concplan_diagnose_report", {"report": report})
+        self.assertFalse(res["isError"])
+        self.assertEqual(payload["diagnosis"]["category"], "domain_invariant_fail")
+        self.assertEqual(payload["next_action"], "local_code_patch")
+        self.assertIn("UnwindExit", payload["prompt_feedback"])
 
 
 class McpLiveWorkflowTests(unittest.TestCase):

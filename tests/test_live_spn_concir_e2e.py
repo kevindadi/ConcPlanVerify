@@ -498,7 +498,7 @@ class LiveV5TemporalAndTypeHoleTests(unittest.TestCase):
         low = self.client.lower(ppath, out_path=self.root / "tp_lowered.json")
         if low.kind != "semantic" or low.status != "pass":
             self.skipTest("concverify does not support module types / TypeHole")
-        from concplan.code_verify.conformance import codegen as _codegen, type_holes_of
+        from concplan.code_verify.holes import codegen as _codegen, type_holes_of
         skel = self.root / "probe_skel"
         _codegen(self.root / "tp_lowered.json", skel, mode="anchor", binary=self.backend)
         if not type_holes_of(skel):

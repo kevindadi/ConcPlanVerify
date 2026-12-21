@@ -290,36 +290,11 @@ class LiveTwoNetRefinementTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_retired_two_net_commands_return_explicit_placeholder(self):
-        req_ir = _pc_req_ir()
-        res_req = self.client.check_req(req_ir)
-        self.assertEqual((res_req.kind, res_req.status), ("semantic", "unsupported"))
-        self.assertTrue((res_req.payload or {}).get("retired"))
-
-        res_vd = self.client.verify_design(req_ir, _pc_scir_design())
-        self.assertEqual((res_vd.kind, res_vd.status), ("semantic", "unsupported"))
-        self.assertTrue((res_vd.payload or {}).get("retired"))
-
+    def test_retired_two_net_commands_removed_from_client_and_mcp(self):
+        self.assertFalse(hasattr(self.client, "check_req"))
+        self.assertFalse(hasattr(self.client, "verify_design"))
         server = create_server(workdir=self.root / "mcp")
-        resp1 = server.handle_message({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": "concplan_check_req", "arguments": {"req_ir": req_ir}},
-        })
-        p1 = resp1["result"]["structuredContent"]
-        self.assertEqual(p1["status"], "unsupported")
-        self.assertTrue(p1["report"].get("retired"))
-
-        resp2 = server.handle_message({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "concplan_verify_design",
-                "arguments": {"req_ir": req_ir, "program": _pc_scir_design()},
-            },
-        })
-        p2 = resp2["result"]["structuredContent"]
-        self.assertEqual(p2["status"], "unsupported")
-        self.assertTrue(p2["report"].get("retired"))
+        tools = {t["name"] for t in server.describe()["tools"]}
+        self.assertNotIn("concplan_check_req", tools)
+        self.assertNotIn("concplan_verify_design", tools)
+        self.assertNotIn("concplan_export_cvn", tools)
