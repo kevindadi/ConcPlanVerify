@@ -35,6 +35,7 @@ fn lower_resource(
         ("sync", "RwLock") => ResKind::RwLock,
         ("sync", "Condvar") => ResKind::Condvar,
         ("sync", "Semaphore") => ResKind::Semaphore,
+        ("sync", "Barrier") => ResKind::Barrier,
         ("sync", "Channel") => ResKind::Channel,
         (k, t) => {
             return Err(BackendError::invalid(
@@ -77,6 +78,24 @@ fn lower_resource(
         ResKind::Semaphore => r.count.unwrap_or(1),
         _ => 0,
     };
+    let parties = match kind {
+        ResKind::Barrier => match r.count {
+            Some(c) if c >= 1 => c as usize,
+            Some(c) => {
+                return Err(BackendError::invalid(
+                    "E001",
+                    format!("Barrier resource '{}' must have count >= 1, got {c}", r.name),
+                ))
+            }
+            None => {
+                return Err(BackendError::invalid(
+                    "E001",
+                    format!("Barrier resource '{}' is missing 'count' field", r.name),
+                ))
+            }
+        },
+        _ => 0,
+    };
     Ok(SemResource {
         id,
         module,
@@ -86,6 +105,7 @@ fn lower_resource(
         raw_ty: r.base.clone(),
         capacity,
         permits,
+        parties,
         init,
         mode: r.mode.clone(),
     })

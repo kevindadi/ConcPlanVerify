@@ -85,7 +85,8 @@ fn unused_resources(program: &Program, diags: &mut Vec<Diagnostic>) {
                     | Op::MutexUnlock { resource } | Op::RwLockRead { resource }
                     | Op::RwLockWrite { resource } | Op::RwLockUnlock { resource }
                     | Op::SemaphoreAcquire { resource, .. }
-                    | Op::SemaphoreRelease { resource, .. } => note_resource(&mut used, resource),
+                    | Op::SemaphoreRelease { resource, .. }
+                    | Op::BarrierWait { resource } => note_resource(&mut used, resource),
                     Op::ChannelSend { channel, .. } | Op::ChannelRecv { channel, .. } => {
                         note_resource(&mut used, channel)
                     }

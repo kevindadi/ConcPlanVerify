@@ -101,7 +101,7 @@ impl TransitionSystem for UnipnEngine<'_> {
                     state.channels.insert(rid, VecDeque::new());
                     self.sync_chan_marking(&mut state, rid);
                 }
-                ResKind::Condvar => {}
+                ResKind::Condvar | ResKind::Barrier => {}
             }
         }
 

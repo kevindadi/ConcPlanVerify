@@ -147,6 +147,7 @@ pub enum BlockKind {
     ChannelRecv,
     Condvar,
     Semaphore,
+    Barrier,
     Join,
     Scope,
 }

@@ -37,7 +37,7 @@ fn check_resources(program: &Program, diags: &mut Vec<Diagnostic>) {
 }
 
 fn check_sync_resource(r: &Resource, path: &str, diags: &mut Vec<Diagnostic>) {
-    let valid_types = ["Mutex", "RwLock", "Condvar", "Semaphore", "Channel"];
+    let valid_types = ["Mutex", "RwLock", "Condvar", "Semaphore", "Channel", "Barrier"];
     if !valid_types.contains(&r.res_type.as_str()) {
         diags.push(
             Diagnostic::error(
@@ -50,7 +50,7 @@ fn check_sync_resource(r: &Resource, path: &str, diags: &mut Vec<Diagnostic>) {
                 ),
             )
             .with_path(format!("{path}.type"))
-            .with_fix("use a valid sync type: Mutex, RwLock, Condvar, Semaphore, or Channel"),
+            .with_fix("use a valid sync type: Mutex, RwLock, Condvar, Semaphore, Channel, or Barrier"),
         );
     }
 
@@ -89,6 +89,33 @@ fn check_sync_resource(r: &Resource, path: &str, diags: &mut Vec<Diagnostic>) {
             .with_path(path.to_string())
             .with_fix("add \"count\": <initial_permits>"),
         );
+    }
+
+    // E001: Barrier requires count >= 1
+    if r.res_type == "Barrier" {
+        match r.count {
+            None => {
+                diags.push(
+                    Diagnostic::error(
+                        "E001",
+                        format!("Barrier resource '{}' is missing 'count' field", r.name),
+                    )
+                    .with_path(path.to_string())
+                    .with_fix("add \"count\": <party_count> (>= 1)"),
+                );
+            }
+            Some(c) if c < 1 => {
+                diags.push(
+                    Diagnostic::error(
+                        "E001",
+                        format!("Barrier resource '{}' must have count >= 1, got {c}", r.name),
+                    )
+                    .with_path(format!("{path}.count"))
+                    .with_fix("use count >= 1"),
+                );
+            }
+            _ => {}
+        }
     }
 
     // E001: Channel requires base (payload type) and capacity (message store)

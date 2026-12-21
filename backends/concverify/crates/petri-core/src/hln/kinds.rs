@@ -33,6 +33,11 @@ pub enum HlnResource {
         name: String,
         permits: i64,
     },
+    Barrier {
+        id: usize,
+        name: String,
+        parties: usize,
+    },
     Channel {
         id: usize,
         name: String,
@@ -54,6 +59,7 @@ impl HlnResource {
             Self::Mutex { id, .. }
             | Self::RwLock { id, .. }
             | Self::Semaphore { id, .. }
+            | Self::Barrier { id, .. }
             | Self::Channel { id, .. }
             | Self::Var { id, .. }
             | Self::Atomic { id, .. } => *id,
@@ -65,6 +71,7 @@ impl HlnResource {
             Self::Mutex { name, .. }
             | Self::RwLock { name, .. }
             | Self::Semaphore { name, .. }
+            | Self::Barrier { name, .. }
             | Self::Channel { name, .. }
             | Self::Var { name, .. }
             | Self::Atomic { name, .. } => name,
@@ -82,6 +89,7 @@ impl PlaceCapacity for HlnPlaceKind {
             Self::Resource(HlnResource::Mutex { .. }) => Some(1),
             Self::Resource(HlnResource::RwLock { max_readers, .. }) => *max_readers,
             Self::Resource(HlnResource::Semaphore { .. }) => None,
+            Self::Resource(HlnResource::Barrier { parties, .. }) => Some(*parties),
             Self::Resource(HlnResource::Channel { capacity, .. }) => Some(*capacity),
             Self::Resource(HlnResource::Var { .. } | HlnResource::Atomic { .. }) => Some(1),
         }
@@ -110,6 +118,8 @@ pub enum HlnTransitionKind {
     Acquire,
     AcquireContend,
     Release,
+    BarrierWait,
+    BarrierRelease,
     Send,
     SendContend,
     Recv,
@@ -247,6 +257,7 @@ impl TransitionRole for HlnTransition {
             self.kind,
             HlnTransitionKind::CondvarNotify
                 | HlnTransitionKind::CondvarNotifyAll
+                | HlnTransitionKind::BarrierWait
                 | HlnTransitionKind::Recv
                 | HlnTransitionKind::Join
         )
@@ -277,6 +288,7 @@ pub struct HlnBuilderExtra {
     pub mutex_places: BTreeMap<usize, PlaceId>,
     pub rwlock_places: BTreeMap<usize, PlaceId>,
     pub semaphores: BTreeMap<usize, i64>,
+    pub barrier_places: BTreeMap<usize, PlaceId>,
     pub channel_places: BTreeMap<usize, PlaceId>,
 }
 
@@ -328,6 +340,20 @@ impl HlnBuilder {
             permits.max(0) as usize,
         );
         self.extra_mut().semaphores.insert(id, permits);
+        pid
+    }
+
+    pub fn add_barrier(&mut self, id: usize, name: impl Into<String>, parties: usize) -> PlaceId {
+        let n = name.into();
+        let pid = self.add_place(
+            n.clone(),
+            PlaceClass::Resource(HlnResource::Barrier {
+                id,
+                name: n,
+                parties,
+            }),
+        );
+        self.extra_mut().barrier_places.insert(id, pid);
         pid
     }
 

@@ -682,6 +682,8 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         count: Option<i64>,
     },
+    #[serde(rename = "barrier_wait")]
+    BarrierWait { resource: String },
     #[serde(rename = "call")]
     Func {
         func: String,
@@ -985,6 +987,7 @@ impl Op {
             | Op::RwLockUnlock { resource, .. }
             | Op::SemaphoreAcquire { resource, .. }
             | Op::SemaphoreRelease { resource, .. }
+            | Op::BarrierWait { resource }
             | Op::AtomicLoad { resource, .. }
             | Op::AtomicStore { resource, .. }
             | Op::AtomicCas { resource, .. } => Some(resource),
@@ -1039,6 +1042,7 @@ impl Op {
                 | Op::RwLockRead { .. }
                 | Op::RwLockWrite { .. }
                 | Op::SemaphoreAcquire { .. }
+                | Op::BarrierWait { .. }
                 | Op::CondvarWait { .. }
                 | Op::Select { .. }
         )

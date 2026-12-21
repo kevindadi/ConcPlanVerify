@@ -94,6 +94,7 @@ fn format_protocol_line(program: &SemProgram, op: &SemOp) -> Option<String> {
         SemOp::SemaphoreRelease { resource, count } => {
             format!("semaphore_release({}, {count})", rname(*resource))
         }
+        SemOp::BarrierWait { resource } => format!("barrier_wait({})", rname(*resource)),
         SemOp::AtomicLoad { resource, ordering, .. } => {
             format!("atomic_load({}, {:?})", rname(*resource), ordering)
         }
@@ -409,6 +410,7 @@ pub(crate) fn generate_anchor(program: &SemProgram) -> Result<Generated, String>
             ResKind::Mutex => "Mutex",
             ResKind::Condvar => "Condvar",
             ResKind::Semaphore => "Semaphore",
+            ResKind::Barrier => "Barrier",
             ResKind::Channel => "Channel",
             ResKind::RwLock => "RwLock",
             ResKind::Var => "Var",
@@ -476,6 +478,10 @@ pub(crate) fn generate_anchor(program: &SemProgram) -> Result<Generated, String>
             ResKind::Semaphore => (
                 "crate::CountingSemaphore".to_string(),
                 format!("crate::CountingSemaphore::new({})", r.permits),
+            ),
+            ResKind::Barrier => (
+                "std::sync::Barrier".to_string(),
+                format!("std::sync::Barrier::new({})", r.parties.max(1)),
             ),
             ResKind::Channel => {
                 let bt = r.ty.as_ref().ok_or("channel resource without a base type")?;

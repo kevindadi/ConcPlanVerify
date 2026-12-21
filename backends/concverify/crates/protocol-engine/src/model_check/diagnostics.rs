@@ -227,6 +227,14 @@ pub(super) fn doom_hints(doom: &DoomState) -> Vec<String> {
                 wait_res,
             ));
         }
+        if wait.kind == "barrier" {
+            hints.push(format!(
+                "thread {} (at {}) is waiting at barrier {}; ensure all parties reach barrier_wait",
+                t.entry_function,
+                t.at_sid.as_deref().unwrap_or("-"),
+                wait_res,
+            ));
+        }
     }
     hints
 }
@@ -303,6 +311,7 @@ fn summarize_sem_op(program: &SemProgram, op: &SemOp, phase: Phase) -> Option<St
         SemOp::CondvarNotifyAll { condvar } => format!("condvar_notify_all({})", rname(*condvar)),
         SemOp::SemaphoreAcquire { resource, .. } => format!("sem_acquire({})", rname(*resource)),
         SemOp::SemaphoreRelease { resource, .. } => format!("sem_release({})", rname(*resource)),
+        SemOp::BarrierWait { resource } => format!("barrier_wait({})", rname(*resource)),
         SemOp::Call { func, .. } => {
             let cf = program.function(*func);
             format!("call({}::{})", program.module_name(cf.module), cf.name)

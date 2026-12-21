@@ -1337,6 +1337,13 @@ fn transition_completed_actions<S: TransitionSystem>(
                     resource: Some(*resource),
                 });
             }
+            SemOp::BarrierWait { resource } if !actor_still_blocked => {
+                out.push(CompletedActionEvent {
+                    op: "barrier_wait".into(),
+                    function: func_id,
+                    resource: Some(*resource),
+                });
+            }
             SemOp::Spawn { .. } => {
                 out.push(CompletedActionEvent {
                     op: "spawn".into(),

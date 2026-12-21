@@ -274,6 +274,20 @@ impl<'a> UnipnEngine<'a> {
         }
     }
 
+    pub(super) fn sync_barrier_marking(&self, state: &mut HlnState, res_id: usize) {
+        if let Some(&pid) = self
+            .net
+            .place_of
+            .get(&PlaceKey::Barrier(ResourceId(res_id as u32)))
+        {
+            let waiting = state
+                .all_tokens()
+                .filter(|(_, t)| matches!(t.wait_tag, Some(WaitTag::Barrier(b)) if b == res_id))
+                .count();
+            state.marking.set(pid, waiting);
+        }
+    }
+
     pub(super) fn sync_chan_marking(&self, state: &mut HlnState, res_id: usize) {
         if let Some(&pid) = self
             .net

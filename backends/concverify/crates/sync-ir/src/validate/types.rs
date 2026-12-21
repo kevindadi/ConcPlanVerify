@@ -21,6 +21,7 @@ pub(crate) enum ResType {
     RwLock,
     Condvar,
     Semaphore,
+    Barrier,
     Channel(BaseType),
 }
 
@@ -49,6 +50,7 @@ pub(crate) fn build_resource_type_map(program: &Program) -> HashMap<String, ResT
                 ("sync", "RwLock") => ResType::RwLock,
                 ("sync", "Condvar") => ResType::Condvar,
                 ("sync", "Semaphore") => ResType::Semaphore,
+                ("sync", "Barrier") => ResType::Barrier,
                 ("sync", "Channel") => {
                     if let Some(ref bt) = r.base {
                         ResType::Channel(resolve(bt))

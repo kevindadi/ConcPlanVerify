@@ -943,6 +943,71 @@ mod step2_tests {
         );
         assert_eq!(good.outcome, Outcome::Pass, "{:?}", good.diagnostics);
     }
+
+    #[test]
+    fn barrier_pass_deadlock_and_reusable_two_phase() {
+        let make_barrier_prog = |parties: usize, two_phase: bool| -> sync_ir::ast::Program {
+            let worker_body = if two_phase {
+                r#"[
+                    {"sid": "s1", "kind": "barrier_wait", "resource": "bar"},
+                    {"sid": "s2", "kind": "barrier_wait", "resource": "bar"},
+                    {"sid": "s3", "kind": "return"}
+                ]"#
+            } else {
+                r#"[
+                    {"sid": "s1", "kind": "barrier_wait", "resource": "bar"},
+                    {"sid": "s2", "kind": "return"}
+                ]"#
+            };
+            let json = format!(
+                r#"{{
+                "program": "barrier_test",
+                "version": "4.0.0",
+                "entry": "main::main",
+                "modules": [{{
+                    "name": "main",
+                    "resources": [
+                        {{"name": "bar", "kind": "sync", "type": "Barrier", "mode": "Sync", "count": {parties}}}
+                    ],
+                    "functions": [
+                        {{"name": "w1", "kind": "normal", "body": {worker_body}}},
+                        {{"name": "w2", "kind": "normal", "body": {worker_body}}},
+                        {{"name": "main", "kind": "normal", "body": [
+                            {{"sid": "s1", "kind": "spawn", "func": "w1", "handle": "h1"}},
+                            {{"sid": "s2", "kind": "spawn", "func": "w2", "handle": "h2"}},
+                            {{"sid": "s3", "kind": "join", "handle": "h1"}},
+                            {{"sid": "s4", "kind": "join", "handle": "h2"}},
+                            {{"sid": "s5", "kind": "return"}}
+                        ]}}
+                    ]
+                }}]
+            }}"#
+            );
+            serde_json::from_str(&json).unwrap()
+        };
+        let contract: ContractSpec = serde_json::from_str(
+            r#"{
+            "name": "barrier_check",
+            "properties": [
+                {"id": "dl", "kind": "deadlock_free"},
+                {"id": "health", "kind": "health", "checks": ["partial_deadlock", "double_lock", "resource_leak"]}
+            ]
+        }"#,
+        )
+        .unwrap();
+
+        let pass = verify_program(&make_barrier_prog(2, false), &contract, EngineKind::Petri);
+        assert_eq!(pass.outcome, Outcome::Pass, "{:?}", pass.diagnostics);
+        assert!(pass.complete);
+
+        let dl = verify_program(&make_barrier_prog(3, false), &contract, EngineKind::Petri);
+        assert_eq!(dl.outcome, Outcome::Fail, "{:?}", dl.diagnostics);
+        assert!(dl.complete);
+
+        let two_phase = verify_program(&make_barrier_prog(2, true), &contract, EngineKind::Petri);
+        assert_eq!(two_phase.outcome, Outcome::Pass, "{:?}", two_phase.diagnostics);
+        assert!(two_phase.complete);
+    }
 }
 
 /// The trusted model API above assumes complete input. Reject incomplete MIR

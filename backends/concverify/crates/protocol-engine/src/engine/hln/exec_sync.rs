@@ -436,6 +436,27 @@ impl<'a> UnipnEngine<'a> {
                 self.sync_sem_marking(&mut next, rid);
                 self.advance_token(&mut next, tok.clone(), pc + 1)?;
             }
+            SemOp::BarrierWait { resource } => {
+                let bid = resource.0 as usize;
+                let parties = self.program.resource(*resource).parties.max(1);
+                let mut waiters: Vec<ControlToken> = next
+                    .all_tokens()
+                    .filter(|(_, t)| matches!(t.wait_tag, Some(WaitTag::Barrier(b)) if b == bid))
+                    .map(|(_, t)| t.clone())
+                    .collect();
+                waiters.sort_by_key(|t| t.tid);
+                if waiters.len() + 1 >= parties {
+                    for wtok in waiters.into_iter().take(parties - 1) {
+                        let wpc = wtok.current_pc().unwrap_or(0) + 1;
+                        self.advance_token(&mut next, wtok, wpc)?;
+                    }
+                    self.advance_token(&mut next, tok.clone(), pc + 1)?;
+                } else {
+                    let c_pid = self.net.place_of[&PlaceKey::Contend(func, pc)];
+                    self.park_token(&mut next, tok.clone(), c_pid, WaitTag::Barrier(bid));
+                }
+                self.sync_barrier_marking(&mut next, bid);
+            }
             _ => {}
         }
         Ok(vec![Step { label, state: next }])
@@ -614,7 +635,10 @@ impl<'a> UnipnEngine<'a> {
                     Ok(vec![Step { label, state: next }])
                 }
             }
-            WaitTag::Condvar { .. } | WaitTag::Join(_) | WaitTag::Scope(_) => Ok(Vec::new()),
+            WaitTag::Condvar { .. }
+            | WaitTag::Barrier(_)
+            | WaitTag::Join(_)
+            | WaitTag::Scope(_) => Ok(Vec::new()),
         }
     }
 

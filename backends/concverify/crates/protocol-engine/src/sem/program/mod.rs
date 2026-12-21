@@ -20,6 +20,7 @@ pub enum ResKind {
     RwLock,
     Condvar,
     Semaphore,
+    Barrier,
     Channel,
 }
 
@@ -45,6 +46,7 @@ pub struct SemResource {
     pub raw_ty: Option<BaseType>,
     pub capacity: usize,
     pub permits: i64,
+    pub parties: usize,
     pub init: Option<Value>,
     pub mode: Option<String>,
 }
@@ -154,6 +156,9 @@ pub enum SemOp {
     SemaphoreRelease {
         resource: ResourceId,
         count: i64,
+    },
+    BarrierWait {
+        resource: ResourceId,
     },
     Call {
         func: FunctionId,

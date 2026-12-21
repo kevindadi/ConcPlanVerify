@@ -11,6 +11,7 @@ use std::{env, process::Command};
 use sync_ir::sync::SourceSpan;
 
 mod lower;
+mod primitives;
 mod section;
 struct Extract(String, Option<serde_json::Value>);
 fn span(tcx: TyCtxt<'_>, s: rustc_span::Span) -> SourceSpan {
