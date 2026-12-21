@@ -50,7 +50,13 @@ fn load(p: &str) -> Result<SyncIR> {
         locations: Default::default(),
     })
 }
-fn extract(project: &str, out: &Path, map: Option<&str>) -> Result<SyncIR> {
+fn extract(
+    project: &str,
+    out: &Path,
+    map: Option<&str>,
+    entry: Option<&str>,
+    lib_service: Option<&str>,
+) -> Result<SyncIR> {
     let bin = env::var_os("CONCVERIFY_MIR").map(PathBuf::from).unwrap_or(
         env::current_exe()?.with_file_name(format!("concverify-mir{}", env::consts::EXE_SUFFIX)),
     );
@@ -67,15 +73,19 @@ fn extract(project: &str, out: &Path, map: Option<&str>) -> Result<SyncIR> {
     if let Some(m) = map {
         flags += &format!(" --codegen-map \"{}\"", fs::canonicalize(m)?.display())
     }
+    if let Some(e) = entry {
+        flags += &format!(" --entry \"{e}\"");
+    }
+    if let Some(ls) = lib_service {
+        flags += &format!(" --lib-service \"{ls}\"");
+    }
+    let mut cargo_args = vec!["run", "nightly-2026-11-25", "cargo", "check", "--offline"];
+    if lib_service.is_some() {
+        cargo_args.push("--lib");
+    }
+    cargo_args.push("--target-dir");
     let output = Command::new("rustup")
-        .args([
-            "run",
-            "nightly-2026-11-25",
-            "cargo",
-            "check",
-            "--offline",
-            "--target-dir",
-        ])
+        .args(cargo_args)
         .arg(tmp.join("build"))
         .current_dir(project)
         .env("RUSTC_WRAPPER", bin.canonicalize()?)
@@ -268,8 +278,16 @@ fn run(a: &[String]) -> Result<Value> {
     let out = opt(a, "--out")
         .map(PathBuf::from)
         .unwrap_or_else(|| tmp.join("sync_ir.json"));
+    let cli_entry = opt(a, "--entry");
+    let cli_lib_service = opt(a, "--lib-service").or_else(|| has_flag(a, "--lib-service").then_some("auto"));
     if cmd == "extract-mir" {
-        let ir = extract(flag("--project-dir")?, &out, opt(a, "--codegen-map"))?;
+        let ir = extract(
+            flag("--project-dir")?,
+            &out,
+            opt(a, "--codegen-map"),
+            cli_entry,
+            cli_lib_service,
+        )?;
         let boundary = &ir.facts.soundness_boundary;
         return Ok(response(
             if boundary.complete() {
@@ -375,7 +393,13 @@ fn run(a: &[String]) -> Result<Value> {
         ));
     }
     let mut ir = match cmd {
-        "analyze-crate" => extract(arg(1)?, &out, opt(a, "--codegen-map"))?,
+        "analyze-crate" => extract(
+            arg(1)?,
+            &out,
+            opt(a, "--codegen-map"),
+            cli_entry,
+            cli_lib_service,
+        )?,
         "verify-refinement" => load(
             opt(a, "--impl")
                 .or_else(|| opt(a, "--impl-net"))
