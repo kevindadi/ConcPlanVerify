@@ -421,3 +421,275 @@ fn explicit_drop() {
         })
     )));
 }
+
+const PAIR: &str = r#"use std::sync::{Mutex,Condvar,Arc};
+fn main(){
+ let p=Arc::new((Mutex::new(false),Condvar::new()));
+ let pair=p.clone();
+ let h=std::thread::spawn(move||{let mut g=p.0.lock().unwrap();*g=true;p.1.notify_one();});
+ let mut g=pair.0.lock().unwrap();
+ while !*g {g=pair.1.wait(g).unwrap();}
+ h.join().unwrap();
+}"#;
+#[test]
+fn condition() {
+    for (case, src, expected) in [
+        ("wake", PAIR.to_string(), Outcome::Pass),
+        ("lost", PAIR.replace("p.1.notify_one();", ""), Outcome::Fail),
+    ] {
+        let ir = extract(case, &src);
+        let c=serde_json::from_str(r#"{"name":"c","properties":[{"kind":"deadlock_free","id":"dl"},{"kind":"health","id":"health","checks":["lost_wakeup","partial_deadlock","resource_leak","double_lock"]}]}"#).unwrap();
+        let r = verify_sync(&ir, &c, true);
+        assert_eq!(
+            r.outcome, expected,
+            "{case} {:?} {:?} {:?}",
+            r.invalid, ir.facts.soundness_boundary, ir.program
+        );
+    }
+}
+const TWO: &str = r#"use std::sync::Mutex;
+fn transfer(a:&Mutex<u64>,b:&Mutex<u64>,amt:u64,ok:Result<(),()>)->Result<(),()>{
+ let mut ga=a.lock().unwrap();let mut gb=b.lock().expect("ok");
+ if *ga>=amt && *gb<=100 && amt<=100{*ga-=amt; *gb+=amt;}
+ Ok(())
+}
+fn main(){}"#;
+#[test]
+fn nested() {
+    for (case, src) in [
+        ("valid2", TWO.to_string()),
+        ("broken2", TWO.replace("gb+=amt", "gb+=0")),
+        ("err2", TWO.replace("*gb+=", "ok?;*gb+=")),
+    ] {
+        let ir = extract(case, &src);
+        assert_eq!(ir.sections.len(), 1, "{:?}", ir.sections);
+        let sec = &ir.sections[0];
+        assert!(sec.complete && sec.locks == ["a", "b"], "{sec:?}");
+        let rows = domain_smt::verify(
+            sec,
+            &conservation(),
+            "auto",
+            &std::env::temp_dir().join("concverify-tests"),
+        );
+        if case == "valid2" {
+            assert!(rows.iter().all(|r| r.verdict == "PASS"), "{rows:?}")
+        } else {
+            assert!(
+                rows.iter().any(|r| r.verdict == "FAIL"
+                    && r.model["amt"] != "0"
+                    && (case != "err2" || matches!(r.exit, Some(ExitKind::EarlyReturnErr)))),
+                "{rows:?}"
+            )
+        }
+    }
+}
+#[test]
+fn idioms() {
+    for (label, body) in [
+        ("iflet", "if let Ok(mut g)=m.lock(){*g+=1;}"),
+        ("matching", "match m.lock(){Ok(mut g)=>*g+=1,Err(_)=>()}"),
+        ("question", "let mut g=m.lock()?;*g+=1;"),
+    ] {
+        let src = format!(
+            "use std::sync::*; fn f(m:&Mutex<u64>)->Result<(),PoisonError<MutexGuard<'_,u64>>>{{ {body} Ok(()) }} fn main(){{}}"
+        );
+        let ir = extract(label, &src);
+        assert!(ir.sections[0].complete, "{label} {:?}", ir.sections);
+        assert_eq!(
+            check(&ir),
+            Outcome::Pass,
+            "{label} {:?}",
+            sync_ir::validate::validate(&ir.program)
+        );
+    }
+}
+
+#[test]
+fn release_workflows() {
+    use serde_json::{Value, json};
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let cli = base
+        .join("target/release")
+        .join(format!("concverify{}", std::env::consts::EXE_SUFFIX));
+    if !cli.is_file() {
+        assert!(
+            Command::new("rustup")
+                .current_dir(&base)
+                .args([
+                    "run",
+                    "stable",
+                    "cargo",
+                    "build",
+                    "--offline",
+                    "--release",
+                    "--bin",
+                    "concverify"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let root = base.join("target").join(format!(
+        "workflow-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let program: Value = serde_json::from_str(include_str!("fixtures/abba.json")).unwrap();
+    let ir = json!({"schema":"concverify-sync-ir/1","program":program,"locations":{},"sections":[],"facts":{"effects":{},"o1_purity":[],"o3_data_guards":[],"lock_across_await":[],"toctou_splits":[],"soundness_boundary":{"unsafe_free":true,"alias_complete":true,"color_complete":true,"unmodeled_ops":[]}}});
+    fs::write(root.join("ir.json"), ir.to_string()).unwrap();
+    fs::write(root.join("c.json"), include_str!("fixtures/deadlock.json")).unwrap();
+    let run = |args: &str, code: i32| {
+        let output = Command::new(&cli)
+            .env("CONCVERIFY_MIR", env!("CARGO_BIN_EXE_concverify-mir"))
+            .current_dir(&root)
+            .args(args.split_whitespace())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{args}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            result["verdict"],
+            ["PASS", "FAIL", "ERROR", "UNKNOWN", "INVALID", "UNSUPPORTED"][code as usize]
+        );
+        result
+    };
+
+    let mut fixed = ir;
+    fixed["program"]["modules"][0]["functions"][2]["body"] =
+        fixed["program"]["modules"][0]["functions"][1]["body"].clone();
+    fs::write(root.join("spec.json"), fixed.to_string()).unwrap();
+    run("explore spec.json c.json", 0);
+    run("codegen spec.json --out anchor", 0);
+    let source = root.join("anchor/src/main.rs");
+    let original = fs::read_to_string(&source).unwrap();
+    let mut map: Value =
+        serde_json::from_slice(&fs::read(root.join("anchor/codegen.json")).unwrap()).unwrap();
+    for hole in map["fn_holes"].as_array().unwrap().clone() {
+        map["fn_hole_ranges"][hole["id"].as_str().unwrap()] = hole.clone();
+    }
+    let mut filled=original.replace("let _ = &shared;", "let _a=shared.r_main__a.lock().unwrap(); let v=1; let _b=shared.r_main__b.lock().unwrap(); let _=v;");
+    assert_ne!(original, filled);
+    let mut lines = filled.lines().map(String::from).collect::<Vec<_>>();
+    let i = lines
+        .iter()
+        .rposition(|line| line.contains("let _a="))
+        .unwrap();
+    lines[i] = lines[i].replace("let _=v;", "\n let _=v;");
+    map["hole_ranges"]["pure"] = json!({"file":"src/main.rs","start_line":i+2,"end_line":i+2});
+    fs::write(root.join("anchor/codegen.json"), map.to_string()).unwrap();
+    filled = lines.join("\n");
+    let extract =
+        "extract-mir --project-dir anchor --out mir.json --codegen-map anchor/codegen.json";
+    let refine = "verify-refinement --spec spec.json --impl mir.json --contract c.json --codegen-map anchor/codegen.json";
+    fs::write(&source, &filled).unwrap();
+    run(extract, 0);
+    let imp: SyncIR = serde_json::from_slice(&fs::read(root.join("mir.json")).unwrap()).unwrap();
+    assert!(imp.facts.o1_purity.iter().all(|p| p.pure));
+    run(refine, 0);
+    let mut bad = serde_json::to_value(&imp).unwrap();
+    bad["facts"]["o1_purity"] = json!([{"hole_id":"impure","pure":false,"chain":["t1","helper"],"span":{"file":"src/main.rs","line":1,"col":1,"end_line":1,"end_col":1}}]);
+    fs::write(root.join("bad.json"), bad.to_string()).unwrap();
+    run(&refine.replace("mir.json", "bad.json"), 1);
+    fs::write(root.join("never.json"),r#"{"name":"never","properties":[{"id":"never","kind":"unreachable","bad":{"kind":"function_completed","function":"main::t1"}}]}"#).unwrap();
+    run(
+        &refine.replace("--contract c.json", "--contract never.json"),
+        1,
+    );
+    lines[i] = lines[i]
+        .replace("__a", "__tmp")
+        .replace("__b", "__a")
+        .replace("__tmp", "__b");
+    fs::write(&source, lines.join("\n")).unwrap();
+    run(extract, 0);
+    run(refine, 1);
+    fs::create_dir_all(root.join("probe/src")).unwrap();
+    fs::write(
+        root.join("probe/Cargo.toml"),
+        "[workspace]\n[package]\nname='probe'\nversion='0.1.0'\nedition='2024'",
+    )
+    .unwrap();
+    let write = |s: &str| fs::write(root.join("probe/src/main.rs"), s).unwrap();
+    write(PAIR);
+    assert_eq!(run("analyze-crate probe", 0)["complete"], true);
+    write(&PAIR.replace("p.1.notify_one();", ""));
+    run("analyze-crate probe", 1);
+    let mut inv = json!(conservation());
+    let contract = |v: &Value| {
+        fs::write(
+            root.join("d.json"),
+            json!({"name":"sum","domain_invariants":[v]}).to_string(),
+        )
+        .unwrap()
+    };
+    let analyze = "analyze-crate probe --out model.json --contract d.json";
+    let verify = "verify-domain model.json d.json";
+    let both = TRANSFER.replace(".unwrap()", ".expect(\"ok\")")
+        + "\nstruct Metrics{hits:u64} fn bump(m:&Mutex<Metrics>){let mut g=m.lock().unwrap();g.hits+=1;}";
+    for scope in [json!({}), json!({"structs":["Pair"]})] {
+        inv["scope"] = scope;
+        contract(&inv);
+        write(&both);
+        assert_eq!(run(analyze, 0)["complete"], true);
+        run(verify, 0);
+        write(&both.replace("b+=amt", "b+=0"));
+        run(analyze, 1);
+        run(verify, 1);
+    }
+    inv["scope"] = json!({"structs":["NonExistent"]});
+    contract(&inv);
+    assert_eq!(run(verify, 3)["reason"], "no_matching_section");
+    assert!(!root.join("concplan-out").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn atomic_orderings() {
+    let ir = extract(
+        "atomics",
+        r#"use std::sync::atomic::{AtomicU64,Ordering::*};
+ static X:AtomicU64=AtomicU64::new(0);
+ fn main(){
+ let h=std::thread::spawn(||{X.store(2,Release);X.fetch_add(1,AcqRel);});
+ X.load(Acquire);X.load(Relaxed);let _=X.compare_exchange(3,4,SeqCst,Relaxed);
+ h.join().unwrap();
+ }"#,
+    );
+    let c=serde_json::from_str(r#"{"name":"atom","properties":[{"kind":"health","id":"weak","checks":["weak_ordering_hazard"]}]}"#).unwrap();
+    let report = verify_sync(&ir, &c, false);
+    assert_eq!(
+        report.outcome,
+        Outcome::Fail,
+        "{:?} {:?} {:?}",
+        report.invalid,
+        ir.facts.soundness_boundary,
+        ir.program
+    );
+}
+
+#[test]
+fn scalar_wait() {
+    let src = PAIR
+        .replace("new(false)", "new(0u64)")
+        .replace("*g=true", "*g=1")
+        .replace("!*g", "*g==0");
+    let ir = extract("numeric", &src);
+    assert_eq!(
+        check(&ir),
+        Outcome::Pass,
+        "{:?}",
+        ir.facts.soundness_boundary
+    );
+}
