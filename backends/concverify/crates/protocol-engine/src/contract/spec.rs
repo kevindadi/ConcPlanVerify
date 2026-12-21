@@ -587,6 +587,7 @@ pub struct ContractSpec {
     #[serde(default,skip_serializing_if="Vec::is_empty")]
     pub domain_invariants: Vec<sync_ir::sync::DomainInvariant>,
     pub name: String,
+    #[serde(default)]
     pub properties: Vec<PropertySpec>,
     #[serde(default)]
     pub preserved: Vec<PreservedSpec>,

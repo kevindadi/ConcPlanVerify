@@ -693,3 +693,416 @@ fn scalar_wait() {
         ir.facts.soundness_boundary
     );
 }
+
+fn ensure_release_cli() -> std::path::PathBuf {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let cli = base
+        .join("target/release")
+        .join(format!("concverify{}", std::env::consts::EXE_SUFFIX));
+    if !cli.is_file() {
+        assert!(
+            Command::new("rustup")
+                .current_dir(&base)
+                .args([
+                    "run",
+                    "stable",
+                    "cargo",
+                    "build",
+                    "--offline",
+                    "--release",
+                    "--bin",
+                    "concverify"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    cli
+}
+
+#[test]
+fn init_base_case_pass_fail_unknown() {
+    use serde_json::{Value, json};
+    let cli = ensure_release_cli();
+    let root = std::env::temp_dir().join(format!(
+        "concverify-init-tests-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+
+    let contract_val = json!({
+        "name": "pool_bounds",
+        "domain_invariants": [{
+            "kind": "bounds",
+            "id": "pool_cap",
+            "expr": {"Var": "active"},
+            "min": {"Int": 0},
+            "max": {"Var": "cap"}
+        }]
+    });
+    let inv: DomainInvariant =
+        serde_json::from_value(contract_val["domain_invariants"][0].clone()).unwrap();
+    fs::write(root.join("contract.json"), contract_val.to_string()).unwrap();
+
+    let run_cli = |args: &str, code: i32| -> Value {
+        let output = Command::new(&cli)
+            .env("CONCVERIFY_MIR", env!("CARGO_BIN_EXE_concverify-mir"))
+            .current_dir(&root)
+            .args(args.split_whitespace())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{args}: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            result["verdict"],
+            ["PASS", "FAIL", "ERROR", "UNKNOWN", "INVALID", "UNSUPPORTED"][code as usize]
+        );
+        result
+    };
+
+    // 1. Base-case PASS: Mutex::new(Pool { active: 0, cap: 5 }) with --require-init
+    let pass_src = r#"use std::sync::Mutex;
+struct Pool { active: u64, cap: u64 }
+fn take(m: &Mutex<Pool>) {
+    let mut g = m.lock().unwrap();
+    if g.active < g.cap {
+        g.active += 1;
+    }
+}
+fn main() {
+    let m = Mutex::new(Pool { active: 0, cap: 5 });
+    take(&m);
+}
+"#;
+    let pass_ir = extract("init_pass", pass_src);
+    assert_eq!(pass_ir.initializations.len(), 1, "{:?}", pass_ir.initializations);
+    let init = &pass_ir.initializations[0];
+    assert!(init.complete, "{init:?}");
+    assert_eq!(init.struct_names, vec!["Pool"]);
+    assert_eq!(init.values.get("active"), Some(&Expr::Int(0)));
+    assert_eq!(init.values.get("cap"), Some(&Expr::Int(5)));
+    let row = domain_smt::verify_init(init, &inv, "auto", &root.join("q")).unwrap();
+    assert_eq!(row.verdict, "PASS", "{row:?}");
+    assert_eq!(row.exit, Some(ExitKind::Init));
+
+    fs::write(
+        root.join("pass_ir.json"),
+        serde_json::to_vec(&pass_ir).unwrap(),
+    )
+    .unwrap();
+    let res = run_cli("verify-domain pass_ir.json contract.json --require-init", 0);
+    assert_eq!(res["complete"], true);
+    assert_eq!(res["init_status"], "verified");
+    assert!(
+        res["domain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["exit"] == "Init" && r["verdict"] == "PASS"),
+        "{res}"
+    );
+
+    // 2. Base-case FAIL: Mutex::new(Pool { active: 10, cap: 5 }) even though take preserves invariant
+    let fail_src = pass_src.replace("active: 0, cap: 5", "active: 10, cap: 5");
+    let fail_ir = extract("init_fail", &fail_src);
+    assert_eq!(fail_ir.initializations.len(), 1);
+    let init_bad = &fail_ir.initializations[0];
+    assert!(init_bad.complete, "{init_bad:?}");
+    let sec_rows = domain_smt::verify(&fail_ir.sections[0], &inv, "auto", &root.join("q"));
+    assert!(sec_rows.iter().all(|r| r.verdict == "PASS"), "{sec_rows:?}");
+    let bad_row = domain_smt::verify_init(init_bad, &inv, "auto", &root.join("q")).unwrap();
+    assert_eq!(bad_row.verdict, "FAIL", "{bad_row:?}");
+    assert_eq!(bad_row.exit, Some(ExitKind::Init));
+    assert_eq!(bad_row.model.get("active").map(String::as_str), Some("10"));
+    assert_eq!(bad_row.model.get("cap").map(String::as_str), Some("5"));
+
+    fs::write(
+        root.join("fail_ir.json"),
+        serde_json::to_vec(&fail_ir).unwrap(),
+    )
+    .unwrap();
+    let res = run_cli("verify-domain fail_ir.json contract.json", 1);
+    assert_eq!(res["init_status"], "failed");
+    assert!(
+        res["domain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["exit"] == "Init" && r["verdict"] == "FAIL"),
+        "{res}"
+    );
+
+    // 3. Base-case UNKNOWN: Mutex::new(Pool { active: arg, cap: 5 }) with non-constant initializer
+    let dyn_src = r#"use std::sync::Mutex;
+struct Pool { active: u64, cap: u64 }
+fn take(m: &Mutex<Pool>) {
+    let mut g = m.lock().unwrap();
+    if g.active < g.cap {
+        g.active += 1;
+    }
+}
+fn make(arg: u64) -> Mutex<Pool> {
+    Mutex::new(Pool { active: arg, cap: 5 })
+}
+fn main() {
+    let m = make(0);
+    take(&m);
+}
+"#;
+    let dyn_ir = extract("init_dyn", dyn_src);
+    let dyn_init = dyn_ir
+        .initializations
+        .iter()
+        .find(|i| i.function == "make")
+        .expect("missing make init");
+    assert!(!dyn_init.complete, "{dyn_init:?}");
+    assert!(!dyn_init.values.contains_key("active"), "{dyn_init:?}");
+    assert_eq!(dyn_init.values.get("cap"), Some(&Expr::Int(5)));
+    let dyn_row = domain_smt::verify_init(dyn_init, &inv, "auto", &root.join("q")).unwrap();
+    assert_eq!(dyn_row.verdict, "UNKNOWN", "{dyn_row:?}");
+    assert_eq!(dyn_row.reason, "incomplete_init");
+    assert_eq!(dyn_row.exit, Some(ExitKind::Init));
+
+    fs::write(
+        root.join("dyn_ir.json"),
+        serde_json::to_vec(&dyn_ir).unwrap(),
+    )
+    .unwrap();
+    let res = run_cli("verify-domain dyn_ir.json contract.json", 3);
+    assert_eq!(res["complete"], false);
+    assert_eq!(res["init_status"], "incomplete");
+
+    // 4. Library-only crate with no Mutex::new: PASS without --require-init, UNKNOWN with --require-init
+    let lib_src = r#"use std::sync::Mutex;
+struct Pool { active: u64, cap: u64 }
+fn take(m: &Mutex<Pool>) {
+    let mut g = m.lock().unwrap();
+    if g.active < g.cap {
+        g.active += 1;
+    }
+}
+fn main() {}
+"#;
+    let lib_ir = extract("init_lib", lib_src);
+    assert!(lib_ir.initializations.is_empty());
+    fs::write(
+        root.join("lib_ir.json"),
+        serde_json::to_vec(&lib_ir).unwrap(),
+    )
+    .unwrap();
+    let res_opt = run_cli("verify-domain lib_ir.json contract.json", 0);
+    assert_eq!(res_opt["init_status"], "not_instantiated");
+    let res_req = run_cli("verify-domain lib_ir.json contract.json --require-init", 3);
+    assert_eq!(res_req["init_status"], "incomplete");
+    assert_eq!(res_req["reason"], "missing_initialization");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn verify_refinement_with_domain_invariants() {
+    use serde_json::{Value, json};
+    let cli = ensure_release_cli();
+    let root = std::env::temp_dir().join(format!(
+        "concverify-refine-domain-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+
+    // Spec with one mutex `pool` protecting two scalar vars `active` (0) and `cap` (5).
+    let spec_program = json!({
+        "program": "pool_spec",
+        "version": "3.5.0",
+        "modules": [{
+            "name": "main",
+            "provides": {"resources": ["pool", "active", "cap"], "functions": ["main", "w1", "w2"]},
+            "resources": [
+                {"name": "pool", "kind": "sync", "type": "Mutex", "mode": "Sync"},
+                {"name": "active", "kind": "var", "type": "Var", "base": "Int", "init": 0},
+                {"name": "cap", "kind": "var", "type": "Var", "base": "Int", "init": 5}
+            ],
+            "protection": [
+                {"var": "active", "lock": "pool"},
+                {"var": "cap", "lock": "pool"}
+            ],
+            "functions": [
+                {"name": "main", "kind": "normal", "body": [
+                    {"sid": "s1", "kind": "scope", "funcs": ["w1", "w2"]},
+                    {"sid": "s2", "kind": "return"}
+                ]},
+                {"name": "w1", "kind": "normal", "form": "closure", "body": [
+                    {"sid": "s1", "kind": "mutex_lock", "resource": "pool"},
+                    {"sid": "s2", "kind": "mutex_unlock", "resource": "pool"},
+                    {"sid": "s3", "kind": "return"}
+                ]},
+                {"name": "w2", "kind": "normal", "form": "closure", "body": [
+                    {"sid": "s1", "kind": "mutex_lock", "resource": "pool"},
+                    {"sid": "s2", "kind": "mutex_unlock", "resource": "pool"},
+                    {"sid": "s3", "kind": "return"}
+                ]}
+            ]
+        }],
+        "entry": "main::main"
+    });
+    let spec_ir = json!({
+        "schema": "concverify-sync-ir/1",
+        "program": spec_program,
+        "locations": {},
+        "sections": [],
+        "initializations": [],
+        "facts": {
+            "effects": {},
+            "o1_purity": [],
+            "o3_data_guards": [],
+            "lock_across_await": [],
+            "toctou_splits": [],
+            "soundness_boundary": {
+                "unsafe_free": true,
+                "alias_complete": true,
+                "color_complete": true,
+                "unmodeled_ops": []
+            }
+        }
+    });
+    fs::write(root.join("spec.json"), spec_ir.to_string()).unwrap();
+
+    let combined_contract = json!({
+        "name": "pool_protocol_and_domain",
+        "properties": [
+            {"kind": "deadlock_free", "id": "dl"}
+        ],
+        "domain_invariants": [
+            {
+                "kind": "bounds",
+                "id": "pool_bounds",
+                "expr": {"Var": "active"},
+                "min": {"Int": 0},
+                "max": {"Var": "cap"}
+            }
+        ]
+    });
+    fs::write(root.join("contract.json"), combined_contract.to_string()).unwrap();
+
+    let run_cli = |args: &str, code: i32| -> Value {
+        let output = Command::new(&cli)
+            .env("CONCVERIFY_MIR", env!("CARGO_BIN_EXE_concverify-mir"))
+            .current_dir(&root)
+            .args(args.split_whitespace())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{args}: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            result["verdict"],
+            ["PASS", "FAIL", "ERROR", "UNKNOWN", "INVALID", "UNSUPPORTED"][code as usize]
+        );
+        result
+    };
+
+    run_cli("validate-contract contract.json", 0);
+    run_cli("codegen spec.json --out anchor", 0);
+
+    let source_path = root.join("anchor/src/main.rs");
+    let template = fs::read_to_string(&source_path).unwrap();
+    let mut map: Value =
+        serde_json::from_slice(&fs::read(root.join("anchor/codegen.json")).unwrap()).unwrap();
+    for hole in map["fn_holes"].as_array().unwrap().clone() {
+        map["fn_hole_ranges"][hole["id"].as_str().unwrap()] = hole.clone();
+    }
+    fs::write(root.join("anchor/codegen.json"), map.to_string()).unwrap();
+
+    // Case 1: PASS on checked Anchor crate (protocol + bounds + init base case)
+    let pass_body = "let mut g = shared.r_main__pool.lock().unwrap(); if g.active < g.cap { g.active += 1; }";
+    let pass_src = template.replace("let _ = &shared;", pass_body);
+    assert_ne!(template, pass_src);
+    fs::write(&source_path, &pass_src).unwrap();
+    run_cli(
+        "extract-mir --project-dir anchor --out mir_pass.json --codegen-map anchor/codegen.json",
+        0,
+    );
+    let pass_res = run_cli(
+        "verify-refinement --spec spec.json --impl mir_pass.json --contract contract.json --codegen-map anchor/codegen.json --require-init --out ref_pass.json",
+        0,
+    );
+    assert_eq!(pass_res["complete"], true);
+    assert_eq!(pass_res["init_status"], "verified");
+    assert!(pass_res["simulation"]["simulated"].as_bool() == Some(true));
+    assert!(
+        pass_res["domain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["exit"] == "Init" && r["verdict"] == "PASS"),
+        "{pass_res}"
+    );
+    assert!(root.join("ref_pass.json").is_file());
+
+    // Case 2: FAIL on violated bound (off-by-one guard `<=` allows active > cap)
+    let bad_body = "let mut g = shared.r_main__pool.lock().unwrap(); if g.active <= g.cap { g.active = g.active.saturating_add(1); }";
+    let bad_src = template.replace("let _ = &shared;", bad_body);
+    fs::write(&source_path, &bad_src).unwrap();
+    run_cli(
+        "extract-mir --project-dir anchor --out mir_bad.json --codegen-map anchor/codegen.json",
+        0,
+    );
+    let bad_res = run_cli(
+        "verify-refinement --spec spec.json --impl mir_bad.json --contract contract.json --codegen-map anchor/codegen.json --require-init",
+        1,
+    );
+    assert!(
+        bad_res["domain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["verdict"] == "FAIL"),
+        "{bad_res}"
+    );
+
+    // Case 3: FAIL on unwind-unsafe arithmetic (normal exit preserves active <= cap,
+    // but overflow panic on `g.cap += 2` after `g.active += 2` leaves active > cap)
+    let unwind_body = "let mut g = shared.r_main__pool.lock().unwrap(); g.active += 2; g.cap += 2;";
+    let unwind_src = template.replace("let _ = &shared;", unwind_body);
+    fs::write(&source_path, &unwind_src).unwrap();
+    run_cli(
+        "extract-mir --project-dir anchor --out mir_unwind.json --codegen-map anchor/codegen.json",
+        0,
+    );
+    let unwind_res = run_cli(
+        "verify-refinement --spec spec.json --impl mir_unwind.json --contract contract.json --codegen-map anchor/codegen.json --require-init",
+        1,
+    );
+    assert!(
+        unwind_res["domain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["verdict"] == "FAIL" && r["exit"] == "UnwindExit"),
+        "{unwind_res}"
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}

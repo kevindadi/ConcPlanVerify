@@ -59,6 +59,8 @@ pub struct SanityReport {
     pub ok: bool,
     pub checked_properties: usize,
     pub checked_preserved: usize,
+    #[serde(default)]
+    pub checked_domain_invariants: usize,
     pub issues: Vec<SanityIssue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalized_contract: Option<Value>,
@@ -788,6 +790,43 @@ fn validate_fairness_list(
     }
 }
 
+fn check_domain_expr_vars(
+    e: &sync_ir::sync::Expr,
+    inv_id: &str,
+    issues: &mut Vec<SanityIssue>,
+) {
+    use sync_ir::sync::Expr;
+    match e {
+        Expr::Var(k) if k.trim().is_empty() => {
+            issues.push(SanityIssue::error(
+                "empty_variable_name",
+                format!("domain invariant '{inv_id}' references empty variable name in Var"),
+                Some(inv_id),
+                None,
+            ));
+        }
+        Expr::Pre(k) if k.trim().is_empty() => {
+            issues.push(SanityIssue::error(
+                "empty_variable_name",
+                format!("domain invariant '{inv_id}' references empty variable name in Pre"),
+                Some(inv_id),
+                None,
+            ));
+        }
+        Expr::Not(a) => check_domain_expr_vars(a, inv_id, issues),
+        Expr::Bin(_, a, b) => {
+            check_domain_expr_vars(a, inv_id, issues);
+            check_domain_expr_vars(b, inv_id, issues);
+        }
+        Expr::If(c, a, b) => {
+            check_domain_expr_vars(c, inv_id, issues);
+            check_domain_expr_vars(a, inv_id, issues);
+            check_domain_expr_vars(b, inv_id, issues);
+        }
+        _ => {}
+    }
+}
+
 /// Authoritative contract sanity validator shared by CLI & Python Stage 0.
 pub fn validate_contract_value(
     contract: &Value,
@@ -814,15 +853,36 @@ pub fn validate_contract_value(
             ok: false,
             checked_properties: 0,
             checked_preserved: 0,
+            checked_domain_invariants: 0,
             issues,
             normalized_contract: normalize.then_some(effective),
         };
     };
 
+    let empty_domain = Vec::new();
+    let domain_list: &Vec<Value> = match obj.get("domain_invariants") {
+        None => &empty_domain,
+        Some(v) => match v.as_array() {
+            Some(arr) => arr,
+            None => {
+                issues.push(SanityIssue::error(
+                    "invalid_domain_invariants",
+                    "'domain_invariants' must be a list",
+                    None,
+                    None,
+                ));
+                &empty_domain
+            }
+        },
+    };
+    let has_domain_invariants = !domain_list.is_empty();
+
     let empty_props = Vec::new();
     let props: &Vec<Value> = match obj.get("properties") {
         None => {
-            if obj.get("deadlock_free").and_then(|v| v.as_bool()) == Some(true) {
+            if obj.get("deadlock_free").and_then(|v| v.as_bool()) == Some(true)
+                || has_domain_invariants
+            {
                 &empty_props
             } else {
                 issues.push(SanityIssue::error(
@@ -836,6 +896,7 @@ pub fn validate_contract_value(
                     ok: false,
                     checked_properties: 0,
                     checked_preserved: 0,
+                    checked_domain_invariants: 0,
                     issues,
                     normalized_contract: normalize.then_some(effective),
                 };
@@ -855,6 +916,7 @@ pub fn validate_contract_value(
                     ok: false,
                     checked_properties: 0,
                     checked_preserved: 0,
+                    checked_domain_invariants: 0,
                     issues,
                     normalized_contract: normalize.then_some(effective),
                 };
@@ -1329,12 +1391,122 @@ pub fn validate_contract_value(
         }
     }
 
+    let checked_domain_invariants = domain_list.len();
+    for (idx, item) in domain_list.iter().enumerate() {
+        let Some(dobj) = item.as_object() else {
+            issues.push(SanityIssue::error(
+                "invalid_domain_invariant",
+                format!("domain_invariants[{idx}] must be a JSON object"),
+                None,
+                None,
+            ));
+            continue;
+        };
+        let raw_id = dobj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let has_id = !raw_id.is_empty();
+        if !has_id {
+            issues.push(SanityIssue::error(
+                "missing_property_id",
+                format!("domain_invariants[{idx}] has missing or empty 'id'"),
+                None,
+                None,
+            ));
+        } else if !seen_ids.insert(raw_id.to_string()) {
+            issues.push(SanityIssue::error(
+                "duplicate_property_id",
+                format!("duplicate property id '{raw_id}'"),
+                Some(raw_id),
+                None,
+            ));
+        }
+
+        let probe = if dobj.contains_key("id") {
+            item.clone()
+        } else {
+            let mut cloned = dobj.clone();
+            cloned.insert("id".into(), Value::String("__missing__".into()));
+            Value::Object(cloned)
+        };
+        let inv: sync_ir::sync::DomainInvariant = match serde_json::from_value(probe) {
+            Ok(v) => v,
+            Err(e) => {
+                issues.push(SanityIssue::error(
+                    "invalid_domain_invariant",
+                    format!("domain_invariants[{idx}]: {e}"),
+                    has_id.then_some(raw_id),
+                    None,
+                ));
+                continue;
+            }
+        };
+
+        let inv_id = if has_id { raw_id } else { "" };
+        use sync_ir::sync::{DomainInvariant, Expr};
+        match &inv {
+            DomainInvariant::Conservation {
+                expr_lhs, expr_rhs, ..
+            } => {
+                check_domain_expr_vars(expr_lhs, inv_id, &mut issues);
+                check_domain_expr_vars(expr_rhs, inv_id, &mut issues);
+                if expr_lhs == expr_rhs {
+                    issues.push(SanityIssue::error(
+                        "tautological_conservation",
+                        format!(
+                            "conservation invariant '{inv_id}' has identical expr_lhs and expr_rhs"
+                        ),
+                        has_id.then_some(inv_id),
+                        None,
+                    ));
+                }
+            }
+            DomainInvariant::Bounds { expr, min, max, .. } => {
+                check_domain_expr_vars(expr, inv_id, &mut issues);
+                check_domain_expr_vars(min, inv_id, &mut issues);
+                check_domain_expr_vars(max, inv_id, &mut issues);
+                if let (Expr::Int(lo), Expr::Int(hi)) = (min, max)
+                    && lo > hi
+                {
+                    issues.push(SanityIssue::error(
+                        "invalid_bounds_range",
+                        format!(
+                            "bounds invariant '{inv_id}' has constant min ({lo}) > max ({hi})"
+                        ),
+                        has_id.then_some(inv_id),
+                        None,
+                    ));
+                }
+            }
+            DomainInvariant::Monotonic { expr, .. } => {
+                check_domain_expr_vars(expr, inv_id, &mut issues);
+            }
+            DomainInvariant::Predicate { pre, post, .. } => {
+                if let Some(p) = pre {
+                    check_domain_expr_vars(p, inv_id, &mut issues);
+                }
+                check_domain_expr_vars(post, inv_id, &mut issues);
+                if *post == Expr::Bool(true) {
+                    issues.push(SanityIssue::error(
+                        "tautological_invariant",
+                        format!("predicate invariant '{inv_id}' has tautological post 'true'"),
+                        has_id.then_some(inv_id),
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+
     let ok = !issues.iter().any(|i| i.severity == "error");
     SanityReport {
         schema: CONTRACT_VALIDATION_SCHEMA.into(),
         ok,
         checked_properties: props.len(),
         checked_preserved,
+        checked_domain_invariants,
         issues,
         normalized_contract: normalize.then_some(effective),
     }
@@ -1428,6 +1600,133 @@ mod tests {
             "ungrounded_function",
             "ungrounded_resource",
             "missing_non_vacuous",
+        ] {
+            assert!(codes.contains(expected), "missing {expected} in {codes:?}");
+        }
+    }
+
+    #[test]
+    fn validate_contract_accepts_domain_only_contracts() {
+        let omitted_props = json!({
+            "name": "leases",
+            "domain_invariants": [
+                {
+                    "kind": "bounds",
+                    "id": "pool_cap",
+                    "scope": {"structs": ["Pool"]},
+                    "expr": {"Var": "active"},
+                    "min": {"Int": 0},
+                    "max": {"Var": "cap"}
+                },
+                {
+                    "kind": "conservation",
+                    "id": "sum_ok",
+                    "expr_lhs": {"Bin": ["Add", {"Var": "a"}, {"Var": "b"}]},
+                    "expr_rhs": {"Bin": ["Add", {"Pre": "a"}, {"Pre": "b"}]}
+                }
+            ]
+        });
+        let rep = validate_contract_value(&omitted_props, None, true, true, false);
+        assert!(rep.ok, "unexpected issues: {:?}", rep.issues);
+        assert_eq!(rep.checked_properties, 0);
+        assert_eq!(rep.checked_domain_invariants, 2);
+
+        let empty_props = json!({
+            "name": "leases",
+            "properties": [],
+            "domain_invariants": [
+                {
+                    "kind": "monotonic",
+                    "id": "seq_inc",
+                    "expr": {"Var": "seq"},
+                    "strict": false
+                },
+                {
+                    "kind": "predicate",
+                    "id": "nonneg",
+                    "post": {"Bin": ["Ge", {"Var": "x"}, {"Int": 0}]},
+                    "check_err_exits": true
+                }
+            ]
+        });
+        let rep2 = validate_contract_value(&empty_props, None, true, true, false);
+        assert!(rep2.ok, "unexpected issues: {:?}", rep2.issues);
+        assert_eq!(rep2.checked_domain_invariants, 2);
+    }
+
+    #[test]
+    fn validate_contract_catches_bad_domain_invariants() {
+        let bad = json!({
+            "name": "bad-domain",
+            "properties": [
+                {"kind": "deadlock_free", "id": "shared_id"}
+            ],
+            "domain_invariants": [
+                {
+                    "kind": "bounds",
+                    "id": "shared_id",
+                    "expr": {"Var": "x"},
+                    "min": {"Int": 0},
+                    "max": {"Int": 5}
+                },
+                {
+                    "kind": "bounds",
+                    "id": "",
+                    "expr": {"Var": "x"},
+                    "min": {"Int": 0},
+                    "max": {"Int": 5}
+                },
+                {
+                    "kind": "bounds",
+                    "id": "inv_range",
+                    "expr": {"Var": "x"},
+                    "min": {"Int": 10},
+                    "max": {"Int": 2}
+                },
+                {
+                    "kind": "predicate",
+                    "id": "taut_pred",
+                    "post": {"Bool": true}
+                },
+                {
+                    "kind": "conservation",
+                    "id": "taut_cons",
+                    "expr_lhs": {"Var": "a"},
+                    "expr_rhs": {"Var": "a"}
+                },
+                {
+                    "kind": "unknown_kind",
+                    "id": "bad_kind",
+                    "expr": {"Var": "a"}
+                },
+                {
+                    "kind": "bounds",
+                    "id": "extra_field",
+                    "expr": {"Var": "a"},
+                    "min": {"Int": 0},
+                    "max": {"Int": 10},
+                    "unexpected": 123
+                },
+                {
+                    "kind": "conservation",
+                    "id": "empty_vars",
+                    "expr_lhs": {"Var": ""},
+                    "expr_rhs": {"Pre": " "}
+                }
+            ]
+        });
+        let rep = validate_contract_value(&bad, None, true, true, false);
+        assert!(!rep.ok);
+        assert_eq!(rep.checked_domain_invariants, 8);
+        let codes: HashSet<&str> = rep.issues.iter().map(|i| i.code.as_str()).collect();
+        for expected in [
+            "duplicate_property_id",
+            "missing_property_id",
+            "invalid_bounds_range",
+            "tautological_invariant",
+            "tautological_conservation",
+            "invalid_domain_invariant",
+            "empty_variable_name",
         ] {
             assert!(codes.contains(expected), "missing {expected} in {codes:?}");
         }

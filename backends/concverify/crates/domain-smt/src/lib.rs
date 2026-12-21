@@ -346,6 +346,250 @@ pub fn verify(
     rows
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroundVal {
+    Int(i128),
+    Bool(bool),
+}
+
+fn eval_ground(e: &Expr, values: &Map<String, Expr>) -> Option<GroundVal> {
+    match e {
+        Expr::Int(v) => Some(GroundVal::Int(*v)),
+        Expr::Bool(b) => Some(GroundVal::Bool(*b)),
+        Expr::Var(k) => eval_ground(values.get(k)?, &Map::new()),
+        Expr::Pre(_) => None,
+        Expr::Not(x) => match eval_ground(x, values)? {
+            GroundVal::Bool(b) => Some(GroundVal::Bool(!b)),
+            _ => None,
+        },
+        Expr::If(c, a, b) => match eval_ground(c, values)? {
+            GroundVal::Bool(true) => eval_ground(a, values),
+            GroundVal::Bool(false) => eval_ground(b, values),
+            _ => None,
+        },
+        Expr::Bin(op, a, b) => match (eval_ground(a, values)?, eval_ground(b, values)?) {
+            (GroundVal::Int(x), GroundVal::Int(y)) => Some(match op {
+                Binary::Add => GroundVal::Int(x.checked_add(y)?),
+                Binary::Sub => GroundVal::Int(x.checked_sub(y)?),
+                Binary::Mul => GroundVal::Int(x.checked_mul(y)?),
+                Binary::Eq => GroundVal::Bool(x == y),
+                Binary::Lt => GroundVal::Bool(x < y),
+                Binary::Le => GroundVal::Bool(x <= y),
+                Binary::Ge => GroundVal::Bool(x >= y),
+                Binary::Gt => GroundVal::Bool(x > y),
+                _ => return None,
+            }),
+            (GroundVal::Bool(x), GroundVal::Bool(y)) => Some(match op {
+                Binary::Eq => GroundVal::Bool(x == y),
+                Binary::And => GroundVal::Bool(x && y),
+                Binary::Or => GroundVal::Bool(x || y),
+                _ => return None,
+            }),
+            _ => None,
+        },
+    }
+}
+
+fn collect_vars<'a>(e: &'a Expr, out: &mut std::collections::BTreeSet<&'a str>) {
+    match e {
+        Expr::Var(k) => {
+            out.insert(k.as_str());
+        }
+        Expr::Not(a) => collect_vars(a, out),
+        Expr::Bin(_, a, b) => {
+            collect_vars(a, out);
+            collect_vars(b, out);
+        }
+        Expr::If(a, b, c) => {
+            collect_vars(a, out);
+            collect_vars(b, out);
+            collect_vars(c, out);
+        }
+        _ => {}
+    }
+}
+
+fn eval_init_invariant(inv: &DomainInvariant, values: &Map<String, Expr>) -> Option<bool> {
+    match inv {
+        DomainInvariant::Monotonic { .. } => None,
+        DomainInvariant::Conservation {
+            expr_lhs, expr_rhs, ..
+        } => Some(eval_ground(expr_lhs, values)? == eval_ground(expr_rhs, values)?),
+        DomainInvariant::Bounds {
+            expr: e, min, max, ..
+        } => match (
+            eval_ground(min, values)?,
+            eval_ground(e, values)?,
+            eval_ground(max, values)?,
+        ) {
+            (GroundVal::Int(lo), GroundVal::Int(v), GroundVal::Int(hi)) => {
+                Some(lo <= v && v <= hi)
+            }
+            _ => None,
+        },
+        DomainInvariant::Predicate { post, .. } => match eval_ground(post, values)? {
+            GroundVal::Bool(b) => Some(b),
+            _ => None,
+        },
+    }
+}
+
+fn init_formula(inv: &DomainInvariant, env: &Env) -> Check<String> {
+    let eval = |e| expr(e, env, env);
+    Ok(match inv {
+        DomainInvariant::Monotonic { .. } => return Err("relational_invariant"),
+        DomainInvariant::Conservation {
+            expr_lhs: l,
+            expr_rhs: r,
+            ..
+        } => format!("(= {} {})", eval(l)?, eval(r)?),
+        DomainInvariant::Bounds {
+            expr: e, min, max, ..
+        } => format!(
+            "(and (<= {} {}) (<= {} {}))",
+            eval(min)?,
+            eval(e)?,
+            eval(e)?,
+            eval(max)?
+        ),
+        DomainInvariant::Predicate { post, .. } => eval(post)?,
+    })
+}
+
+fn infer_is_bool(e: &Expr) -> bool {
+    match e {
+        Expr::Bool(_) | Expr::Not(_) => true,
+        Expr::Bin(
+            Binary::Eq
+            | Binary::Lt
+            | Binary::Le
+            | Binary::Ge
+            | Binary::Gt
+            | Binary::And
+            | Binary::Or,
+            _,
+            _,
+        ) => true,
+        Expr::If(_, a, _) => infer_is_bool(a),
+        _ => false,
+    }
+}
+
+pub fn verify_init(
+    init: &InitState,
+    inv: &DomainInvariant,
+    solver: &str,
+    dir: &Path,
+) -> Option<ResultRow> {
+    if !inv.has_init_obligation() {
+        return None;
+    }
+    let mut r = ResultRow {
+        function: init.function.clone(),
+        id: inv.id().to_string(),
+        verdict: "UNKNOWN".into(),
+        complete: false,
+        reason: String::new(),
+        exit: Some(ExitKind::Init),
+        span: init.span.clone(),
+        model: Map::new(),
+        query: None,
+    };
+    if !init.complete {
+        r.reason = "incomplete_init".into();
+        return Some(r);
+    }
+    let mut vars = std::collections::BTreeSet::new();
+    match inv {
+        DomainInvariant::Conservation {
+            expr_lhs, expr_rhs, ..
+        } => {
+            collect_vars(expr_lhs, &mut vars);
+            collect_vars(expr_rhs, &mut vars);
+        }
+        DomainInvariant::Bounds { expr, min, max, .. } => {
+            collect_vars(expr, &mut vars);
+            collect_vars(min, &mut vars);
+            collect_vars(max, &mut vars);
+        }
+        DomainInvariant::Predicate { post, .. } => {
+            collect_vars(post, &mut vars);
+        }
+        DomainInvariant::Monotonic { .. } => return None,
+    }
+    if vars.iter().any(|k| !init.values.contains_key(*k)) {
+        r.reason = "missing_init_variable".into();
+        return Some(r);
+    }
+    let result = (|| -> Check<()> {
+        let mut decl = String::new();
+        let mut env = Env::new();
+        let empty = Env::new();
+        for (i, (k, v)) in init.values.iter().enumerate() {
+            let sym = format!("x{i}");
+            let sort = if infer_is_bool(v) { "Bool" } else { "Int" };
+            let rhs = expr(v, &empty, &empty)?;
+            decl += &format!("(declare-const {sym} {sort})\n(assert (= {sym} {rhs}))\n");
+            env.insert(k.clone(), sym);
+        }
+        let inv_expr = init_formula(inv, &env)?;
+        let formula = format!("(not {inv_expr})");
+        let logic = if formula.contains("(* ") || decl.contains("(* ") {
+            "QF_NIA"
+        } else {
+            "QF_LIA"
+        };
+        let query = format!(
+            "(set-logic {logic})\n(set-option :produce-models true)\n{decl}(assert {formula})\n(check-sat)\n(get-model)\n"
+        );
+        fs::create_dir_all(dir).map_err(|_| "query_directory")?;
+        static NEXT_INIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let file = dir.join(format!(
+            "init-vc-{}-{}.smt2",
+            std::process::id(),
+            NEXT_INIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::write(&file, query).map_err(|_| "query_write")?;
+        r.query = Some(file.clone());
+        let outcome = match eval_init_invariant(inv, &init.values) {
+            Some(true) => Ok(None),
+            Some(false) => {
+                let mut model = Map::new();
+                for (k, v) in &init.values {
+                    if let Some(gv) = eval_ground(v, &init.values) {
+                        model.insert(
+                            k.clone(),
+                            match gv {
+                                GroundVal::Int(n) => n.to_string(),
+                                GroundVal::Bool(b) => b.to_string(),
+                            },
+                        );
+                    }
+                }
+                Ok(Some(model))
+            }
+            None => solve(&file, solver, &env),
+        };
+        match outcome {
+            Ok(Some(m)) => {
+                r.verdict = "FAIL".into();
+                r.complete = true;
+                r.model = m;
+            }
+            Ok(None) => {
+                r.verdict = "PASS".into();
+                r.complete = true;
+            }
+            Err(reason) => r.reason = reason.into(),
+        }
+        Ok(())
+    })();
+    if let Err(reason) = result {
+        r.reason = reason.into();
+    }
+    Some(r)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

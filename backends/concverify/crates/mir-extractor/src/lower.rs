@@ -70,8 +70,253 @@ fn constant(op: &Operand<'_>) -> Option<i64> {
     let value = c.const_.try_to_scalar_int()?;
     value.to_bits(value.size()).try_into().ok()
 }
+
+fn is_scalar_ty(ty: rustc_middle::ty::Ty<'_>) -> bool {
+    ty.is_bool() || ty.is_integral()
+}
+
+fn const_expr<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, op: &Operand<'tcx>) -> Option<Expr> {
+    let Operand::Constant(c) = op else {
+        return None;
+    };
+    let v = c.const_.try_to_scalar_int()?;
+    let ty = op.ty(body, tcx);
+    if ty.is_bool() {
+        return Some(Expr::Bool(v.to_bits(v.size()) != 0));
+    }
+    if !ty.is_integral() {
+        return None;
+    }
+    let raw = v.to_bits(v.size());
+    let value = if ty.is_signed() {
+        let shift = 128 - v.size().bits();
+        ((raw << shift) as i128) >> shift
+    } else {
+        raw.try_into().ok()?
+    };
+    Some(Expr::Int(value))
+}
+
+fn collect_body_inits<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+) -> (Map<Local, Expr>, Map<Local, (String, Map<String, Expr>, bool)>) {
+    let mut assign_count = Map::<Local, usize>::new();
+    let mut mutated = Set::<Local>::new();
+    for arg in body.args_iter() {
+        mutated.insert(arg);
+    }
+    for bb in body.basic_blocks.iter() {
+        for stmt in &bb.statements {
+            if let StatementKind::Assign(pair) = &stmt.kind {
+                let (dst, rv) = &**pair;
+                *assign_count.entry(dst.local).or_default() += 1;
+                if !dst.projection.is_empty() {
+                    mutated.insert(dst.local);
+                }
+                match rv {
+                    Rvalue::Ref(_, rustc_middle::mir::BorrowKind::Mut { .. }, p)
+                    | Rvalue::RawPtr(rustc_middle::mir::RawPtrKind::Mut, p) => {
+                        mutated.insert(p.local);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let TerminatorKind::Call { destination, .. } = &bb.terminator().kind {
+            *assign_count.entry(destination.local).or_default() += 1;
+            mutated.insert(destination.local);
+        }
+    }
+
+    let is_ssa = |l: Local| assign_count.get(&l) == Some(&1) && !mutated.contains(&l);
+
+    let mut const_locals = Map::<Local, Expr>::new();
+    let mut struct_inits = Map::<Local, (String, Map<String, Expr>, bool)>::new();
+
+    for _ in 0..8 {
+        let mut changed = false;
+        for bb in body.basic_blocks.iter().filter(|b| !b.is_cleanup) {
+            for stmt in &bb.statements {
+                let StatementKind::Assign(pair) = &stmt.kind else {
+                    continue;
+                };
+                let (dst, rv) = &**pair;
+                if !dst.projection.is_empty() || !is_ssa(dst.local) {
+                    continue;
+                }
+                match rv {
+                    Rvalue::Use(op, _) => {
+                        let resolved = const_expr(tcx, body, op).or_else(|| {
+                            operand(op)
+                                .filter(|p| p.projection.is_empty())
+                                .and_then(|p| const_locals.get(&p.local).cloned())
+                        });
+                        if let Some(expr) = resolved
+                            && const_locals.get(&dst.local) != Some(&expr)
+                        {
+                            const_locals.insert(dst.local, expr);
+                            changed = true;
+                        }
+                        if let Some(p) = operand(op).filter(|p| p.projection.is_empty())
+                            && let Some(st) = struct_inits.get(&p.local).cloned()
+                            && !struct_inits.contains_key(&dst.local)
+                        {
+                            struct_inits.insert(dst.local, st);
+                            changed = true;
+                        }
+                    }
+                    Rvalue::UnaryOp(UnOp::Neg, op) => {
+                        let resolved = const_expr(tcx, body, op).or_else(|| {
+                            operand(op)
+                                .filter(|p| p.projection.is_empty())
+                                .and_then(|p| const_locals.get(&p.local).cloned())
+                        });
+                        if let Some(Expr::Int(v)) = resolved
+                            && let Some(neg) = v.checked_neg()
+                            && const_locals.get(&dst.local) != Some(&Expr::Int(neg))
+                        {
+                            const_locals.insert(dst.local, Expr::Int(neg));
+                            changed = true;
+                        }
+                    }
+                    Rvalue::Aggregate(k, fields) => {
+                        if let AggregateKind::Adt(id, _, ..) = &**k
+                            && tcx.adt_def(*id).is_struct()
+                        {
+                            let adt = tcx.adt_def(*id);
+                            let sname = tcx.item_name(*id).to_string();
+                            let mut vals = Map::new();
+                            let mut complete = true;
+                            for (f, v) in adt
+                                .non_enum_variant()
+                                .fields
+                                .iter()
+                                .zip(fields.iter())
+                            {
+                                let fty = v.ty(body, tcx);
+                                if is_scalar_ty(fty) {
+                                    let resolved = const_expr(tcx, body, v).or_else(|| {
+                                        operand(v)
+                                            .filter(|p| p.projection.is_empty())
+                                            .and_then(|p| const_locals.get(&p.local).cloned())
+                                    });
+                                    if let Some(expr) = resolved {
+                                        vals.insert(f.name.to_string(), expr);
+                                    } else {
+                                        complete = false;
+                                    }
+                                }
+                            }
+                            let entry = (sname, vals, complete);
+                            if struct_inits.get(&dst.local) != Some(&entry) {
+                                struct_inits.insert(dst.local, entry);
+                                changed = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    (const_locals, struct_inits)
+}
+
+fn resolve_init_lock<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    start: Local,
+    aliases: &Map<Local, String>,
+    is_rwlock: bool,
+) -> String {
+    let mut debug_names = Map::<Local, String>::new();
+    for info in &body.var_debug_info {
+        if let VarDebugInfoContents::Place(p) = info.value
+            && p.projection.is_empty()
+        {
+            debug_names.insert(p.local, name(info.name.as_str()));
+        }
+    }
+    let mut cur = start;
+    let mut seen = Set::new();
+    for _ in 0..16 {
+        if !seen.insert(cur) {
+            break;
+        }
+        if let Some(a) = aliases.get(&cur) {
+            return a.clone();
+        }
+        if let Some(d) = debug_names.get(&cur) {
+            return d.clone();
+        }
+        let mut next = None;
+        for bb in body.basic_blocks.iter().filter(|b| !b.is_cleanup) {
+            for stmt in &bb.statements {
+                let StatementKind::Assign(pair) = &stmt.kind else {
+                    continue;
+                };
+                let (dst, rv) = &**pair;
+                match rv {
+                    Rvalue::Use(op, _)
+                        if dst.projection.is_empty()
+                            && operand(op) == Some(Place::from(cur)) =>
+                    {
+                        next = Some(dst.local);
+                    }
+                    Rvalue::Aggregate(k, fields) => {
+                        if let AggregateKind::Adt(id, _, ..) = &**k
+                            && tcx.adt_def(*id).is_struct()
+                        {
+                            for (f, v) in tcx
+                                .adt_def(*id)
+                                .non_enum_variant()
+                                .fields
+                                .iter()
+                                .zip(fields.iter())
+                            {
+                                if operand(v) == Some(Place::from(cur)) {
+                                    return format!("lock_{}", name(f.name.as_str()));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let TerminatorKind::Call {
+                func,
+                args,
+                destination,
+                ..
+            } = &bb.terminator().kind
+                && let Some((callee, _)) = func.const_fn_def()
+                && tcx.def_path_str(callee).contains("::Arc::")
+                && tcx.def_path_str(callee).ends_with("::new")
+                && args.first().and_then(|a| operand(&a.node)) == Some(Place::from(cur))
+            {
+                next = Some(destination.local);
+            }
+        }
+        if let Some(n) = next {
+            cur = n;
+        } else {
+            break;
+        }
+    }
+    if is_rwlock {
+        "rwlock".into()
+    } else {
+        "mutex".into()
+    }
+}
+
 pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
     let mut sections = vec![];
+    let mut initializations = vec![];
     let mut facts = MirFacts::default();
     let mut locations = Map::new();
     let mut resources = Set::new();
@@ -178,6 +423,7 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
             }
         }
         let mut aliases = Map::<Local, String>::new();
+        let (const_locals, struct_inits) = collect_body_inits(tcx, body);
         let mut changes = Map::new();
         let mut sites = vec![];
         let mut held = Map::<String, SourceSpan>::new();
@@ -703,6 +949,71 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                             || path.contains("::RwLock::")
                             || path.contains("::Condvar::"))
                     {
+                        if path.contains("::Mutex::") || path.contains("::RwLock::") {
+                            let is_rw = path.contains("::RwLock::");
+                            let lock = resolve_init_lock(
+                                tcx,
+                                body,
+                                destination.local,
+                                &aliases,
+                                is_rw,
+                            );
+                            if let Some(arg_op) = args.first().map(|a| &a.node) {
+                                let arg_ty = arg_op.ty(body, tcx);
+                                if is_scalar_ty(arg_ty) {
+                                    let key = if lock == "mutex" || lock == "rwlock" {
+                                        "value".to_string()
+                                    } else {
+                                        lock.clone()
+                                    };
+                                    let resolved = const_expr(tcx, body, arg_op).or_else(|| {
+                                        operand(arg_op)
+                                            .filter(|p| p.projection.is_empty())
+                                            .and_then(|p| const_locals.get(&p.local).cloned())
+                                    });
+                                    let (values, complete) = match resolved {
+                                        Some(v) => (Map::from([(key, v)]), true),
+                                        None => (Map::new(), false),
+                                    };
+                                    initializations.push(InitState {
+                                        struct_names: vec![],
+                                        function: n.clone(),
+                                        lock,
+                                        values,
+                                        complete,
+                                        span: Some(pos.clone()),
+                                    });
+                                } else if let Some(adt) = arg_ty.ty_adt_def()
+                                    && adt.is_struct()
+                                {
+                                    let sname = tcx.item_name(adt.did()).to_string();
+                                    let (struct_names, values, complete) = operand(arg_op)
+                                        .filter(|p| p.projection.is_empty())
+                                        .and_then(|p| struct_inits.get(&p.local))
+                                        .map(|(sn, vals, comp)| {
+                                            (vec![sn.clone()], vals.clone(), *comp)
+                                        })
+                                        .unwrap_or_else(|| (vec![sname], Map::new(), false));
+                                    initializations.push(InitState {
+                                        struct_names,
+                                        function: n.clone(),
+                                        lock,
+                                        values,
+                                        complete,
+                                        span: Some(pos.clone()),
+                                    });
+                                } else {
+                                    initializations.push(InitState {
+                                        struct_names: vec![],
+                                        function: n.clone(),
+                                        lock,
+                                        values: Map::new(),
+                                        complete: false,
+                                        span: Some(pos.clone()),
+                                    });
+                                }
+                            }
+                        }
                         if body.local_decls[destination.local]
                             .ty
                             .to_string()
@@ -1140,5 +1451,6 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
         facts,
         locations,
         sections,
+        initializations,
     }
 }
