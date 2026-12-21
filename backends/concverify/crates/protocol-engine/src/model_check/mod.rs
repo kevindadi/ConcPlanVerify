@@ -22,6 +22,23 @@ pub struct CirStatementRef {
     pub sid: Option<String>,
 }
 
+pub use diagnostics::{build_interleaving_timeline, enrich_report_timelines, read_source_line};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimelineStep {
+    pub step: usize,
+    pub thread: u32,
+    pub role_fn: String,
+    pub sid: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<sync_ir::sync::SourceSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_line: Option<String>,
+    #[serde(default)]
+    pub held_locks_after: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CausalStep {
     pub seq: usize,
@@ -60,6 +77,9 @@ pub struct DiagnosticRecord {
     /// TraceMap/SCIR-folded causal step sequence filtering out internal branches/gotos.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub causal_trace: Vec<CausalStep>,
+    /// Source-mapped interleaving timeline with running per-thread held locks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interleaving_timeline: Vec<TimelineStep>,
     /// Obligation-driven triage class (`lock_order_deadlock`, `condvar_lost_wakeup`, etc.).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triage_category: Option<String>,
@@ -486,6 +506,7 @@ pub fn verify_with_por<S: TransitionSystem>(
                         counterexample_names: Vec::new(),
                         doom_state: Default::default(),
                         causal_trace: Vec::new(),
+                        interleaving_timeline: Vec::new(),
                         triage_category: Some("unreachable_goal".to_string()),
                     });
                 }
@@ -943,6 +964,71 @@ mod step2_tests {
         );
         assert_eq!(good.outcome, Outcome::Pass, "{:?}", good.diagnostics);
     }
+
+    #[test]
+    fn barrier_pass_deadlock_and_reusable_two_phase() {
+        let make_barrier_prog = |parties: usize, two_phase: bool| -> sync_ir::ast::Program {
+            let worker_body = if two_phase {
+                r#"[
+                    {"sid": "s1", "kind": "barrier_wait", "resource": "bar"},
+                    {"sid": "s2", "kind": "barrier_wait", "resource": "bar"},
+                    {"sid": "s3", "kind": "return"}
+                ]"#
+            } else {
+                r#"[
+                    {"sid": "s1", "kind": "barrier_wait", "resource": "bar"},
+                    {"sid": "s2", "kind": "return"}
+                ]"#
+            };
+            let json = format!(
+                r#"{{
+                "program": "barrier_test",
+                "version": "4.0.0",
+                "entry": "main::main",
+                "modules": [{{
+                    "name": "main",
+                    "resources": [
+                        {{"name": "bar", "kind": "sync", "type": "Barrier", "mode": "Sync", "count": {parties}}}
+                    ],
+                    "functions": [
+                        {{"name": "w1", "kind": "normal", "body": {worker_body}}},
+                        {{"name": "w2", "kind": "normal", "body": {worker_body}}},
+                        {{"name": "main", "kind": "normal", "body": [
+                            {{"sid": "s1", "kind": "spawn", "func": "w1", "handle": "h1"}},
+                            {{"sid": "s2", "kind": "spawn", "func": "w2", "handle": "h2"}},
+                            {{"sid": "s3", "kind": "join", "handle": "h1"}},
+                            {{"sid": "s4", "kind": "join", "handle": "h2"}},
+                            {{"sid": "s5", "kind": "return"}}
+                        ]}}
+                    ]
+                }}]
+            }}"#
+            );
+            serde_json::from_str(&json).unwrap()
+        };
+        let contract: ContractSpec = serde_json::from_str(
+            r#"{
+            "name": "barrier_check",
+            "properties": [
+                {"id": "dl", "kind": "deadlock_free"},
+                {"id": "health", "kind": "health", "checks": ["partial_deadlock", "double_lock", "resource_leak"]}
+            ]
+        }"#,
+        )
+        .unwrap();
+
+        let pass = verify_program(&make_barrier_prog(2, false), &contract, EngineKind::Petri);
+        assert_eq!(pass.outcome, Outcome::Pass, "{:?}", pass.diagnostics);
+        assert!(pass.complete);
+
+        let dl = verify_program(&make_barrier_prog(3, false), &contract, EngineKind::Petri);
+        assert_eq!(dl.outcome, Outcome::Fail, "{:?}", dl.diagnostics);
+        assert!(dl.complete);
+
+        let two_phase = verify_program(&make_barrier_prog(2, true), &contract, EngineKind::Petri);
+        assert_eq!(two_phase.outcome, Outcome::Pass, "{:?}", two_phase.diagnostics);
+        assert!(two_phase.complete);
+    }
 }
 
 /// The trusted model API above assumes complete input. Reject incomplete MIR
@@ -1003,5 +1089,7 @@ pub fn verify_sync(
         report.por_disabled_reason = Some("incomplete_soundness_boundary".into());
         return report;
     }
-    verify_program_with_por(&ir.program, contract, EngineKind::Petri, por)
+    let mut report = verify_program_with_por(&ir.program, contract, EngineKind::Petri, por);
+    enrich_report_timelines(&mut report, &ir.locations, None);
+    report
 }

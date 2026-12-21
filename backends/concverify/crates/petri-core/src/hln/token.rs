@@ -131,6 +131,7 @@ pub enum WaitTag {
     RwRead(usize),
     RwWrite(usize),
     Semaphore { resource: usize, count: i64 },
+    Barrier(usize),
     ChannelSend { channel: usize, value: HlnVal },
     ChannelRecv(usize),
     Condvar { condvar: usize, lock: usize },

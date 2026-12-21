@@ -439,6 +439,9 @@ fn sync_label(program: &Program, module: &Module, op: &Op) -> Option<(String, St
         Op::AtomicCas { resource, .. } => {
             Some(("atomic_cas".into(), canon_resource(program, &module.name, resource)))
         }
+        Op::BarrierWait { resource } => {
+            Some(("barrier_wait".into(), canon_resource(program, &module.name, resource)))
+        }
         Op::Spawn { func, .. } => Some(("spawn".into(), fqn::qualify(&module.name, func))),
         Op::Scope { funcs } => {
             let names: Vec<String> = funcs

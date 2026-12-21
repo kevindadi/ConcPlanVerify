@@ -111,6 +111,19 @@ impl<'a> UnipnEngine<'a> {
                         detail: format!("waiting for {count} permit(s) on Semaphore {rname}"),
                     });
                 }
+                WaitTag::Barrier(b) => {
+                    let bid = ResourceId(*b as u32);
+                    let bname = self.rname(bid);
+                    out.push(BlockedRecord {
+                        thread: t_id,
+                        kind: BlockKind::Barrier,
+                        resource: Some(bid),
+                        resource_name: Some(bname.clone()),
+                        holder: None,
+                        waiting: 1,
+                        detail: format!("waiting at Barrier {bname}"),
+                    });
+                }
                 WaitTag::ChannelSend { channel, .. } => {
                     let cid = ResourceId(*channel as u32);
                     let cname = self.rname(cid);
@@ -242,6 +255,10 @@ impl<'a> UnipnEngine<'a> {
                 WaitTag::Semaphore { resource, .. } => DoomWait {
                     kind: "semaphore".into(),
                     resource: Some(self.rname(ResourceId(*resource as u32))),
+                },
+                WaitTag::Barrier(b) => DoomWait {
+                    kind: "barrier".into(),
+                    resource: Some(self.rname(ResourceId(*b as u32))),
                 },
                 WaitTag::ChannelSend { channel, .. } => DoomWait {
                     kind: "channel_send".into(),

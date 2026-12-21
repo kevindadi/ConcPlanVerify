@@ -452,7 +452,7 @@ fn check_predicate_resource_compat(
         "var_eq" | "var_cmp" => {
             let res = obj.get("resource").and_then(|v| v.as_str()).unwrap_or("");
             let dk = lookup_resource_kind(res, res_kind_map);
-            if matches!(dk, "mutex" | "rwlock" | "condvar" | "semaphore" | "channel") {
+            if matches!(dk, "mutex" | "rwlock" | "condvar" | "semaphore" | "barrier" | "channel") {
                 issues.push(SanityIssue::error(
                     "incompatible_resource_predicate",
                     format!("predicate '{pkind}' requires a modeled Var/Atomic resource, but '{res}' has kind '{dk}'"),

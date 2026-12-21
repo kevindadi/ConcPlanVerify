@@ -84,6 +84,7 @@ fn wait_sig(w: &WaitTag) -> WaitSig {
         },
         WaitTag::Join(_) => WaitSig { tag_kind: 8, a: 0, b: 0, val: None },
         WaitTag::Scope(_) => WaitSig { tag_kind: 9, a: 0, b: 0, val: None },
+        WaitTag::Barrier(r) => WaitSig { tag_kind: 10, a: *r, b: 0, val: None },
     }
 }
 

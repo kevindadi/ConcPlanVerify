@@ -518,6 +518,7 @@ fn normalize_action_op(op: &str) -> Result<String, ContractError> {
             | "condvar_notify_all"
             | "semaphore_acquire"
             | "semaphore_release"
+            | "barrier_wait"
             | "spawn"
             | "join"
             | "function_completed"

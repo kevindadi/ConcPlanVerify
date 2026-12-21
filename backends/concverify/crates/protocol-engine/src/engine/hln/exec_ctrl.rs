@@ -330,7 +330,8 @@ impl<'a> UnipnEngine<'a> {
             | SemOp::CondvarNotify { .. }
             | SemOp::CondvarNotifyAll { .. }
             | SemOp::SemaphoreAcquire { .. }
-            | SemOp::SemaphoreRelease { .. } => {
+            | SemOp::SemaphoreRelease { .. }
+            | SemOp::BarrierWait { .. } => {
                 return self.step_sync_op(
                     &mut next,
                     tok,

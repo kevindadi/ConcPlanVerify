@@ -151,6 +151,18 @@ fn check_op(
                 "semaphore_* requires a Semaphore",
             );
         }
+        Op::BarrierWait { resource } => {
+            check_rt(
+                rt_map,
+                diags,
+                path,
+                location,
+                resource,
+                |rt| matches!(rt, ResType::Barrier),
+                "E311",
+                "barrier_wait requires a Barrier",
+            );
+        }
         Op::ChannelSend { channel, .. } | Op::ChannelRecv { channel, .. } => {
             check_rt(
                 rt_map,

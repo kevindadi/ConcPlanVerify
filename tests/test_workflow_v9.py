@@ -351,6 +351,91 @@ class DiagnosticRouterAll12ClassesTests(unittest.TestCase):
         self.assertEqual(d.next_action, "fallback_solver_or_halt")
         self.assertEqual(d.suggested_solver, "cvc5")
 
+    def test_rich_counterexample_and_timeline_formatting(self):
+        # 1. Domain invariant FAIL with evaluated pre/post summary & source_line
+        dom_res = EngineResult.from_payload(
+            command="analyze-crate",
+            payload={
+                "verdict": "FAIL",
+                "complete": True,
+                "domain": [
+                    {
+                        "function": "transfer",
+                        "id": "sum_ok",
+                        "verdict": "FAIL",
+                        "complete": True,
+                        "exit": "UnwindExit",
+                        "span": {"file": "src/main.rs", "line": 8, "col": 9},
+                        "model": {"a": "1", "b": "18446744073709551614", "amt": "1"},
+                        "counterexample": {
+                            "pre_values": {"a": "1", "b": "18446744073709551614", "amt": "1"},
+                            "post_values": {"a": "0", "b": "18446744073709551614", "amt": "1"},
+                            "pre_summary": "pre: a + b = 18446744073709551615",
+                            "post_summary": "post(UnwindExit): a + b = 18446744073709551614 != 18446744073709551615",
+                            "source_line": "self.b += amt;",
+                        },
+                    }
+                ],
+            },
+            exit_code=1,
+        )
+        dd = DiagnosticRouter.classify(dom_res)
+        self.assertEqual(dd.category, "domain_invariant_fail")
+        dfb = dd.to_prompt_feedback()
+        self.assertIn("pre: a + b = 18446744073709551615", dfb)
+        self.assertIn("post(UnwindExit): a + b = 18446744073709551614 != 18446744073709551615", dfb)
+        self.assertIn("self.b += amt;", dfb)
+        self.assertIn('"a": "0"', dfb)
+
+        # 2. Lock-order deadlock with source-mapped interleaving_timeline
+        dl_res = EngineResult.from_payload(
+            command="analyze-crate",
+            payload={
+                "verdict": "FAIL",
+                "complete": True,
+                "protocol": {
+                    "outcome": "FAIL",
+                    "complete": True,
+                    "diagnostics": [
+                        {
+                            "triage_category": "lock_order_deadlock",
+                            "message": "ABBA deadlock",
+                            "interleaving_timeline": [
+                                {
+                                    "step": 1,
+                                    "thread": 1,
+                                    "role_fn": "main::transfer__a__b",
+                                    "sid": "s2",
+                                    "action": "mutex_lock(main::a, Statement)",
+                                    "span": {"file": "src/main.rs", "line": 3, "col": 5},
+                                    "source_line": "let _gx = x.lock().unwrap();",
+                                    "held_locks_after": ["main::a"],
+                                },
+                                {
+                                    "step": 2,
+                                    "thread": 2,
+                                    "role_fn": "main::transfer__b__a",
+                                    "sid": "s2",
+                                    "action": "mutex_lock(main::b, Statement)",
+                                    "span": {"file": "src/main.rs", "line": 3, "col": 5},
+                                    "source_line": "let _gx = x.lock().unwrap();",
+                                    "held_locks_after": ["main::b"],
+                                },
+                            ],
+                        }
+                    ],
+                },
+            },
+            exit_code=1,
+        )
+        ld = DiagnosticRouter.classify(dl_res)
+        self.assertEqual(ld.category, "lock_order_deadlock")
+        lfb = ld.to_prompt_feedback()
+        self.assertIn("Interleaving Timeline:", lfb)
+        self.assertIn("Step 1 [T1 main::transfer__a__b @ src/main.rs:3:5]", lfb)
+        self.assertIn("holds=[main::a]", lfb)
+        self.assertIn("let _gx = x.lock().unwrap();", lfb)
+
 
 class GuardsAndLedgerTests(unittest.TestCase):
     """Verify AntiOscillationGuard, MonotonicBestCheckpoint, RequirementPreservationGuard, BudgetGuard, and RunLedger."""
@@ -937,6 +1022,101 @@ fn main() {
             })["result"]
             pay_d = r_d["structuredContent"]
             self.assertEqual(pay_d["verdict"], "PASS", pay_d)
+
+    def test_live_analyze_crate_param_abba_and_inlined_unwind_traces(self):
+        engine = ConcVerifyEngine()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Cross-function parameterized ABBA deadlock -> interleaving_timeline
+            abba_dir = root / "param_abba"
+            (abba_dir / "src").mkdir(parents=True)
+            (abba_dir / "Cargo.toml").write_text(
+                "[workspace]\n[package]\nname = 'param_abba'\nversion = '0.1.0'\nedition = '2024'\n",
+                encoding="utf-8",
+            )
+            (abba_dir / "src/main.rs").write_text(
+                """use std::sync::{Arc, Mutex};
+fn transfer_locks(x: &Mutex<u64>, y: &Mutex<u64>) {
+    let mut gx = x.lock().unwrap();
+    let mut gy = y.lock().unwrap();
+    *gx = *gx;
+    *gy = *gy;
+}
+fn main() {
+    let a = Arc::new(Mutex::new(1u64));
+    let b = Arc::new(Mutex::new(2u64));
+    let a1 = a.clone();
+    let b1 = b.clone();
+    let h1 = std::thread::spawn(move || transfer_locks(&a1, &b1));
+    let h2 = std::thread::spawn(move || transfer_locks(&b, &a));
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+""",
+                encoding="utf-8",
+            )
+            res_abba = engine.analyze_crate(abba_dir)
+            self.assertEqual(res_abba.verdict, Verdict.FAIL, res_abba.as_dict())
+            self.assertTrue(res_abba.facts.soundness_boundary.alias_complete)
+            diag_abba = DiagnosticRouter.classify(res_abba)
+            self.assertEqual(diag_abba.category, "lock_order_deadlock")
+            fb_abba = diag_abba.to_prompt_feedback()
+            self.assertIn("Interleaving Timeline:", fb_abba)
+            self.assertIn("holds=[", fb_abba)
+            self.assertIn("lock().unwrap()", fb_abba)
+
+            # 2. Inlined-method UnwindExit -> counterexample pre/post summary & source_line
+            inline_dir = root / "inline_unwind"
+            (inline_dir / "src").mkdir(parents=True)
+            (inline_dir / "Cargo.toml").write_text(
+                "[workspace]\n[package]\nname = 'inline_unwind'\nversion = '0.1.0'\nedition = '2024'\n",
+                encoding="utf-8",
+            )
+            (inline_dir / "src/main.rs").write_text(
+                """use std::sync::Mutex;
+struct Pair { a: u64, b: u64 }
+impl Pair {
+    fn debit(&mut self, amt: u64) { self.a -= amt; }
+    fn credit(&mut self, amt: u64) { self.b += amt; }
+}
+fn transfer(m: &Mutex<Pair>, amt: u64) {
+    let mut g = m.lock().unwrap();
+    if g.a >= amt {
+        g.debit(amt);
+        g.credit(amt);
+    }
+}
+fn main() {
+    let m = Mutex::new(Pair { a: 10, b: 20 });
+    transfer(&m, 5);
+}
+""",
+                encoding="utf-8",
+            )
+            contract = {
+                "name": "pair_sum",
+                "domain_invariants": [
+                    {
+                        "kind": "conservation",
+                        "id": "sum_ok",
+                        "scope": {"structs": ["Pair"]},
+                        "expr_lhs": {"Bin": ["Add", {"Var": "a"}, {"Var": "b"}]},
+                        "expr_rhs": {"Bin": ["Add", {"Pre": "a"}, {"Pre": "b"}]},
+                    }
+                ],
+            }
+            res_inline = engine.analyze_crate(inline_dir, contract=contract, require_init=True)
+            self.assertEqual(res_inline.verdict, Verdict.FAIL, res_inline.as_dict())
+            unwind_rows = [r for r in res_inline.domain if r.verdict == "FAIL" and r.exit == "UnwindExit"]
+            self.assertTrue(unwind_rows, res_inline.domain)
+            cx = unwind_rows[0].counterexample
+            self.assertIsNotNone(cx)
+            self.assertIn("self.b += amt", cx.get("source_line") or "")
+            diag_inline = DiagnosticRouter.classify(res_inline)
+            self.assertEqual(diag_inline.category, "domain_invariant_fail")
+            fb_inline = diag_inline.to_prompt_feedback()
+            self.assertIn("post(UnwindExit):", fb_inline)
+            self.assertIn("self.b += amt", fb_inline)
 
 
 if __name__ == "__main__":

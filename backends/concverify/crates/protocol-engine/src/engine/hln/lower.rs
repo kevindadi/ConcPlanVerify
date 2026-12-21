@@ -36,6 +36,7 @@ pub enum PlaceKey {
     Mutex(ResourceId),
     RwLock(ResourceId),
     Semaphore(ResourceId),
+    Barrier(ResourceId),
     Channel(ResourceId),
 }
 
@@ -107,6 +108,7 @@ pub fn build(sem: &SemProgram) -> LoweredHlnNet {
                 | SemOp::RwLockRead { .. }
                 | SemOp::RwLockWrite { .. }
                 | SemOp::SemaphoreAcquire { .. }
+                | SemOp::BarrierWait { .. }
                 | SemOp::ChannelSend { .. }
                 | SemOp::ChannelRecv { .. }
                 | SemOp::Join { .. }
@@ -157,6 +159,10 @@ pub fn build(sem: &SemProgram) -> LoweredHlnNet {
             ResKind::Semaphore => {
                 let pid = builder.add_semaphore(r.id.0 as usize, rname, r.permits);
                 reg_place(PlaceKey::Semaphore(r.id), pid);
+            }
+            ResKind::Barrier => {
+                let pid = builder.add_barrier(r.id.0 as usize, rname, r.parties);
+                reg_place(PlaceKey::Barrier(r.id), pid);
             }
             ResKind::Channel => {
                 let pid = builder.add_channel(r.id.0 as usize, rname, r.capacity);
@@ -444,6 +450,23 @@ pub fn build(sem: &SemProgram) -> LoweredHlnNet {
                     builder.add_arc(src_pid, tid, ArcDir::Input, 1, HlnArcKind::Plain);
                     builder.add_arc(next_pid, tid, ArcDir::Output, 1, HlnArcKind::Plain);
                     tids.push(tid);
+                }
+                SemOp::BarrierWait { resource } => {
+                    let c_pid = place_of[&PlaceKey::Contend(f.id, sid_idx)];
+                    let mut m_wait = tr_meta(HlnTransitionKind::BarrierWait);
+                    attach_resource(sem, &mut m_wait, *resource);
+                    let t_wait =
+                        builder.add_transition(format!("{fname}@{}:barrier_wait", stmt.sid), m_wait);
+                    builder.add_arc(src_pid, t_wait, ArcDir::Input, 1, HlnArcKind::Plain);
+                    builder.add_arc(c_pid, t_wait, ArcDir::Output, 1, HlnArcKind::Plain);
+
+                    let mut m_rel = tr_meta(HlnTransitionKind::BarrierRelease);
+                    attach_resource(sem, &mut m_rel, *resource);
+                    let t_rel =
+                        builder.add_transition(format!("{fname}@{}:barrier_release", stmt.sid), m_rel);
+                    builder.add_arc(src_pid, t_rel, ArcDir::Input, 1, HlnArcKind::Plain);
+                    builder.add_arc(next_pid, t_rel, ArcDir::Output, 1, HlnArcKind::Plain);
+                    tids.extend([t_wait, t_rel]);
                 }
                 SemOp::ChannelSend { channel, .. } => {
                     let c_pid = place_of[&PlaceKey::Contend(f.id, sid_idx)];

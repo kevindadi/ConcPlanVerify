@@ -603,6 +603,17 @@ fn lower_op(l: &mut Lowerer, ctx: &BodyCtx, s: &ast::Stmt) -> BackendResult<SemO
                 count: count.unwrap_or(1),
             }
         }
+        ast::Op::BarrierWait { resource } => {
+            let r = ctx.resource(resource, &at)?;
+            if ctx.resource_kinds.get(&r) != Some(&ResKind::Barrier) {
+                return Err(BackendError::invalid(
+                    "E311",
+                    format!("barrier_wait requires a Barrier, found '{resource}'"),
+                )
+                .at(&at));
+            }
+            SemOp::BarrierWait { resource: r }
+        }
         ast::Op::Func { func, args, dst } => {
             let callee = l.resolve_function(ctx.module, func).ok_or_else(|| {
                 BackendError::invalid("E101", format!("unknown function '{func}'")).at(&at)

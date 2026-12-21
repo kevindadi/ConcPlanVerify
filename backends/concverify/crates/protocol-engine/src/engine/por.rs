@@ -68,7 +68,8 @@ fn touched_resource_id(op: &SemOp) -> Option<ResourceId> {
         | SemOp::RwLockWrite { resource }
         | SemOp::RwLockUnlock { resource }
         | SemOp::SemaphoreAcquire { resource, .. }
-        | SemOp::SemaphoreRelease { resource, .. } => Some(*resource),
+        | SemOp::SemaphoreRelease { resource, .. }
+        | SemOp::BarrierWait { resource } => Some(*resource),
         SemOp::ChannelSend { channel, .. } | SemOp::ChannelRecv { channel, .. } => Some(*channel),
         SemOp::CondvarWait { condvar, .. }
         | SemOp::CondvarNotify { condvar }

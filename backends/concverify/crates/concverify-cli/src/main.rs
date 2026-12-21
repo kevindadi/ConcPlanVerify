@@ -1,6 +1,6 @@
 use protocol_engine::{
     contract::{ContractSpec, validate_contract_value},
-    model_check::verify_sync,
+    model_check::{enrich_report_timelines, read_source_line, verify_sync},
     refinement,
     repair::{self, RepairOutcome, candidates::LockOrderEnumerator},
     sem::{outcome::Outcome, program::lower},
@@ -114,6 +114,7 @@ fn run_domain_checks(
     solver: &str,
     dir: &Path,
     require_init: bool,
+    project_dir: Option<&Path>,
 ) -> DomainCheckResult {
     if invariants.is_empty() {
         return DomainCheckResult {
@@ -209,9 +210,20 @@ fn run_domain_checks(
                         span: None,
                         model: Default::default(),
                         query: None,
+                        counterexample: None,
                     });
                 }
             }
+        }
+    }
+
+    for row in &mut rows {
+        if row.verdict == "FAIL"
+            && let Some(sp) = row.span.as_ref()
+            && let Some(cx) = row.counterexample.as_mut()
+            && cx.source_line.is_none()
+        {
+            cx.source_line = read_source_line(project_dir, sp);
         }
     }
 
@@ -496,7 +508,10 @@ fn run(a: &[String]) -> Result<Value> {
             write_ref_out(&resp)?;
             return Ok(resp);
         }
-        let report = {
+        let project_dir: Option<PathBuf> = opt(a, "--project-dir")
+            .map(PathBuf::from)
+            .or_else(|| opt(a, "--codegen-map").and_then(|p| Path::new(p).parent().map(Path::to_path_buf)));
+        let mut report = {
             let mut impl_contract = contract.clone();
             let spec_resource_names: std::collections::BTreeSet<String> = spec
                 .program
@@ -568,6 +583,7 @@ fn run(a: &[String]) -> Result<Value> {
             }
             verify_sync(&ir, &impl_contract, false)
         };
+        enrich_report_timelines(&mut report, &ir.locations, project_dir.as_deref());
         if matches!(report.outcome, Outcome::Invalid | Outcome::Unsupported) {
             let resp = response(
                 report.outcome.as_str(),
@@ -629,6 +645,7 @@ fn run(a: &[String]) -> Result<Value> {
             opt(a, "--solver").unwrap_or("auto"),
             &dir,
             require_init,
+            project_dir.as_deref(),
         );
         if dom.has_fail {
             any_fail = true;
@@ -733,8 +750,20 @@ fn run(a: &[String]) -> Result<Value> {
             json!([{"kind":"deadlock_free","id":"deadlock"},{"kind":"health","id":"health","checks":["partial_deadlock","lost_wakeup","double_lock","resource_leak"]}]),
         )?;
     }
-    let protocol = (cmd != "verify-domain")
-        .then(|| verify_sync(&ir, &contract, !a.iter().any(|s| s == "--no-por")));
+    let project_dir: Option<PathBuf> = if cmd == "analyze-crate" {
+        Some(PathBuf::from(arg(1)?))
+    } else if let Some(pd) = opt(a, "--project-dir") {
+        Some(PathBuf::from(pd))
+    } else if cmd == "verify-domain" {
+        Path::new(arg(1)?).parent().map(Path::to_path_buf)
+    } else {
+        None
+    };
+    let protocol = (cmd != "verify-domain").then(|| {
+        let mut rep = verify_sync(&ir, &contract, !a.iter().any(|s| s == "--no-por"));
+        enrich_report_timelines(&mut rep, &ir.locations, project_dir.as_deref());
+        rep
+    });
     let mut verdict = protocol.as_ref().map_or(Outcome::Pass, |r| r.outcome);
     let mut complete = protocol.as_ref().is_none_or(|r| r.complete);
     let mut reason = if verdict == Outcome::Unknown {
@@ -752,6 +781,7 @@ fn run(a: &[String]) -> Result<Value> {
         opt(a, "--solver").unwrap_or("auto"),
         &dir,
         require_init,
+        project_dir.as_deref(),
     );
     if !dom.complete {
         complete = false;

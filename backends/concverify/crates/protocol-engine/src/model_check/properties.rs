@@ -188,6 +188,7 @@ pub(super) fn check_property<S: TransitionSystem>(
                             counterexample_names: ce_names,
                             doom_state,
                             causal_trace: Vec::new(),
+                    interleaving_timeline: Vec::new(),
                             triage_category: Some("unreachable_goal".into()),
                         });
                     }
@@ -249,6 +250,7 @@ pub(super) fn check_property<S: TransitionSystem>(
                             counterexample_names: ce_names,
                             doom_state,
                             causal_trace: Vec::new(),
+                    interleaving_timeline: Vec::new(),
                             triage_category: Some("unreachable_goal".into()),
                         });
                         PropertyResult::simple(id, Outcome::Fail, "goal never reachable")
@@ -440,6 +442,7 @@ pub(super) fn check_property<S: TransitionSystem>(
                     counterexample_names: Vec::new(),
                     doom_state: Default::default(),
                     causal_trace: Vec::new(),
+                    interleaving_timeline: Vec::new(),
                     triage_category: Some("vacuous_implication".into()),
                 });
                 prop_res.outcome = Outcome::Fail;
@@ -609,6 +612,7 @@ fn check_before_completion<S: TransitionSystem>(
             counterexample_names: ce_names,
             doom_state,
             causal_trace,
+                    interleaving_timeline: Vec::new(),
             triage_category: Some("missing_witness_before_completion".into()),
         });
         let mut r = PropertyResult::simple(
@@ -667,6 +671,7 @@ fn check_before_completion<S: TransitionSystem>(
             counterexample_names: Vec::new(),
             doom_state: Default::default(),
             causal_trace: Vec::new(),
+                    interleaving_timeline: Vec::new(),
             triage_category: Some("vacuous_obligation".into()),
         });
         let mut r = PropertyResult::simple(id, Outcome::Fail, reason);
@@ -820,6 +825,7 @@ fn check_before_completion_per_invocation<S: TransitionSystem>(
             counterexample_names: ce_names,
             doom_state,
             causal_trace,
+                    interleaving_timeline: Vec::new(),
             triage_category: Some("missing_witness_per_invocation".into()),
         });
         let mut r = PropertyResult::simple(id, Outcome::Fail, msg);
@@ -856,6 +862,7 @@ fn check_before_completion_per_invocation<S: TransitionSystem>(
             counterexample_names: Vec::new(),
             doom_state: Default::default(),
             causal_trace: Vec::new(),
+                    interleaving_timeline: Vec::new(),
             triage_category: Some("vacuous_obligation".into()),
         });
         let mut r = PropertyResult::simple(id, Outcome::Fail, reason);
@@ -1111,6 +1118,7 @@ fn check_channel_delivery<S: TransitionSystem>(
             counterexample_names: ce_names,
             doom_state,
             causal_trace,
+                    interleaving_timeline: Vec::new(),
             triage_category: Some("channel_delivery_violation".into()),
         });
         let mut r = PropertyResult::simple(id, Outcome::Fail, msg);
@@ -1146,6 +1154,7 @@ fn check_channel_delivery<S: TransitionSystem>(
             counterexample_names: Vec::new(),
             doom_state: Default::default(),
             causal_trace: Vec::new(),
+                    interleaving_timeline: Vec::new(),
             triage_category: Some("vacuous_obligation".into()),
         });
         let mut r = PropertyResult::simple(id, Outcome::Fail, reason);
@@ -1333,6 +1342,13 @@ fn transition_completed_actions<S: TransitionSystem>(
             SemOp::SemaphoreRelease { resource, .. } => {
                 out.push(CompletedActionEvent {
                     op: "semaphore_release".into(),
+                    function: func_id,
+                    resource: Some(*resource),
+                });
+            }
+            SemOp::BarrierWait { resource } if !actor_still_blocked => {
+                out.push(CompletedActionEvent {
+                    op: "barrier_wait".into(),
                     function: func_id,
                     resource: Some(*resource),
                 });
@@ -1548,6 +1564,7 @@ fn check_action_sequence<S: TransitionSystem>(
             counterexample_names: ce_names,
             doom_state,
             causal_trace,
+                    interleaving_timeline: Vec::new(),
             triage_category: Some("missing_action_sequence".into()),
         });
         let mut r = PropertyResult::simple(id, Outcome::Fail, msg);
@@ -1588,6 +1605,7 @@ fn check_action_sequence<S: TransitionSystem>(
             counterexample_names: Vec::new(),
             doom_state: Default::default(),
             causal_trace: Vec::new(),
+                    interleaving_timeline: Vec::new(),
             triage_category: Some("vacuous_obligation".into()),
         });
         let mut r = PropertyResult::simple(id, Outcome::Fail, reason);
@@ -1994,6 +2012,7 @@ pub(super) fn check_health_property<S: TransitionSystem>(
             counterexample_names: ce_names,
             doom_state,
             causal_trace,
+                    interleaving_timeline: Vec::new(),
             triage_category: Some(triage),
         });
         return PropertyResult {
@@ -2112,6 +2131,7 @@ pub(super) fn finalize_temporal_result<S: TransitionSystem>(
                 counterexample_names: Vec::new(),
                 doom_state: Default::default(),
                 causal_trace: Vec::new(),
+                    interleaving_timeline: Vec::new(),
                 triage_category: Some("vacuous_implication".into()),
             });
             return PropertyResult {
@@ -2237,6 +2257,7 @@ pub(super) fn finalize_temporal_result<S: TransitionSystem>(
         counterexample_names: ce_names,
         doom_state,
         causal_trace,
+                    interleaving_timeline: Vec::new(),
         triage_category: Some(triage),
     });
 
