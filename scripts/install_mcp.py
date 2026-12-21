@@ -320,6 +320,10 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
 
+        for key in ("concverify", "concverify_mir", "smt_solver"):
+            tool = check["toolchain_status"].get(key, {})
+            print(f"    {key} = {tool.get('path') or 'unavailable'}")
+
     target_path = (
         Path(args.config_path).expanduser().resolve()
         if args.config_path

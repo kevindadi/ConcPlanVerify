@@ -230,6 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--with-third-party", action="store_true", help="Also initialize optional third_party submodules.")
     p.add_argument("--skip-python", action="store_true", help="Skip `pip install -e .`.")
     p.add_argument("--legacy-openai", action="store_true", help="Install optional legacy `openai` SDK extra.")
+    p.add_argument("--skip-concverify", action="store_true", help="Skip both unified Rust binaries.")
     p.add_argument("--skip-concir", action="store_true", help="Skip building concir-backend.")
     p.add_argument("--skip-spn", action="store_true", help="Skip building optional spn MIR analyzer.")
     p.add_argument("--require-spn", action="store_true", help="Fail setup if optional spn build fails.")
@@ -246,14 +247,19 @@ def main(argv: list[str] | None = None) -> int:
             _install_python_package(legacy_openai=args.legacy_openai)
         if not args.skip_concir:
             _build_concir(offline=args.offline)
-        manifest = REPO_ROOT / "backends" / "concverify" / "Cargo.toml"
-        for channel, binary in (("stable", "concverify"), ("nightly-2026-11-25", "concverify-mir")):
-            cmd = ["cargo", f"+{channel}", "build", "--release", "--manifest-path", str(manifest), "--bin", binary]
-            if binary == "concverify-mir":
-                cmd.extend(["-p", "mir-extractor"])
-            if args.offline:
-                cmd.append("--offline")
-            _run(cmd)
+        if not args.skip_concverify:
+            manifest = REPO_ROOT / "backends" / "concverify" / "Cargo.toml"
+            for channel, binary in (("stable", "concverify"), ("nightly-2026-11-25", "concverify-mir")):
+                cmd = ["cargo", f"+{channel}", "build", "--release", "--manifest-path", str(manifest), "--bin", binary]
+                if binary == "concverify-mir":
+                    if not any(tc.startswith(channel) for tc in _installed_rust_toolchains()):
+                        print(f"[WARN] Skipping MIR extraction. Install with rustup toolchain install {channel} "
+                              "--component rustc-dev,rust-src,llvm-tools-preview", file=sys.stderr)
+                        continue
+                    cmd.extend(["-p", "mir-extractor"])
+                if args.offline:
+                    cmd.append("--offline")
+                _run(cmd)
         if not args.skip_spn:
             _build_spn(offline=args.offline, require_spn=args.require_spn)
     return _health_check()

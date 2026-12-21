@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 from pathlib import Path
 from typing import Any
 
 from ..core.llm import create_llm_client, default_base_url
 from ..core.models import ModelConfig
 from ..core.prompts import build_check_feedback, build_explore_feedback
-from ..core.toolchain import find_concir_backend, find_lockbud, find_spn
+from ..core.toolchain import find_concir_backend, find_lockbud, find_spn, find_concverify, find_concverify_mir
 from ..formalize import (
     ensure_implication_non_vacuous,
     explain_contract_data,
@@ -44,7 +46,16 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
         concir = find_concir_backend(ws.concir_binary)
         spn = find_spn(ws.spn_binary)
         lockbud = find_lockbud(ws.lockbud_binary)
+        solver = os.getenv("CONCVERIFY_SMT_SOLVER")
+        resolved = shutil.which(solver) if solver else shutil.which("z3") or shutil.which("cvc5")
+
+        def status(path):
+            return {"available": bool(path), "path": str(path) if path else None}
+
         return {
+            "concverify": status(find_concverify()),
+            "concverify_mir": status(find_concverify_mir()),
+            "smt_solver": status(resolved),
             "workdir": str(ws.workdir),
             "concir_backend": {"available": concir is not None, "path": str(concir) if concir is not None else None},
             "spn": {"available": spn is not None, "path": str(spn) if spn is not None else None},
