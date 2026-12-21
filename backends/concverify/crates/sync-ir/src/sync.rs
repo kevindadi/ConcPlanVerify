@@ -297,7 +297,7 @@ impl DomainInvariant {
             DomainInvariant::Bounds { expr, min, max, .. } => {
                 !has_pre(expr) && !has_pre(min) && !has_pre(max)
             }
-            DomainInvariant::Predicate { post, .. } => !has_pre(post),
+            DomainInvariant::Predicate { pre, post, .. } => pre.is_none() && !has_pre(post),
         }
     }
 

@@ -649,4 +649,39 @@ mod tests {
     fn affine_witness() {
         transfer(true)
     }
+    #[test]
+    fn predicate_with_pre_skips_unconditional_init_check() {
+        let init = InitState {
+            struct_names: vec!["Account".into()],
+            function: "main".into(),
+            lock: "m".into(),
+            values: Map::from([
+                ("open".into(), Expr::Bool(false)),
+                ("balance".into(), Expr::Int(0)),
+            ]),
+            complete: true,
+            span: None,
+        };
+        let guarded = DomainInvariant::Predicate {
+            id: "guarded".into(),
+            scope: Default::default(),
+            pre: Some(Expr::Var("open".into())),
+            post: Expr::Bin(
+                Binary::Gt,
+                Box::new(Expr::Var("balance".into())),
+                Box::new(Expr::Int(0)),
+            ),
+            check_err_exits: true,
+        };
+        assert!(!guarded.has_init_obligation());
+        assert!(
+            verify_init(
+                &init,
+                &guarded,
+                "deliberately-missing",
+                &std::env::temp_dir().join("concverify-tests"),
+            )
+            .is_none()
+        );
+    }
 }
