@@ -40,7 +40,7 @@ def _detect_spn_toolchain(spn_path: Path, explicit: str | None = None) -> str | 
         return env_tc
     candidates = [
         spn_path.parent.parent.parent / "rust-toolchain.toml",
-        Path(__file__).resolve().parents[3] / "backends/spn/rust-toolchain.toml",
+        Path(__file__).resolve().parents[3] / "backends/concverify/rust-toolchain.toml",
     ]
     for tc_file in candidates:
         if tc_file.is_file():
@@ -267,90 +267,172 @@ class SpnMirRefinementPlugin:
         focus_module: str | None = None,
     ) -> StaticVerificationReport:
         work_dir.mkdir(parents=True, exist_ok=True)
-        impl_net_path = work_dir / "impl_net.json"
+        use_concverify_mir = (
+            spn_path.stem.lower().startswith("concverify")
+            and client.binary.stem.lower().startswith("concverify")
+        )
+        impl_net_path = work_dir / ("sync_ir.json" if use_concverify_mir else "impl_net.json")
         if impl_net_path.exists():
             impl_net_path.unlink()
         refinement_out_path = work_dir / "refinement_report.json"
 
-        target_dir = work_dir / "target-spn"
-        if target_dir.exists():
-            shutil.rmtree(target_dir, ignore_errors=True)
+        spn_flags = ""
+        if use_concverify_mir:
+            if self.spn_toolchain and not _find_installed_toolchain_dir(os.environ, self.spn_toolchain):
+                return StaticVerificationReport(
+                    status="error",
+                    plugin=self.name,
+                    checks={
+                        "spn_available": True,
+                        "spn_toolchain_available": False,
+                        "spn_exported": False,
+                    },
+                    violations=[
+                        StaticViolation(
+                            plugin=self.name,
+                            obligation="O2_refinement",
+                            kind="missing_toolchain",
+                            message=f"required MIR Rust toolchain `{self.spn_toolchain}` is not installed",
+                        )
+                    ],
+                    error=f"missing MIR toolchain `{self.spn_toolchain}`",
+                    metadata={
+                        "required_toolchain": self.spn_toolchain,
+                        "focus_module": focus_module,
+                    },
+                )
+            argv = [
+                str(client.binary),
+                "extract-mir",
+                "--project-dir",
+                str(filled),
+                "--codegen-map",
+                str(cmap_path),
+                "--out",
+                str(impl_net_path),
+            ]
+            env = dict(os.environ)
+            env["CONCVERIFY_MIR"] = str(spn_path)
+            if self.cargo_offline:
+                env["CARGO_NET_OFFLINE"] = "true"
+            try:
+                proc = subprocess.run(
+                    argv,
+                    cwd=str(work_dir),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=self.timeout,
+                )
+            except subprocess.TimeoutExpired:
+                return StaticVerificationReport(
+                    status="error",
+                    plugin=self.name,
+                    checks={"spn_available": True, "spn_completed": False},
+                    error=f"concverify extract-mir timed out after {self.timeout:g}s",
+                    metadata={"argv": argv, "focus_module": focus_module},
+                )
+            except OSError as exc:
+                return StaticVerificationReport(
+                    status="error",
+                    plugin=self.name,
+                    checks={"spn_available": True, "spn_completed": False},
+                    error=f"failed to invoke concverify extract-mir: {exc}",
+                    metadata={"argv": argv, "focus_module": focus_module},
+                )
+        else:
+            target_dir = work_dir / "target-spn"
+            if target_dir.exists():
+                shutil.rmtree(target_dir, ignore_errors=True)
 
-        argv = ["cargo"]
-        if self.spn_toolchain:
-            argv.append(f"+{self.spn_toolchain}")
-        argv.append("check")
-        if self.cargo_offline:
-            argv.append("--offline")
-        argv.append("--no-default-features")
+            argv = ["cargo"]
+            if self.spn_toolchain:
+                argv.append(f"+{self.spn_toolchain}")
+            argv.append("check")
+            if self.cargo_offline:
+                argv.append("--offline")
+            argv.append("--no-default-features")
 
-        spn_flags = (
-            f"--export-concir-net {_format_spn_path(impl_net_path)} "
-            f"--codegen-map {_format_spn_path(cmap_path)}"
-        )
-        if focus_module:
-            spn_flags += f" --focus-module {focus_module}"
+            spn_flags = (
+                f"--export-concir-net {_format_spn_path(impl_net_path)} "
+                f"--codegen-map {_format_spn_path(cmap_path)}"
+            )
+            if focus_module:
+                spn_flags += f" --focus-module {focus_module}"
 
-        env = dict(os.environ)
-        env["RUSTC_WRAPPER"] = str(spn_path)
-        env["SPN_FLAGS"] = spn_flags
-        env["CARGO_TARGET_DIR"] = str(target_dir)
-        if self.cargo_offline:
-            env["CARGO_NET_OFFLINE"] = "true"
-        required_toolchain = _detect_spn_toolchain(spn_path, self.spn_toolchain)
-        if required_toolchain and not _inject_toolchain_runtime_env(env, required_toolchain):
-            return StaticVerificationReport(
-                status="error",
-                plugin=self.name,
-                checks={
-                    "spn_available": True,
-                    "spn_toolchain_available": False,
-                    "spn_exported": False,
-                },
-                violations=[
-                    StaticViolation(
-                        plugin=self.name,
-                        obligation="O2_refinement",
-                        kind="missing_toolchain",
-                        message=f"required SPN Rust toolchain `{required_toolchain}` is not installed",
-                    )
-                ],
-                error=f"missing SPN toolchain `{required_toolchain}`",
-                metadata={
-                    "required_toolchain": required_toolchain,
-                    "focus_module": focus_module,
-                },
-            )
+            env = dict(os.environ)
+            env["RUSTC_WRAPPER"] = str(spn_path)
+            env["SPN_FLAGS"] = spn_flags
+            env["CARGO_TARGET_DIR"] = str(target_dir)
+            if self.cargo_offline:
+                env["CARGO_NET_OFFLINE"] = "true"
+            required_toolchain = _detect_spn_toolchain(spn_path, self.spn_toolchain)
+            if required_toolchain and not _inject_toolchain_runtime_env(env, required_toolchain):
+                return StaticVerificationReport(
+                    status="error",
+                    plugin=self.name,
+                    checks={
+                        "spn_available": True,
+                        "spn_toolchain_available": False,
+                        "spn_exported": False,
+                    },
+                    violations=[
+                        StaticViolation(
+                            plugin=self.name,
+                            obligation="O2_refinement",
+                            kind="missing_toolchain",
+                            message=f"required MIR Rust toolchain `{required_toolchain}` is not installed",
+                        )
+                    ],
+                    error=f"missing MIR toolchain `{required_toolchain}`",
+                    metadata={
+                        "required_toolchain": required_toolchain,
+                        "focus_module": focus_module,
+                    },
+                )
 
-        try:
-            proc = subprocess.run(
-                argv,
-                cwd=str(filled),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
-            )
-        except subprocess.TimeoutExpired:
-            return StaticVerificationReport(
-                status="error",
-                plugin=self.name,
-                checks={"spn_available": True, "spn_completed": False},
-                error=f"cargo/spn timed out after {self.timeout:g}s",
-                metadata={"argv": argv, "spn_flags": spn_flags, "focus_module": focus_module},
-            )
-        except OSError as exc:
-            return StaticVerificationReport(
-                status="error",
-                plugin=self.name,
-                checks={"spn_available": True, "spn_completed": False},
-                error=f"failed to invoke cargo/spn: {exc}",
-                metadata={"argv": argv, "spn_flags": spn_flags, "focus_module": focus_module},
-            )
+            try:
+                proc = subprocess.run(
+                    argv,
+                    cwd=str(filled),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.timeout,
+                )
+            except subprocess.TimeoutExpired:
+                return StaticVerificationReport(
+                    status="error",
+                    plugin=self.name,
+                    checks={"spn_available": True, "spn_completed": False},
+                    error=f"cargo/spn timed out after {self.timeout:g}s",
+                    metadata={"argv": argv, "spn_flags": spn_flags, "focus_module": focus_module},
+                )
+            except OSError as exc:
+                return StaticVerificationReport(
+                    status="error",
+                    plugin=self.name,
+                    checks={"spn_available": True, "spn_completed": False},
+                    error=f"failed to invoke cargo/spn: {exc}",
+                    metadata={"argv": argv, "spn_flags": spn_flags, "focus_module": focus_module},
+                )
 
         if not impl_net_path.is_file():
-            combined_output = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
-            stderr_tail = (proc.stderr or proc.stdout or "").strip()[-1500:]
+            extracted_reason = ""
+            if use_concverify_mir and proc.stdout:
+                try:
+                    parsed_err = json.loads(proc.stdout)
+                    if isinstance(parsed_err, dict) and parsed_err.get("reason"):
+                        extracted_reason = str(parsed_err["reason"])
+                except json.JSONDecodeError:
+                    pass
+            combined_output = (
+                extracted_reason
+                or ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+            )
+            stderr_tail = (extracted_reason or proc.stderr or proc.stdout or "").strip()[-1500:]
             compile_violations: list[StaticViolation] = []
             if proc.returncode != 0:
                 compile_violations = attribute_rustc_errors_to_holes(
@@ -675,7 +757,7 @@ class SpnMirRefinementPlugin:
                 status="unknown",
                 plugin=self.name,
                 checks={"spn_available": False},
-                error="spn binary not found (set CONCIR_SPN or build backends/spn)",
+                error="concverify-mir binary not found (set CONCVERIFY_MIR or build backends/concverify)",
             )
 
         if spec_path is None or not Path(spec_path).is_file():
@@ -721,7 +803,7 @@ class SpnMirRefinementPlugin:
                     status="unknown",
                     plugin=self.name,
                     checks={"spn_available": True},
-                    error="concir-backend not found for verify-refinement",
+                    error="concverify binary not found for verify-refinement",
                 )
             client = ConcirClient(backend, workdir=spn_work / "concir-calls", timeout=self.timeout)
 

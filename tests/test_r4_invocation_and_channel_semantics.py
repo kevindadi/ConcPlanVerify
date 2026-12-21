@@ -177,60 +177,6 @@ class TestR4InvocationAndChannelSemantics(unittest.TestCase):
             rep = _explore(self.client, _make_two_inv_prog(1, 1), per_inv_c, engine=eng, no_por=False)
             self.assertFalse(rep["por_effective"])
 
-    def test_impl_net_per_invocation_requires_single_instance_certification(self) -> None:
-        spec = _make_two_inv_prog(1, 1)
-        contract = {
-            "name": "per_inv_impl",
-            "properties": [
-                {
-                    "id": "G3",
-                    "kind": "before_completion",
-                    "scope": "per_invocation",
-                    "witness": {"kind": "holds_all", "function": "main::w1", "resources": ["main::a", "main::b"]},
-                    "completion": {"kind": "function_completed", "function": "main::w1"},
-                }
-            ],
-        }
-        # Without single_instance_functions certification -> UNKNOWN
-        uncertified = {
-            "schema": "concir-impl-net/1",
-            "lock_attribution_complete": True,
-            "completion_semantics": "return_transition_and_end_place/1",
-            "tracked_functions": ["main::w1"],
-            "states": [
-                {"id": 0, "initial": True, "lock_holders": [{"instance_id": "t1", "function": "main::w1", "held_locks": ["main::a", "main::b"]}]},
-                {"id": 1, "terminal": True, "lock_holders": []},
-            ],
-            "transitions": [{"id": 0, "observable": False, "op": "function_return", "fn_def_path": "main::w1", "completes_functions": ["main::w1"]}],
-            "edges": [{"from": 0, "to": 1, "transition": 0}],
-        }
-        rep_u = _verify_ref(self.client, spec, uncertified, contract)
-        ob_u = {o["id"]: o for o in rep_u["obligation_results"]}["G3"]
-        self.assertEqual(ob_u["status"], "unknown")
-        self.assertFalse(ob_u["complete"])
-
-        # With single_instance_functions certified and 2nd invocation skipping -> FAIL
-        cert_skip2 = {
-            "schema": "concir-impl-net/1",
-            "lock_attribution_complete": True,
-            "single_instance_functions": ["main::w1"],
-            "completion_semantics": "return_transition_and_end_place/1",
-            "tracked_functions": ["main::w1"],
-            "states": [
-                {"id": 0, "initial": True, "lock_holders": [{"instance_id": "t1", "function": "main::w1", "held_locks": ["main::a", "main::b"]}]},
-                {"id": 1, "lock_holders": []},
-                {"id": 2, "terminal": True, "lock_holders": []},
-            ],
-            "transitions": [{"id": 0, "observable": False, "op": "function_return", "fn_def_path": "main::w1", "completes_functions": ["main::w1"]}],
-            "edges": [
-                {"from": 0, "to": 1, "transition": 0},
-                {"from": 1, "to": 2, "transition": 0},
-            ],
-        }
-        rep_f = _verify_ref(self.client, spec, cert_skip2, contract)
-        ob_f = {o["id"]: o for o in rep_f["obligation_results"]}["G3"]
-        self.assertEqual(ob_f["status"], "fail")
-
     def test_channel_delivery_steal_resend_and_value_binding(self) -> None:
         cd_val1 = {
             "name": "cd1",

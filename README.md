@@ -59,38 +59,39 @@ sequenceDiagram
     end
 ```
 
-## Architecture & Submodule Topology
+## Architecture & Unified Backend Topology
 
 ```mermaid
 flowchart LR
     subgraph PY["Python Orchestration (src/concplan/)"]
         PLAN["planning/ (IntentContract -> SCIR -> plan.md)"]
-        CORE["core/ (ConcirClient, DeepSeek/Qwen, llm_trace, prompts)"]
-        CODE["code_verify/ (O1, O3, O2, conform)"]
+        CORE["core/ (ConcverifyClient, ConcirClient, LLM, llm_trace)"]
+        CODE["code_verify/ (O1, O3, O2 MIR Refinement)"]
         PIPE["pipeline/ + cli/ + mcp/"]
     end
 
-    subgraph CORE_RS["Core Formal Submodules (backends/)"]
-        CONCIR["concir (7-Crate Workspace: concir-backend)"]
-        SPN["spn (Nightly rustc_driver MIR Extractor)"]
-        UNIPN["unipn (Generic Petri Net Engine: HlnNet, POR, CTL/LTL)"]
-    end
-
-    subgraph TP["Third-Party Analyzer Submodules (backends/third_party/)"]
-        LOCKBUD["lockbud (Optional Static Deadlock Plugin)"]
-        MIRI["miri (Optional Dynamic UB and Schedule Checker)"]
+    subgraph CORE_RS["Unified Rust Formal Workspace (backends/concverify/)"]
+        SYNCIR["sync-ir (SyncIR / SCIR / CIR AST & Summaries)"]
+        PETRI["petri-core (Colored Petri Net, POR, CTL/LTL, Refinement)"]
+        PROTO["protocol-engine (Contract SSoT, Model Check, Repair, Refinement)"]
+        SMT["domain-smt (Z3 / cvc5 Critical-Section Invariants)"]
+        CG["codegen (Safe Rust Anchor Skeleton Generator)"]
+        CLI["concverify (Stable Unified Formal CLI)"]
+        MIR["concverify-mir (Nightly rustc_driver MIR Extractor)"]
     end
 
     PIPE --> PLAN
     PIPE --> CODE
     PLAN --> CORE
     CODE --> CORE
-    CORE --> CONCIR
-    CODE --> SPN
-    CODE --> LOCKBUD
-    CODE --> MIRI
-    CONCIR --> UNIPN
-    SPN --> UNIPN
+    CORE --> CLI
+    CLI --> PROTO
+    CLI --> SMT
+    CLI --> CG
+    CLI --> MIR
+    PROTO --> PETRI
+    PROTO --> SYNCIR
+    MIR --> SYNCIR
 ```
 
 ## Repository Layout
@@ -99,32 +100,36 @@ flowchart LR
 ConcPlanVerify/
 ├── pyproject.toml                  # PEP 621 zero-dependency package (`concplan`, `concplan-mcp`, `src/` layout)
 ├── scripts/
-│   ├── setup_dev.py                # Developer bootstrapper (submodules, Rust backends, editable install, health check)
+│   ├── setup_dev.py                # Developer bootstrapper (concverify + concverify-mir, editable install, health check)
 │   └── install_mcp.py              # MCP server installer & host configurator (+ optional Skill install & stdio verify)
 ├── skills/
-│   └── concplan/SKILL.md           # Agent Skill guiding external hosts across the 16 zero-API-key MCP tools
+│   └── concplan/SKILL.md           # Agent Skill guiding external hosts across the deterministic MCP tools
 ├── backends/
-│   ├── unipn/                      # Unified Petri Net engine (`hln` colored nets, `por`, `temporal`, `refinement`)
-│   ├── concir/                     # 7-crate Rust workspace (`concir-backend` SSoT CLI)
-│   ├── spn/                        # Rust `rustc_driver` MIR Petri-net extractor
-│   └── third_party/                # Optional third-party analyzer submodules (`lockbud/`, `miri/`)
+│   └── concverify/                 # Unified 7-crate Rust workspace (`concverify` + `concverify-mir`, zero Git submodules)
+│       ├── crates/sync-ir/         # Unified SyncIR / SCIR / CIR AST, validation, lowering, summaries
+│       ├── crates/petri-core/      # High-level colored Petri net engine, conservative POR, CTL/LTL, stuttering refinement
+│       ├── crates/protocol-engine/ # Contract SSoT, protocol verification, lock-order repair, code-to-model refinement
+│       ├── crates/domain-smt/      # SMT-LIB2 encoder & Z3/cvc5 driver for critical-section domain invariants
+│       ├── crates/codegen/         # Safe Rust Anchor skeleton generator (`#![forbid(unsafe_code)]`)
+│       ├── crates/concverify-cli/  # Unified stable CLI (`concverify`)
+│       └── crates/mir-extractor/   # Nightly `rustc_driver` MIR extractor (`concverify-mir`)
 ├── src/concplan/
 │   ├── planning/                   # v8 Verified Plan Mode (`SubtaskSpec T1..Tm`, `create_plan`, `revise_plan`, backtracking)
 │   ├── formalize/                  # Grounded entity schema + Rust SSoT contract validation & NL explanation
-│   ├── core/                       # Toolchain discovery, `ConcirClient`, multi-protocol LLM clients, `llm_trace.py`, prompts
+│   ├── core/                       # Toolchain discovery, `ConcverifyClient` / `ConcirClient`, LLM clients, `llm_trace.py`
 │   ├── model_verify/               # SCIR normalization, `verify_model_candidate`, `triage.py`, deterministic repair
-│   ├── code_verify/                # `AstHolePurityPlugin` (O1), `O3DataGuardPlugin` (O3), `SpnMirRefinementPlugin` (O2 + symbol attribution)
-│   ├── pipeline/                   # `subtask_refiner.py`, `build_approved_plan`, `run_e2e_pipeline`, 6 NL-only examples, manifest
+│   ├── code_verify/                # `AstHolePurityPlugin` (O1), `O3DataGuardPlugin` (O3), `SpnMirRefinementPlugin` (O2 MIR)
+│   ├── pipeline/                   # `subtask_refiner.py`, `build_approved_plan`, `run_e2e_pipeline`, 6 NL-only examples
 │   ├── cli/                        # `concplan` CLI (`plan`, `revise`, `build [--monolithic-fill]`, `e2e`, `mcp`)
 │   ├── mcp/                        # Zero-dependency stdio MCP server (`concplan-mcp`, 19 tools, 9 resources, 3 prompts)
 │   └── prompts/                    # Bundled prompt assets loaded via `importlib.resources`
 ├── examples/                       # NL-only concurrency benchmarks (each directory contains ONLY `spec.md`)
 ├── docs/
-│   ├── ARCHITECTURE.md             # Layer-by-layer v8 architecture
+│   ├── ARCHITECTURE.md             # Layer-by-layer architecture
 │   ├── DEVELOPMENT.md              # Local build, test, LLM protocol, and MCP + Skill installation guide
 │   ├── MODEL_VERIFICATION_SEMANTICS.md # Sound bounded verification verdicts & conservative POR policy
 │   └── REFINEMENT_SPEC.md          # Wire schemas, exit codes, and CLI/MCP reference
-└── tests/                          # Offline unit, planning, MCP, integration, SPN, and live LLM suites
+└── tests/                          # Offline unit, planning, MCP, integration, and live LLM suites
 ```
 
 ## Quick Setup (Developer & MCP Delivery)
@@ -132,18 +137,18 @@ ConcPlanVerify/
 ### 1. Developer Bootstrap (`scripts/setup_dev.py`)
 
 ```bash
-# Initializes core submodules (unipn, concir, spn), builds concir-backend & optional spn,
-# installs `concplan` in editable mode, and runs toolchain + MCP health checks:
+# Builds `concverify` (stable) and `concverify-mir` (nightly-2026-11-25),
+# installs `concplan` in editable mode, and runs toolchain + SMT + MCP health checks:
 python scripts/setup_dev.py
 ```
 
 Or run the individual steps manually:
 
 ```bash
-git submodule update --init -- backends/unipn backends/concir backends/spn
 python -m pip install -e .
-cargo build --release --manifest-path backends/concir/Cargo.toml --bin concir-backend
-cargo build --release --manifest-path backends/spn/Cargo.toml   # optional: O2 MIR refinement
+cargo +stable build --release --manifest-path backends/concverify/Cargo.toml --bin concverify
+# Optional: MIR extraction & crate analysis (requires nightly-2026-11-25 with rustc-dev, rust-src, llvm-tools-preview)
+cargo +nightly-2026-11-25 build --release --manifest-path backends/concverify/Cargo.toml -p mir-extractor --bin concverify-mir
 ```
 
 ### 2. Deliver as MCP + Agent Skill (`scripts/install_mcp.py`)
@@ -223,7 +228,8 @@ PYTHONPATH="src:." CONCPLAN_RUN_LIVE_LLM_TESTS=0 python3 -B -X utf8 -m unittest 
 Rust backend tests:
 
 ```bash
-cargo test --manifest-path backends/concir/Cargo.toml
+cargo +stable test --manifest-path backends/concverify/Cargo.toml
+cargo +nightly-2026-11-25 test --manifest-path backends/concverify/Cargo.toml -p mir-extractor
 ```
 
 `tests/test_live_deepseek_plan.py` runs end-to-end live DeepSeek + `concir-backend` + `spn` Plan/Revise/Stepwise-Build verification across all 6 NL benchmarks when `CONCPLAN_RUN_LIVE_LLM_TESTS=1` and `DEEPSEEK_API_KEY` (or `DEEPSEEK_APIKEY`) is configured in `.env`.

@@ -8,41 +8,24 @@ See [`docs/REFINEMENT_SPEC.md`](REFINEMENT_SPEC.md) for schemas and exit codes.
 
 ---
 
-## 1. Formal Backends (Rust — `backends/`)
+## 1. Unified Formal Backend (Rust — `backends/concverify/`)
 
-### 1.1 `backends/unipn/` (Unified Petri Net & Formal Analysis Core)
-
-Shared formal foundation used by both `concir` and `spn`:
-
-- **`unipn::hln` (High-Level Colored Petri Net):** Single-subnet-per-function representation tracking thread identity, call stacks, local frames, held locks, and typed wait reasons inside colored `ControlToken`s, with injective length-prefixed canonical `state_key` symmetry reduction (`unipn::hln::symmetry`) and first-class `ArcDir::Broadcast`.
-- **`unipn::analysis::obligations`:** Pure CTL / Fair-LTL bug checkers over reachability graphs (`Deadlock`, `PartialDeadlock`, `LostWakeup`, `WakeStarvation`, `AcquireStarvation`, `ResourceLeak`, `DoubleLock`, `DataRace`, and `WeakOrderingHazard`).
-- **`unipn::analysis::por`:** Ample-set Partial-Order Reduction (`--no-por` escape hatch) preserving deadlocks, visible observations, and `LTL-X`/CTL properties.
-- **`unipn::analysis::temporal`:** Finite-state CTL (15 operators) and LTL (12 operators + `Justice`/`Compassion` fairness) model checkers with deterministic NL back-translation and **non-vacuity detection** (`vacuous`, `vacuous_antecedents`).
-- **`unipn::analysis::refinement`:** Shared Branch-Pruning Stuttering Refinement and lock-divergence checker over labeled transition graphs.
-
-### 1.2 `backends/concir/` (git submodule — `concir-backend`)
-
-7-crate acyclic Cargo workspace under `backends/concir/crates/`:
+All legacy submodules (`unipn`, `concir`, `spn`, `third_party/{lockbud,miri}`) have been consolidated into a single native Cargo workspace under `backends/concverify/` with zero Git submodules:
 
 ```text
-concir-ir -> concir-sem -> concir-codegen / concir-engine -> concir-verify -> concir-repair -> concir-cli
+sync-ir -> petri-core -> protocol-engine -> concverify-cli (`concverify`, stable)
+sync-ir -> domain-smt   -> concverify-cli
+sync-ir -> codegen      -> concverify-cli
+sync-ir -> mir-extractor (`concverify-mir`, nightly-2026-11-25 rustc_driver)
 ```
 
-- **SCIR & Lowering (`lower`):** Lowers structured constructs (`lock_guard`, `rwlock_read_guard`, `rwlock_write_guard`, `if_else`, `while_loop`, `while_wait`, `seq_hole`, `TypeHole`) into flat CIR + `concir-trace-map/1`.
-- **Verification Engine (`explore`, `summarize`, `validate-contract`, `explain-contract`, `repair`):**
-  - Exhaustive Petri-net / interpreter exploration (`ConcIREngine`) with `TraceMap`-folded `causal_trace` diagnostics and non-vacuity checks.
-  - Rust SSoT `validate-contract` & `explain-contract` (`concir-contract-validation/1`, `concir-contract-explanation/1`).
-  - Zero-token deterministic deadlock repair pre-pass (`repair`) for lock-order inversions.
-  - Retained low-level `check-req` / `verify-design` dual-net primitives (`concir-req-ir/1`) for direct backend diagnostics.
-- **Safe Rust `Anchor` & `Mechanical` Codegen (`codegen`):**
-  - Default `Anchor` mode emits `#![forbid(unsafe_code)]`, cohesive `Guarded_<lock>` structs inside `std::sync::{Mutex,RwLock}`, `MpscChannel<T>`, `CountingSemaphore`, `TypeHole`s (`src/domain.rs`), `/* @fn_begin(...) */` anchors, and `O3Obligation` records.
-  - `Mechanical` mode emits instrumented `SyncVar<T>` + `cir_trace` for dynamic schedule conformance and ablation.
-- **Whole-Program & Modular Stuttering + O3 Verification (`verify-refinement [--module <M>] [--project-dir <DIR>]`):** Verifies $N_{\text{code}} \sqsubseteq_{\text{sync}} N_{\text{mir}}$ and `O3_data_guard` field mutation polarity.
-
-### 1.3 `backends/spn/` (`spn`) & `backends/third_party/`
-
-- **`backends/spn/`:** `rustc_driver` HIR/MIR Petri-net analyzer invoked via `RUSTC_WRAPPER=spn`, exporting `concir-impl-net/1` with k-CFA context-sensitive alias merging across `Arc<Shared>` worker threads and optional `--focus-module <M>`.
-- **`backends/third_party/{lockbud,miri}/`:** Optional static deadlock (`LockbudPlugin`) and dynamic Miri trace submodules.
+- **`sync-ir`**: Unified `SyncIR` (`concverify-sync-ir/1`) schema combining protocol programs (`SCIR`/`CIR`), critical-section SSA IR, static facts (`o1_purity`, `o3_data_guards`, `lock_across_await`, `toctou_splits`), explicit `soundness_boundary`, and compositional module summaries.
+- **`petri-core`**: High-level colored Petri net engine with canonical symmetry reduction, conservative Ample-set Partial-Order Reduction (POR), CTL/LTL temporal model checking with fairness and non-vacuity enforcement, built-in bug obligations (`Deadlock`, `PartialDeadlock`, `LostWakeup`, `DoubleLock`, `ResourceLeak`, `WeakOrderingHazard`), and branch-pruning stuttering refinement.
+- **`protocol-engine`**: Rust SSoT contract validation (`concir-contract-validation/1`) and explanation (`concir-contract-explanation/1`), protocol exploration, deterministic lock-order repair, and mapped code-to-model stuttering refinement.
+- **`domain-smt`**: SMT-LIB2 encoder and external Z3/cvc5 driver verifying `domain_invariants` (`bounds`, `conservation`, `monotonic`, `non_negative`) per critical-section exit with concrete counterexample witnesses and sound `UNKNOWN` fallback.
+- **`codegen`**: Safe Rust `Anchor` skeleton generator emitting `#![forbid(unsafe_code)]`, cohesive `Guarded_<lock>` structs, `TypeHole` definitions (`src/domain.rs`), and `@fn_begin` anchors.
+- **`concverify-cli` (`concverify`)**: Stable unified CLI exposing `check`, `support`, `lower`, `summarize`, `validate-contract`, `explain-contract`, `explore`, `repair`, `codegen`, `extract-mir`, `verify-refinement`, `verify-domain`, and `analyze-crate`.
+- **`mir-extractor` (`concverify-mir`)**: Isolated `nightly-2026-11-25` `rustc_driver` wrapper lowering real Rust crates into `SyncIR` with sound `soundness_boundary` reporting (`unsafe_free`, `alias_complete`, `color_complete`, `unmodeled_ops`).
 
 ---
 

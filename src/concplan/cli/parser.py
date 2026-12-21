@@ -5,14 +5,14 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from ..core.toolchain import SUBMODULE_RELEASE, find_concir_backend, resolve_exe_in_dir
+from ..core.toolchain import CONCVERIFY_RELEASE, find_concverify, resolve_exe_in_dir
 
 
 def default_binary() -> str:
-    found = find_concir_backend()
+    found = find_concverify()
     if found is not None:
         return str(found)
-    return str(resolve_exe_in_dir(SUBMODULE_RELEASE, "concir-backend"))
+    return str(resolve_exe_in_dir(CONCVERIFY_RELEASE, "concverify"))
 
 
 def add_provider_args(parser: argparse.ArgumentParser) -> None:
@@ -37,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--binary",
         default=default_binary(),
-        help="Path to concir-backend binary (or set CONCIR_BACKEND)",
+        help="Path to concverify binary (or set CONCVERIFY_BIN)",
     )
     parser.add_argument(
         "--out",
@@ -214,7 +214,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("mcp", help="run the ConcPlanVerify MCP stdio server (or inspect tools)")
     p.add_argument("--workdir", help="override workspace directory for MCP tool artifacts")
-    p.add_argument("--spn-binary", help="explicit path to spn binary (overrides CONCIR_SPN)")
+    p.add_argument("--spn-binary", help="explicit path to concverify-mir binary (overrides CONCVERIFY_MIR)")
     p.add_argument("--lockbud-binary", help="explicit path to lockbud binary")
     p.add_argument("--list-tools", action="store_true", help="print registered MCP tools/resources/prompts and exit")
 

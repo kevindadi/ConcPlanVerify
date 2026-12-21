@@ -19,11 +19,16 @@ def _run_explore(binary: Path, prog_path: Path, contract: dict, *, no_por: bool 
     with tempfile.TemporaryDirectory() as td:
         cpath = Path(td) / "contract.json"
         cpath.write_text(json.dumps(contract), encoding="utf-8")
-        argv = [str(binary), "explore", str(prog_path), str(cpath), engine]
+        argv = (
+            [str(binary), "explore", str(prog_path), str(cpath)]
+            if binary.stem.lower().startswith("concverify")
+            else [str(binary), "explore", str(prog_path), str(cpath), engine]
+        )
         if no_por:
             argv.append("--no-por")
         proc = subprocess.run(argv, capture_output=True, text=True, check=False)
-        data = json.loads(proc.stdout)
+        raw = json.loads(proc.stdout)
+        data = dict(raw["protocol"]) if isinstance(raw.get("protocol"), dict) else dict(raw)
         data["_returncode"] = proc.returncode
         return data
 

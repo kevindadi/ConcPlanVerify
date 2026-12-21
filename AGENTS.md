@@ -22,4 +22,4 @@ Before staging or committing, ALWAYS verify `git status` and `git diff --cached 
 - **Public scripts (`scripts/`)**: Keep minimal and purpose-built:
   - `scripts/setup_dev.py` — Developer environment setup & health check.
   - `scripts/install_mcp.py` — MCP server registration, live stdio verification, and Skill installation.
-- **Agent delivery (`skills/concplan/SKILL.md`)**: Guides external coding agents to use the 14 deterministic, zero-API-key MCP tools directly.
+- **Agent delivery (`skills/concplan/SKILL.md`)**: Guides external coding agents to use the deterministic, zero-API-key MCP tools backed by the unified Rust workspace (`backends/concverify/`).

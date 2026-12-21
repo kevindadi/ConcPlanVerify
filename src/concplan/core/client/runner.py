@@ -38,9 +38,9 @@ class ConcirSubprocessRunner:
         if self._binary_sha256 is None:
             if not self.binary.is_file():
                 raise FileNotFoundError(
-                    f"concir-backend binary not found: {self.binary}. "
-                    "Build it in the ConcIR repo (cargo build --release --bin concir-backend) "
-                    "or pass --binary / CONCIR_BACKEND."
+                    f"concverify binary not found: {self.binary}. "
+                    "Build it with `cargo build --release --manifest-path backends/concverify/Cargo.toml --bin concverify` "
+                    "or set CONCVERIFY_BIN."
                 )
             self._binary_sha256 = sha256_file(self.binary)
         return self._binary_sha256
@@ -48,11 +48,11 @@ class ConcirSubprocessRunner:
     def require_binary(self) -> None:
         if not self.binary.is_file():
             raise FileNotFoundError(
-                f"concir-backend binary not found: {self.binary}. "
-                "Build it in the ConcIR repo or pass --binary / CONCIR_BACKEND."
+                f"concverify binary not found: {self.binary}. "
+                "Build backends/concverify or pass --binary / CONCVERIFY_BIN."
             )
         if not os.access(self.binary, os.X_OK):
-            raise PermissionError(f"concir-backend is not executable: {self.binary}")
+            raise PermissionError(f"concverify is not executable: {self.binary}")
 
     def call_dir(self, command: str) -> Path:
         self._counter += 1

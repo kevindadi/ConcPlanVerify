@@ -1,6 +1,6 @@
 # ConcPlanVerify v8 Wire Schemas & CLI/MCP Specification
 
-This reference documents the active Python orchestration schemas, exit codes, and CLI/MCP interfaces used by **v8 Task-Decomposed Verified Plan Mode & Stepwise Refinement** alongside `concir-backend`.
+This reference documents the active Python orchestration schemas, exit codes, and CLI/MCP interfaces used by **v8 Task-Decomposed Verified Plan Mode & Stepwise Refinement** alongside the unified `concverify` / `concverify-mir` Rust backend (`backends/concverify/`).
 
 ## 1. JSON Schemas Emitted by Python Orchestration
 

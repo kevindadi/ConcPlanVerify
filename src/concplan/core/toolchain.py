@@ -1,15 +1,12 @@
-"""Backend-first binary discovery for ConcIR and static verification tools.
+"""Backend-first binary discovery for the unified ConcVerify Rust workspace.
 
 Resolution order for each binary:
 1. Explicit path passed by caller
-2. Tool-specific environment variable (``CONCIR_BACKEND``, ``CONCIR_SPN``,
-   ``CONCIR_LOCKBUD`` / ``LOCKBUD_BIN``, ``CONCIR_INSTRUMENT``,
-   ``CONCIR_BIND_CHECK``)
-3. ``CONCIR_TOOLCHAIN`` directory (for ConcIR binaries)
-4. In-repo build outputs (``backends/concir/target/{release,debug}``,
-   ``backends/spn/target/{release,debug}``,
-   ``backends/third_party/lockbud/target/{release,debug}``)
-5. Sibling ``../ConcIR/target/{release,debug}`` fallback for external checkouts
+2. Unified environment variables (``CONCVERIFY_BIN``, ``CONCVERIFY_MIR``)
+   and legacy compatibility aliases (``CONCIR_BACKEND``, ``CONCIR_SPN``,
+   ``CONCIR_LOCKBUD`` / ``LOCKBUD_BIN``)
+3. ``CONCIR_TOOLCHAIN`` directory (for ``concverify``)
+4. In-repo build outputs (``backends/concverify/target/{release,debug}``)
 
 All helpers transparently resolve ``.exe`` suffixes on Windows.
 """
@@ -28,23 +25,14 @@ class ToolchainError(RuntimeError):
 
 
 REPO = Path(__file__).resolve().parents[3]
-SUBMODULE_RELEASE = REPO / "backends/concir/target/release"
-SUBMODULE_DEBUG = REPO / "backends/concir/target/debug"
-LEGACY_RELEASE = REPO.parent / "ConcIR/target/release"
-LEGACY_DEBUG = REPO.parent / "ConcIR/target/debug"
-SPN_RELEASE = REPO / "backends/spn/target/release"
-SPN_DEBUG = REPO / "backends/spn/target/debug"
-LOCKBUD_RELEASE = REPO / "backends/third_party/lockbud/target/release"
-LOCKBUD_DEBUG = REPO / "backends/third_party/lockbud/target/debug"
+CONCVERIFY_RELEASE = REPO / "backends/concverify/target/release"
+CONCVERIFY_DEBUG = REPO / "backends/concverify/target/debug"
 
-CONCIR_SEARCH_DIRS = (
-    SUBMODULE_RELEASE,
-    SUBMODULE_DEBUG,
-    LEGACY_RELEASE,
-    LEGACY_DEBUG,
-)
-SPN_SEARCH_DIRS = (SPN_RELEASE, SPN_DEBUG)
-LOCKBUD_SEARCH_DIRS = (LOCKBUD_RELEASE, LOCKBUD_DEBUG)
+# Compatibility aliases retained until the Python workflow layer refactor completes.
+SUBMODULE_RELEASE = CONCVERIFY_RELEASE
+SUBMODULE_DEBUG = CONCVERIFY_DEBUG
+
+CONCVERIFY_SEARCH_DIRS = (CONCVERIFY_RELEASE, CONCVERIFY_DEBUG)
 
 
 def resolve_exe_in_dir(directory: Path, name: str) -> Path:
@@ -82,15 +70,19 @@ def find_binary(
     *,
     explicit: Path | str | None = None,
     env_var: str | None = None,
+    env_vars: tuple[str, ...] = (),
     search_dirs: tuple[Path, ...] | list[Path] = (),
     check_toolchain_env: bool = False,
 ) -> Path | None:
-    """Discover a binary: explicit -> env var -> CONCIR_TOOLCHAIN -> search_dirs."""
+    """Discover a binary: explicit -> env vars -> CONCIR_TOOLCHAIN -> search_dirs."""
     if explicit:
         p = resolve_binary_path(explicit)
         return p if p.is_file() else None
-    if env_var:
-        env_val = os.environ.get(env_var)
+    vars_to_check = list(env_vars)
+    if env_var and env_var not in vars_to_check:
+        vars_to_check.insert(0, env_var)
+    for var in vars_to_check:
+        env_val = os.environ.get(var)
         if env_val:
             p = resolve_binary_path(env_val)
             if p.is_file():
@@ -108,41 +100,51 @@ def find_binary(
     return None
 
 
-def find_concir_backend(explicit: Path | str | None = None) -> Path | None:
+def find_concverify(explicit: Path | str | None = None) -> Path | None:
     return find_binary(
-        "concir-backend",
+        "concverify",
         explicit=explicit,
-        env_var="CONCIR_BACKEND",
-        search_dirs=CONCIR_SEARCH_DIRS,
+        env_vars=("CONCVERIFY_BIN", "CONCIR_BACKEND"),
+        search_dirs=CONCVERIFY_SEARCH_DIRS,
         check_toolchain_env=True,
     )
 
 
-def find_spn(explicit: Path | str | None = None) -> Path | None:
+def find_concverify_mir(explicit: Path | str | None = None) -> Path | None:
     return find_binary(
-        "spn",
+        "concverify-mir",
         explicit=explicit,
-        env_var="CONCIR_SPN",
-        search_dirs=SPN_SEARCH_DIRS,
+        env_vars=("CONCVERIFY_MIR", "CONCIR_SPN"),
+        search_dirs=CONCVERIFY_SEARCH_DIRS,
         check_toolchain_env=False,
     )
 
 
+def find_concir_backend(explicit: Path | str | None = None) -> Path | None:
+    """Compatibility alias resolving the unified ``concverify`` binary."""
+    return find_concverify(explicit=explicit)
+
+
+def find_spn(explicit: Path | str | None = None) -> Path | None:
+    """Compatibility alias resolving the unified ``concverify-mir`` binary."""
+    return find_concverify_mir(explicit=explicit)
+
+
 def find_lockbud(explicit: Path | str | None = None) -> Path | None:
+    """Optional external lockbud analyzer discovery via explicit path or env vars."""
     if explicit:
         return find_binary("lockbud", explicit=explicit)
-    env_var = "CONCIR_LOCKBUD" if os.environ.get("CONCIR_LOCKBUD") else "LOCKBUD_BIN"
     return find_binary(
         "lockbud",
-        env_var=env_var,
-        search_dirs=LOCKBUD_SEARCH_DIRS,
+        env_vars=("CONCIR_LOCKBUD", "LOCKBUD_BIN"),
+        search_dirs=(),
         check_toolchain_env=False,
     )
 
 
 @dataclass(frozen=True)
 class ToolchainConfig:
-    """Explicit bundle of ConcIR binaries and optional static analyzers."""
+    """Explicit bundle of unified ConcVerify binaries."""
 
     backend: Path
     spn: Path | None = None
@@ -150,11 +152,11 @@ class ToolchainConfig:
 
     def validate(self) -> None:
         if not self.backend.is_file():
-            raise ToolchainError(f"concir-backend not found: {self.backend}")
+            raise ToolchainError(f"concverify binary not found: {self.backend}")
         if not os.access(self.backend, os.X_OK):
-            raise ToolchainError(f"concir-backend not executable: {self.backend}")
+            raise ToolchainError(f"concverify binary not executable: {self.backend}")
         if self.spn is not None and not self.spn.is_file():
-            raise ToolchainError(f"spn not found: {self.spn}")
+            raise ToolchainError(f"concverify-mir binary not found: {self.spn}")
 
     def fingerprint(self) -> dict[str, str | None]:
         out: dict[str, str | None] = {
@@ -171,29 +173,26 @@ class ToolchainConfig:
         return out
 
     def as_env(self) -> dict[str, str]:
-        env = {"CONCIR_BACKEND": str(self.backend)}
+        env = {
+            "CONCVERIFY_BIN": str(self.backend),
+            "CONCIR_BACKEND": str(self.backend),
+        }
         if self.spn is not None:
+            env["CONCVERIFY_MIR"] = str(self.spn)
             env["CONCIR_SPN"] = str(self.spn)
         return env
 
 
 def from_dir(directory: Path | str, *, label: str | None = None) -> ToolchainConfig:
     d = Path(directory).expanduser().resolve()
+    backend = resolve_exe_in_dir(d, "concverify")
+    if not backend.is_file():
+        legacy = resolve_exe_in_dir(d, "concir-backend")
+        if legacy.is_file():
+            backend = legacy
+    mir = resolve_exe_in_dir(d, "concverify-mir")
     return ToolchainConfig(
-        backend=resolve_exe_in_dir(d, "concir-backend"),
-        spn=find_spn(),
+        backend=backend,
+        spn=mir if mir.is_file() else find_concverify_mir(),
         label=label or d.name,
     )
-
-
-CONCVERIFY_RELEASE = REPO / "backends/concverify/target/release"
-
-
-def find_concverify(explicit: Path | str | None = None) -> Path | None:
-    return find_binary("concverify", explicit=explicit, env_var="CONCVERIFY_BIN",
-                       search_dirs=(CONCVERIFY_RELEASE,), check_toolchain_env=False)
-
-
-def find_concverify_mir(explicit: Path | str | None = None) -> Path | None:
-    return find_binary("concverify-mir", explicit=explicit, env_var="CONCVERIFY_MIR",
-                       search_dirs=(CONCVERIFY_RELEASE,), check_toolchain_env=False)

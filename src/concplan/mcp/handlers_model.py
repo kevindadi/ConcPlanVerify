@@ -53,8 +53,8 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             return {"available": bool(path), "path": str(path) if path else None}
 
         return {
-            "concverify": status(find_concverify()),
-            "concverify_mir": status(find_concverify_mir()),
+            "concverify": status(find_concverify(ws.concir_binary)),
+            "concverify_mir": status(find_concverify_mir(ws.spn_binary)),
             "smt_solver": status(resolved),
             "workdir": str(ws.workdir),
             "concir_backend": {"available": concir is not None, "path": str(concir) if concir is not None else None},
@@ -360,7 +360,7 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
     return [
         ToolSpec(
             name="concplan_toolchain_status",
-            description="Check availability and resolved paths of concir-backend, spn, and optional lockbud binaries.",
+            description="Check availability and resolved paths of concverify, concverify-mir, SMT solver (z3/cvc5), and optional external analyzers.",
             input_schema={"type": "object", "properties": {}, "additionalProperties": False},
             handler=handle_toolchain_status,
         ),
@@ -535,7 +535,7 @@ def build_model_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
         ),
         ToolSpec(
             name="concplan_repair_model",
-            description="Run concir-backend deterministic search-based model repair against a contract.",
+            description="Run concverify deterministic search-based model repair against a contract.",
             input_schema={
                 "type": "object",
                 "properties": {

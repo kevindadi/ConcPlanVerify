@@ -438,17 +438,23 @@ class McpLiveWorkflowTests(unittest.TestCase):
         _, cg = _call_tool(
             self.server,
             "concplan_codegen_skeleton",
-            {"program": low["lowered_program"], "requirements": "R1: lock m. R2: increment c.", "mode": "mechanical"},
+            {"program": low["lowered_program"], "requirements": "R1: lock m. R2: increment c.", "mode": "anchor"},
         )
-        self.assertEqual({h["id"] for h in cg["holes"]}, {"h1", "h2"})
+        self.assertEqual({h["id"] for h in cg["fn_holes"]}, {"fn_main_w1", "fn_main_w2"})
         self.assertIn("fill_prompt", cg)
 
         _, filled = _call_tool(
             self.server,
             "concplan_fill_holes",
-            {"skeleton_dir": cg["skeleton_dir"], "fills": {"h1": "1", "h2": "2"}},
+            {
+                "skeleton_dir": cg["skeleton_dir"],
+                "fills": {
+                    "fn_main_w1": "{ let mut g = shared.r_main__m.lock().unwrap(); g.c += 1; }",
+                    "fn_main_w2": "{ let mut g = shared.r_main__m.lock().unwrap(); g.c += 1; }",
+                },
+            },
         )
-        self.assertEqual(set(filled["applied"]), {"h1", "h2"})
+        self.assertEqual(set(filled["applied_fn_holes"]), {"fn_main_w1", "fn_main_w2"})
 
         _, verified = _call_tool(
             self.server,

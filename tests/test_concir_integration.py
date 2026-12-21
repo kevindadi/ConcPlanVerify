@@ -68,27 +68,38 @@ class ConcirIntegrationTests(unittest.TestCase):
         r_unsup = c.explore(FIXTURES / "abstract_unsupported.json", FIXTURES / "rwlock_unsupported_contract.json")
         self.assertEqual((r_unsup.kind, r_unsup.status), ("semantic", "unsupported"))
 
-    def test_repair_and_replay_round_trip(self):
+    def test_repair_and_retired_replay_placeholder(self):
         c = self.client()
-        r = c.repair(FIXTURES / "single_cycle.json", FIXTURES / "single_cycle_contract.json",
-                     strategy="c")
+        r = c.repair(
+            FIXTURES / "single_cycle.json",
+            FIXTURES / "single_cycle_contract.json",
+            strategy="c",
+        )
         self.assertEqual((r.kind, r.status), ("semantic", "repaired"))
         self.assertIsNotNone(r.artifact_path)
-        artifact = json.loads(Path(r.artifact_path).read_text())
-        self.assertEqual(artifact["schema_version"], "concir-repair-artifact-v1")
-        rp = c.replay(r.artifact_path)
-        self.assertEqual((rp.kind, rp.status), ("semantic", "replayed"))
+        artifact = json.loads(Path(r.artifact_path).read_text(encoding="utf-8"))
+        self.assertEqual(artifact.get("outcome"), "repaired")
+        repaired_prog = artifact.get("accepted_program") or (r.payload or {}).get("accepted_program")
+        self.assertIsInstance(repaired_prog, dict)
+        re_exp = c.explore(repaired_prog, FIXTURES / "single_cycle_contract.json")
+        self.assertEqual((re_exp.kind, re_exp.status), ("semantic", "pass"))
 
-    def test_replay_detects_tampering(self):
+        # Legacy replay is retired in unified concverify and returns an explicit placeholder.
+        rp = c.replay(r.artifact_path)
+        self.assertEqual((rp.kind, rp.status), ("semantic", "unsupported"))
+        self.assertTrue((rp.payload or {}).get("retired"))
+
+    def test_retired_legacy_commands_return_explicit_placeholders(self):
         c = self.client()
-        r = c.repair(FIXTURES / "single_cycle.json", FIXTURES / "single_cycle_contract.json")
-        artifact = json.loads(Path(r.artifact_path).read_text())
-        artifact["stop_reason"] = "tampered"
-        bad = self.work / "tampered_artifact.json"
-        bad.write_text(json.dumps(artifact))
-        rp = c.replay(bad)
-        self.assertEqual(rp.kind, "semantic")
-        self.assertEqual(rp.status, "replay_failed")
+        for res in (
+            c.repair_context(FIXTURES / "single_cycle.json", FIXTURES / "single_cycle_contract.json"),
+            c.evaluate_patch({}, {}),
+            c.check_req({"schema": "concir-req-ir/1"}),
+            c.verify_design({"schema": "concir-req-ir/1"}, FIXTURES / "single_cycle.json"),
+            c.export_cvn(FIXTURES / "already_correct.json"),
+        ):
+            self.assertEqual((res.kind, res.status), ("semantic", "unsupported"))
+            self.assertTrue((res.payload or {}).get("retired"))
 
 
 if __name__ == "__main__":

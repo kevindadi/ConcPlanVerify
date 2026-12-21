@@ -22,6 +22,7 @@ fn graph(
     map: Option<&serde_json::Value>,
     ir: &SyncIR,
     bounds: &AnalysisBounds,
+    is_impl: bool,
 ) -> Result<Graph, Outcome> {
     if !ir.facts.soundness_boundary.complete() {
         return Err(Outcome::Unknown);
@@ -89,12 +90,16 @@ fn graph(
                     op => {
                         if let Some(resource) = op.resource_name() {
                             let short = resource.rsplit("::").next().unwrap();
-                            let field = short.strip_prefix("lock_").unwrap_or(short);
-                            let mapped = map
-                                .and_then(|m| m["resources"].as_array())
-                                .and_then(|rows| rows.iter().find(|r| r["field"] == field))
-                                .and_then(|r| r["fqn"].as_str());
-                            let key = mapped.and_then(|x| x.rsplit("::").next()).unwrap_or(field);
+                            let key = if is_impl {
+                                let field = short.strip_prefix("lock_").unwrap_or(short);
+                                let mapped = map
+                                    .and_then(|m| m["resources"].as_array())
+                                    .and_then(|rows| rows.iter().find(|r| r["field"] == field))
+                                    .and_then(|r| r["fqn"].as_str());
+                                mapped.and_then(|x| x.rsplit("::").next()).unwrap_or(field)
+                            } else {
+                                short
+                            };
                             let wire = serde_json::to_value(op).map_err(|_| Outcome::Invalid)?;
                             Some(format!(
                                 "{}:{key}",
@@ -129,8 +134,8 @@ pub fn compare_mapped(
     bounds: &AnalysisBounds,
     map: Option<&serde_json::Value>,
 ) -> Result<StutteringResult<String>, Outcome> {
-    let a = graph(map, implementation, bounds)?;
-    let b = graph(None, specification, bounds)?;
+    let a = graph(map, implementation, bounds, true)?;
+    let b = graph(None, specification, bounds, false)?;
     let edges = a
         .edges
         .into_iter()

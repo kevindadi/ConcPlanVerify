@@ -85,33 +85,35 @@ class ToolchainSubmoduleResolutionTests(unittest.TestCase):
     def test_submodule_checked_before_legacy_and_exe_handled(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            sub_rel = root / "sub_release"
-            sub_dbg = root / "sub_debug"
-            leg_rel = root / "leg_release"
-            for d in (sub_rel, sub_dbg, leg_rel):
+            rel_dir = root / "release"
+            dbg_dir = root / "debug"
+            for d in (rel_dir, dbg_dir):
                 d.mkdir(parents=True, exist_ok=True)
 
             exe_suffix = ".exe" if os.name == "nt" else ""
-            sub_bin = sub_rel / f"concir-backend{exe_suffix}"
-            leg_bin = leg_rel / f"concir-backend{exe_suffix}"
-            sub_bin.write_text("sub", encoding="utf-8")
-            leg_bin.write_text("leg", encoding="utf-8")
+            rel_bin = rel_dir / f"concverify{exe_suffix}"
+            dbg_bin = dbg_dir / f"concverify{exe_suffix}"
+            rel_bin.write_text("rel", encoding="utf-8")
+            dbg_bin.write_text("dbg", encoding="utf-8")
 
-            saved = {k: os.environ.pop(k, None) for k in ("CONCIR_BACKEND", "CONCIR_TOOLCHAIN")}
+            saved = {
+                k: os.environ.pop(k, None)
+                for k in ("CONCVERIFY_BIN", "CONCIR_BACKEND", "CONCIR_TOOLCHAIN")
+            }
             try:
                 with mock.patch.object(
-                    toolchain, "CONCIR_SEARCH_DIRS", (sub_rel, sub_dbg, leg_rel)
+                    toolchain, "CONCVERIFY_SEARCH_DIRS", (rel_dir, dbg_dir)
                 ):
                     found = toolchain.find_concir_backend()
-                    self.assertEqual(found, sub_bin.resolve())
+                    self.assertEqual(found, rel_bin.resolve())
 
-                # Removing submodule release falls back to legacy.
-                sub_bin.unlink()
+                # Removing release falls back to debug.
+                rel_bin.unlink()
                 with mock.patch.object(
-                    toolchain, "CONCIR_SEARCH_DIRS", (sub_rel, sub_dbg, leg_rel)
+                    toolchain, "CONCVERIFY_SEARCH_DIRS", (rel_dir, dbg_dir)
                 ):
                     found = toolchain.find_concir_backend()
-                    self.assertEqual(found, leg_bin.resolve())
+                    self.assertEqual(found, dbg_bin.resolve())
             finally:
                 for k, v in saved.items():
                     if v is not None:

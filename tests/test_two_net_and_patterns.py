@@ -277,10 +277,12 @@ class PatternAndMilestoneOfflineTests(unittest.TestCase):
 
 
 class LiveTwoNetRefinementTests(unittest.TestCase):
+    """Retired legacy ReqIR two-net commands return explicit placeholders under unified concverify."""
+
     def setUp(self):
         self.binary = find_concir_backend()
         if self.binary is None:
-            self.skipTest("concir-backend binary not found")
+            self.skipTest("concverify binary not found")
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         self.client = ConcirClient(self.binary, workdir=self.root / "calls", timeout=60.0)
@@ -288,122 +290,26 @@ class LiveTwoNetRefinementTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_client_check_req_and_verify_design(self):
+    def test_retired_two_net_commands_return_explicit_placeholder(self):
         req_ir = _pc_req_ir()
-        res_ok = self.client.check_req(req_ir)
-        self.assertEqual(res_ok.status, "pass", res_ok)
+        res_req = self.client.check_req(req_ir)
+        self.assertEqual((res_req.kind, res_req.status), ("semantic", "unsupported"))
+        self.assertTrue((res_req.payload or {}).get("retired"))
 
-        bad_req = _pc_req_ir()
-        bad_req["milestones"].append({"name": "dead_ms", "description": "unused", "req": ["R1"]})
-        res_bad = self.client.check_req(bad_req)
-        self.assertEqual(res_bad.status, "fail", res_bad)
-        self.assertIn("dead_ms", (res_bad.payload or {}).get("missing_milestones", []))
-
-        vd_ok = self.client.verify_design(req_ir, _pc_scir_design())
-        self.assertEqual(vd_ok.status, "pass", vd_ok)
-
-        vd_wrong = self.client.verify_design(req_ir, _pc_scir_design(wrong_order=True))
-        self.assertEqual(vd_wrong.status, "fail", vd_wrong)
-        self.assertFalse((vd_wrong.payload or {})["checks"]["weak_simulation"])
-
-        vd_miss = self.client.verify_design(req_ir, _pc_scir_design(include_consumed_ms=False))
-        self.assertEqual(vd_miss.status, "fail", vd_miss)
-        self.assertIn("item_consumed", (vd_miss.payload or {}).get("missing_milestones", []))
-
-    def test_stage0_checks_req_ir_via_client(self):
-        vctx = {
-            "entities": {
-                "roles": ["producer", "consumer"],
-                "resources": ["mtx", "cv", "items"],
-                "milestones": ["item_produced", "item_consumed"],
-            },
-            "clauses": [
-                {"id": "R1", "verifiable": True},
-                {"id": "R2", "verifiable": True},
-            ],
-        }
-        sanity = validate_contract_sanity(
-            _pc_contract(),
-            vctx,
-            client=self.client,
-        )
-        self.assertTrue(sanity.ok, sanity.as_dict())
-        req_ir_path = self.root / "req_ir.json"
-        req_ir_path.write_text(json.dumps(_pc_req_ir()), encoding="utf-8")
-        req_res = self.client.check_req(
-            req_ir_path,
-            contract=None,
-            out_path=self.root / "req_check.json",
-        )
-        self.assertEqual((req_res.payload or {}).get("outcome"), "pass", req_res.payload)
-        self.assertTrue(req_ir_path.is_file())
-
-    def test_e2e_loop_a_verify_design_feedback_and_manifest(self):
-        cir_prov = ScriptedProvider([
-            # Attempt 1: valid explore, but missing 'item_consumed' milestone -> caught by verify-design
-            {"text": json.dumps(_pc_scir_design(include_consumed_ms=False))},
-            # Attempt 2: both milestones present -> passes explore + verify-design
-            {"text": json.dumps(_pc_scir_design(include_consumed_ms=True))},
-        ])
-        hole_prov = ScriptedProvider([
-            {"text": json.dumps({"h_produce": "let _ = 1;", "h_consume": "let _ = 1;"})},
-        ])
-        res = run_e2e_pipeline(
-            requirements="- R1 [V]: Produce\n- R2 [V]: Consume\n",
-            contract={
-                "name": "basic-health",
-                "properties": [
-                    {"kind": "health", "id": "p_h", "checks": ["deadlock", "lost_wakeup", "data_race"], "req": ["R1", "R2"]},
-                ],
-                "preserved": [
-                    {"kind": "reachable", "description": "produced", "goal": {"kind": "milestone_reached", "milestone": "item_produced"}, "req": ["R1"]},
-                ],
-            },
-            client=self.client,
-            cir_provider=cir_prov,
-            hole_provider=hole_prov,
-            out_dir=self.root / "e2e",
-            static_verifier=CompositeStaticVerifier([AstHolePurityPlugin()]),
-            req_ir=_pc_req_ir(),
-            codegen_mode="mechanical",
-        )
-        # Note: attempt 1 fails milestone_reached contract resolve (`item_produced` present, not missing `item_consumed`, so health/preserved PASS on attempt 1 unless verify-design catches missing `item_consumed`!)
-        self.assertEqual(res.status, "verified", res.error)
-        self.assertEqual(len(res.cir_rounds), 2, f"expected Loop A retry on verify-design fail: {res.cir_rounds}")
-        self.assertEqual(res.cir_rounds[0]["result"], "design_refinement_fail")
-        self.assertEqual(res.cir_rounds[1]["result"], "accepted")
-        self.assertIsNotNone(res.req_net_check)
-        self.assertEqual(res.req_net_check["outcome"], "pass")
-        self.assertIsNotNone(res.design_refinement)
-        self.assertEqual(res.design_refinement["outcome"], "pass")
-        self.assertIn("req_net_check", res.manifest)
-        self.assertIn("design_refinement", res.manifest)
-
-    def test_cli_and_mcp_check_req_and_verify_design(self):
-        req_path = self.root / "req_ir.json"
-        design_path = self.root / "design.scir.json"
-        req_path.write_text(json.dumps(_pc_req_ir()), encoding="utf-8")
-        design_path.write_text(json.dumps(_pc_scir_design()), encoding="utf-8")
-
-        rc_req = cli_main(["--out", str(self.root / "cli"), "check-req", str(req_path)])
-        self.assertEqual(rc_req, 0)
-        rc_vd = cli_main([
-            "--out", str(self.root / "cli"),
-            "verify-design",
-            "--req", str(req_path),
-            "--design", str(design_path),
-        ])
-        self.assertEqual(rc_vd, 0)
+        res_vd = self.client.verify_design(req_ir, _pc_scir_design())
+        self.assertEqual((res_vd.kind, res_vd.status), ("semantic", "unsupported"))
+        self.assertTrue((res_vd.payload or {}).get("retired"))
 
         server = create_server(workdir=self.root / "mcp")
         resp1 = server.handle_message({
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": {"name": "concplan_check_req", "arguments": {"req_ir": _pc_req_ir()}},
+            "params": {"name": "concplan_check_req", "arguments": {"req_ir": req_ir}},
         })
         p1 = resp1["result"]["structuredContent"]
-        self.assertEqual(p1["outcome"], "pass", p1)
+        self.assertEqual(p1["status"], "unsupported")
+        self.assertTrue(p1["report"].get("retired"))
 
         resp2 = server.handle_message({
             "jsonrpc": "2.0",
@@ -411,9 +317,9 @@ class LiveTwoNetRefinementTests(unittest.TestCase):
             "method": "tools/call",
             "params": {
                 "name": "concplan_verify_design",
-                "arguments": {"req_ir": _pc_req_ir(), "program": _pc_scir_design()},
+                "arguments": {"req_ir": req_ir, "program": _pc_scir_design()},
             },
         })
         p2 = resp2["result"]["structuredContent"]
-        self.assertEqual(p2["outcome"], "pass", p2)
-        self.assertTrue(p2["checks"]["weak_simulation"])
+        self.assertEqual(p2["status"], "unsupported")
+        self.assertTrue(p2["report"].get("retired"))

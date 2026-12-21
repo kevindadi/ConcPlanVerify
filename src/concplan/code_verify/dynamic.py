@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.json_utils import sha256_bytes, sha256_text
-from ..core.toolchain import find_concir_backend, resolve_binary_path, resolve_exe_in_dir
+from ..core.toolchain import find_concverify, resolve_binary_path, resolve_exe_in_dir
 from .ast_purity import lint_filled
 from .holes import fn_holes_of, holes_of, type_holes_of
 
@@ -19,10 +19,14 @@ from .holes import fn_holes_of, holes_of, type_holes_of
 def _binary(explicit: Path | str | None = None) -> Path:
     if explicit:
         return resolve_binary_path(explicit)
-    found = find_concir_backend()
+    found = find_concverify()
     if found is not None:
         return found
-    raise FileNotFoundError("concir-backend not found (set CONCIR_BACKEND)")
+    raise FileNotFoundError("concverify binary not found (build backends/concverify or set CONCVERIFY_BIN)")
+
+
+def _is_concverify_bin(path: Path) -> bool:
+    return path.stem.lower().startswith("concverify")
 
 
 def _run(
@@ -67,14 +71,23 @@ def codegen(
 ) -> dict[str, Any]:
     if mode not in {"anchor", "mechanical"}:
         raise ValueError(f"codegen mode must be 'anchor' or 'mechanical', got {mode!r}")
+    bin_path = _binary(binary)
+    if mode == "mechanical" and _is_concverify_bin(bin_path):
+        raise NotImplementedError(
+            "mechanical codegen is retired in the unified concverify backend "
+            "(use mode='anchor'; placeholder retained pending Python workflow refactor)"
+        )
     out = Path(out_dir).expanduser().resolve()
     result = _run(
-        [str(_binary(binary)), "codegen", str(Path(program).resolve()), "--out", str(out), "--mode", mode],
+        [str(bin_path), "codegen", str(Path(program).resolve()), "--out", str(out), "--mode", mode],
         timeout=120.0,
     )
     if result.returncode != 0:
         raise RuntimeError(f"codegen failed: {result.stderr.strip() or result.stdout.strip()}")
-    return json.loads(result.stdout)
+    parsed = json.loads(result.stdout)
+    if isinstance(parsed, dict) and isinstance(parsed.get("codegen_map"), dict):
+        return parsed["codegen_map"]
+    return parsed
 
 
 def _git_rev(binary: Path) -> str:
@@ -226,7 +239,17 @@ def conform_all(
     def default_runner(program_path: Path, trace_path: Path) -> dict:
         if not trace_path.is_file():
             return {"status": "missing_trace", "detail": f"missing trace file: {trace_path}"}
-        argv = [str(_binary(binary)), "conform", str(program_path), str(trace_path)]
+        bin_path = _binary(binary)
+        if _is_concverify_bin(bin_path):
+            return {
+                "status": "unsupported",
+                "retired": True,
+                "detail": (
+                    "dynamic trace conformance (`conform`) is retired in the unified concverify backend "
+                    "(placeholder retained pending Python workflow refactor)"
+                ),
+            }
+        argv = [str(bin_path), "conform", str(program_path), str(trace_path)]
         if lenient_unlock:
             argv.append("--lenient-unlock")
         if attempt_events:

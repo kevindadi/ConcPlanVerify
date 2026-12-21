@@ -9,7 +9,7 @@ from typing import Any
 
 # Documented exit-code maps per command.
 CHECK_EXIT = {"valid": 0, "invalid": 4}
-SUPPORT_EXIT = {"supported": 0, "unsupported": 5, "invalid": 4}
+SUPPORT_EXIT = {"supported": 0, "unsupported": 5, "invalid": 4, "unknown": 3}
 EXPLORE_EXIT = {"pass": 0, "fail": 1, "unknown": 3, "invalid": 4, "unsupported": 5}
 LOWER_EXIT = {"pass": 0, "fail": 1, "unknown": 3, "invalid": 4, "unsupported": 5}
 SUMMARIZE_EXIT = {"pass": 0, "fail": 1, "unknown": 3, "invalid": 4, "unsupported": 5}
@@ -150,8 +150,268 @@ def _is_invalid_payload(payload: dict[str, Any]) -> bool:
     return payload.get("valid") is False or "diagnostics" in payload or "error" in payload
 
 
+_CONCVERIFY_VERDICTS = frozenset({"PASS", "FAIL", "UNKNOWN", "INVALID", "UNSUPPORTED", "ERROR"})
+
+
+def _extract_refinement_violations(raw: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, bool]]:
+    """Translate ``concverify verify-refinement`` facts/simulation into violation records."""
+    violations: list[dict[str, Any]] = []
+    checks: dict[str, bool] = {}
+    facts = raw.get("facts") if isinstance(raw.get("facts"), dict) else {}
+
+    o1_list = facts.get("o1_purity") or []
+    o1_ok = True
+    for item in o1_list:
+        if isinstance(item, dict) and not item.get("pure", True):
+            o1_ok = False
+            violations.append(
+                {
+                    "obligation": "O1_purity",
+                    "kind": "sync_in_hole",
+                    "hole_id": item.get("hole_id"),
+                    "message": (
+                        f"impure synchronization operations in hole '{item.get('hole_id')}': "
+                        f"{', '.join(str(x) for x in (item.get('offending_ops') or []))}"
+                    ),
+                }
+            )
+    if o1_list:
+        checks["o1_purity"] = o1_ok
+
+    o3_list = facts.get("o3_data_guards") or []
+    o3_ok = True
+    for item in o3_list:
+        if not isinstance(item, dict):
+            continue
+        req = item.get("required_lock")
+        held = item.get("definitely_held_locks") or []
+        if req and req not in held:
+            o3_ok = False
+            violations.append(
+                {
+                    "obligation": "O3_data_guard",
+                    "kind": "unguarded_shared_access",
+                    "message": (
+                        f"function '{item.get('function')}' accesses '{item.get('target')}' "
+                        f"without definitely holding required lock '{req}' (held={held})"
+                    ),
+                }
+            )
+    if o3_list:
+        checks["o3_data_guards"] = o3_ok
+
+    for item in facts.get("lock_across_await") or []:
+        if isinstance(item, dict):
+            violations.append(
+                {
+                    "obligation": "O2_refinement",
+                    "kind": "lock_across_await",
+                    "message": f"lock '{item.get('lock')}' held across await in '{item.get('function')}'",
+                }
+            )
+    for item in facts.get("toctou_splits") or []:
+        if isinstance(item, dict):
+            violations.append(
+                {
+                    "obligation": "O2_refinement",
+                    "kind": "toctou_split",
+                    "message": f"TOCTOU lock split on '{item.get('lock')}' in '{item.get('function')}'",
+                }
+            )
+    sb = facts.get("soundness_boundary") if isinstance(facts.get("soundness_boundary"), dict) else {}
+    for item in sb.get("unmodeled_ops") or []:
+        if isinstance(item, dict):
+            reason = str(item.get("reason") or "")
+            if reason.startswith("unresolved_anchor_protocol:"):
+                hid = reason.split(":", 1)[1].strip().strip('"')
+                span_obj = item.get("span") if isinstance(item.get("span"), dict) else None
+                rust_span = (
+                    f"{span_obj.get('file')}:{span_obj.get('line', 1)}:{span_obj.get('col', 1)}"
+                    if span_obj and span_obj.get("file")
+                    else None
+                )
+                violations.append(
+                    {
+                        "obligation": "O2_refinement",
+                        "kind": "missing_anchor_protocol",
+                        "hole_id": hid or None,
+                        "rust_span": rust_span,
+                        "message": f"anchor hole '{hid}' omitted required protocol synchronization operations",
+                    }
+                )
+
+    sim = raw.get("simulation") if isinstance(raw.get("simulation"), dict) else None
+    if sim is not None:
+        simulated = bool(sim.get("simulated"))
+        lock_divs = sim.get("lock_divergences") or []
+        deadlocks = sim.get("deadlocked_impl_states") or []
+        spec_dl = bool(sim.get("spec_has_deadlock"))
+        checks["stuttering_simulation"] = simulated
+        checks["no_lock_divergence"] = len(lock_divs) == 0
+        checks["deadlock_preservation"] = len(deadlocks) == 0 or spec_dl
+        if not simulated:
+            violations.append(
+                {
+                    "obligation": "O2_refinement",
+                    "kind": "stuttering_simulation_failed",
+                    "message": str(sim.get("detail") or "implementation is not weakly simulated by specification"),
+                    "witness_trace": list(sim.get("witness") or sim.get("counterexample") or []),
+                }
+            )
+        for div in lock_divs:
+            violations.append(
+                {
+                    "obligation": "O2_refinement",
+                    "kind": "lock_divergence",
+                    "message": f"lock divergence between implementation and specification: {div}",
+                }
+            )
+        if deadlocks and not spec_dl:
+            violations.append(
+                {
+                    "obligation": "O2_refinement",
+                    "kind": "impl_only_deadlock",
+                    "message": f"implementation has {len(deadlocks)} deadlocked state(s) not present in specification",
+                }
+            )
+
+    proto = raw.get("protocol") if isinstance(raw.get("protocol"), dict) else None
+    if proto is not None and str(proto.get("outcome") or "").upper() != "PASS":
+        for diag in proto.get("diagnostics") or []:
+            if isinstance(diag, dict):
+                violations.append(
+                    {
+                        "obligation": "O2_refinement",
+                        "kind": str(diag.get("triage_category") or "protocol_violation"),
+                        "message": str(diag.get("message") or "implementation protocol check failed"),
+                    }
+                )
+
+    return violations, checks
+
+
+def _unwrap_concverify_payload(
+    command: str,
+    payload: dict[str, Any],
+    exit_code: int | None,
+) -> dict[str, Any]:
+    """Normalize a unified ``concverify`` ``{verdict, complete, ...}`` JSON envelope."""
+    verdict = payload.get("verdict")
+    if not isinstance(verdict, str) or verdict not in _CONCVERIFY_VERDICTS:
+        return payload
+
+    complete = bool(payload.get("complete", False))
+
+    if command == "check":
+        val = payload.get("validation")
+        if isinstance(val, dict):
+            return val
+        return {"valid": verdict == "PASS", "diagnostics": [], "reason": payload.get("reason")}
+
+    if command == "support":
+        if isinstance(payload.get("supported"), bool):
+            return payload
+        return {
+            "supported": verdict == "PASS",
+            "unsupported": list(payload.get("unsupported") or []),
+            "reason": payload.get("reason"),
+            "verdict": verdict,
+        }
+
+    if command == "lower":
+        out = dict(payload)
+        out.setdefault("outcome", verdict)
+        return out
+
+    if command == "summarize":
+        summary = payload.get("summary")
+        if isinstance(summary, dict):
+            return summary
+        return {"outcome": verdict, "valid": False if verdict == "INVALID" else None, **payload}
+
+    if command == "validate-contract":
+        val = payload.get("validation")
+        if isinstance(val, dict):
+            return val
+        return payload
+
+    if command == "explain-contract":
+        exp = payload.get("explanation")
+        if isinstance(exp, dict):
+            return exp
+        if verdict == "INVALID":
+            return {"valid": False, "error": payload.get("error") or payload.get("reason") or "invalid contract"}
+        return payload
+
+    if command == "explore":
+        proto = payload.get("protocol")
+        if isinstance(proto, dict):
+            out = dict(proto)
+            if payload.get("domain"):
+                out["domain"] = payload["domain"]
+            if payload.get("reason") and not out.get("reason"):
+                out["reason"] = payload["reason"]
+            return out
+        return {
+            "outcome": verdict,
+            "complete": complete,
+            "properties": [],
+            "diagnostics": [],
+            "reason": payload.get("reason"),
+        }
+
+    if command == "repair":
+        rep = payload.get("repair")
+        if isinstance(rep, dict):
+            out = dict(rep)
+            if payload.get("program") is not None and "accepted_program" not in out:
+                out["accepted_program"] = payload["program"]
+            return out
+        fallback_outcome = {
+            "PASS": "repaired",
+            "FAIL": "no_acceptable_candidate",
+            "UNKNOWN": "analysis_unknown",
+            "INVALID": "invalid",
+            "UNSUPPORTED": "unsupported",
+        }.get(verdict, "analysis_unknown")
+        out = {
+            "outcome": fallback_outcome,
+            "candidates_tried": 0,
+            "rounds": [],
+            "reason": payload.get("reason"),
+        }
+        if payload.get("program") is not None:
+            out["accepted_program"] = payload["program"]
+        return out
+
+    if command == "verify-refinement":
+        violations, checks = _extract_refinement_violations(payload)
+        sim = payload.get("simulation") if isinstance(payload.get("simulation"), dict) else {}
+        out: dict[str, Any] = {
+            "outcome": verdict,
+            "complete": complete,
+            "checks": checks,
+            "violations": violations,
+            "simulation": payload.get("simulation"),
+            "protocol": payload.get("protocol"),
+            "facts": payload.get("facts"),
+            "reason": payload.get("reason"),
+            "message": payload.get("reason"),
+            "spec_states": sim.get("spec_states"),
+            "impl_states": sim.get("impl_states"),
+            "relation": "stuttering_simulation" if sim else None,
+        }
+        if exit_code == 4:
+            out["valid"] = False
+        return out
+
+    return payload
+
+
 def _classify(result: ConcirResult) -> ConcirResult:
     """Map a parsed payload + exit code to the documented semantic outcome."""
+    if isinstance(result.payload, dict):
+        result.payload = _unwrap_concverify_payload(result.command, result.payload, result.exit_code)
     payload = result.payload or {}
     command = result.command
     exit_code = result.exit_code
@@ -166,7 +426,12 @@ def _classify(result: ConcirResult) -> ConcirResult:
         supported = payload.get("supported")
         if not isinstance(supported, bool):
             return _protocol(result, "support payload has no boolean 'supported'")
-        status = "supported" if supported else "unsupported"
+        if not supported and exit_code == 4:
+            status = "invalid"
+        elif not supported and exit_code == 3:
+            status = "unknown"
+        else:
+            status = "supported" if supported else "unsupported"
         expected = SUPPORT_EXIT[status]
     elif command in _OUTCOME_COMMANDS:
         exit_map = _OUTCOME_COMMANDS[command]

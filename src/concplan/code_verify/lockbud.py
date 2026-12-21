@@ -29,7 +29,7 @@ def classify_lockbud(text: str) -> dict[str, Any]:
 
 
 class LockbudPlugin:
-    """Optional static deadlock detector wrapping ``backends/third_party/lockbud``."""
+    """Optional external static deadlock detector (configured via ``CONCIR_LOCKBUD`` / ``LOCKBUD_BIN``)."""
 
     name = "lockbud"
 
@@ -65,7 +65,7 @@ class LockbudPlugin:
                 status="unknown",
                 plugin=self.name,
                 checks={"lockbud_available": False},
-                error="lockbud binary not found (set CONCIR_LOCKBUD or build backends/third_party/lockbud)",
+                error="lockbud binary not found (set CONCIR_LOCKBUD or LOCKBUD_BIN)",
             )
 
         filled = Path(filled_dir).expanduser().resolve()

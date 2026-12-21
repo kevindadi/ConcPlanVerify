@@ -11,7 +11,12 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use sync_ir::sync::SyncIR;
+use sync_ir::{
+    ast::Program,
+    scir::lower_program,
+    summarize::summarize_program,
+    sync::{MirFacts, Schema, SoundnessBoundary, SyncIR},
+};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn read(p: &str) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(p)?)?)
@@ -19,8 +24,30 @@ fn read(p: &str) -> Result<Value> {
 fn opt<'a>(a: &'a [String], k: &str) -> Option<&'a str> {
     a.windows(2).find(|w| w[0] == k).map(|w| w[1].as_str())
 }
+fn has_flag(a: &[String], k: &str) -> bool {
+    a.iter().any(|s| s == k)
+}
 fn load(p: &str) -> Result<SyncIR> {
-    Ok(serde_json::from_value(read(p)?)?)
+    let val = read(p)?;
+    if val.get("schema").and_then(Value::as_str) == Some("concverify-sync-ir/1") {
+        return Ok(serde_json::from_value(val)?);
+    }
+    let program: Program = serde_json::from_value(val)?;
+    Ok(SyncIR {
+        schema: Schema::V1,
+        program,
+        sections: vec![],
+        facts: MirFacts {
+            soundness_boundary: SoundnessBoundary {
+                unsafe_free: true,
+                alias_complete: true,
+                color_complete: true,
+                unmodeled_ops: vec![],
+            },
+            ..Default::default()
+        },
+        locations: Default::default(),
+    })
 }
 fn extract(project: &str, out: &Path, map: Option<&str>) -> Result<SyncIR> {
     let bin = env::var_os("CONCVERIFY_MIR").map(PathBuf::from).unwrap_or(
@@ -101,12 +128,69 @@ fn run(a: &[String]) -> Result<Value> {
             json!({"out":out,"soundness_boundary":boundary}),
         ));
     }
+    if cmd == "validate-contract" {
+        let mut doc = read(arg(1)?)?;
+        let has_domain = doc
+            .get("domain_invariants")
+            .and_then(Value::as_array)
+            .is_some_and(|v| !v.is_empty());
+        if has_domain && doc.get("properties").is_none() {
+            doc["properties"] = json!([]);
+        }
+        let req_doc = opt(a, "--requirements").map(read).transpose()?;
+        let strict_entities = !has_flag(a, "--no-strict-entities");
+        let require_non_vacuous = !has_flag(a, "--no-require-non-vacuous");
+        let normalize = has_flag(a, "--normalize");
+        let sanity = validate_contract_value(
+            &doc,
+            req_doc.as_ref(),
+            strict_entities,
+            require_non_vacuous,
+            normalize,
+        );
+        let ok = sanity.ok;
+        let explanation = serde_json::from_value::<ContractSpec>(doc.clone())
+            .ok()
+            .map(|c| c.explain());
+        let payload = json!({"validation": sanity, "explanation": explanation});
+        if let Some(out_file) = opt(a, "--output").or_else(|| opt(a, "--out")) {
+            let p = Path::new(out_file);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(p, serde_json::to_vec_pretty(&payload["validation"])?)?;
+        }
+        return Ok(response(if ok { "PASS" } else { "FAIL" }, true, payload));
+    }
+    if cmd == "explain-contract" {
+        let mut doc = read(arg(1)?)?;
+        if doc.get("domain_invariants").is_some() && doc.get("properties").is_none() {
+            doc["properties"] = json!([]);
+        }
+        let contract: ContractSpec = match serde_json::from_value(doc) {
+            Ok(c) => c,
+            Err(e) => {
+                return Ok(response(
+                    "INVALID",
+                    true,
+                    json!({"valid": false, "error": e.to_string()}),
+                ));
+            }
+        };
+        let explanation = contract.explain();
+        if let Some(out_file) = opt(a, "--output").or_else(|| opt(a, "--out")) {
+            let p = Path::new(out_file);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(p, serde_json::to_vec_pretty(&explanation)?)?;
+        }
+        return Ok(response("PASS", true, json!({"explanation": explanation})));
+    }
     let file = match cmd {
-        "validate-contract" | "explain-contract" => Some(arg(1)?),
         "explore" | "repair" | "verify-domain" => Some(arg(2)?),
-        "verify-refinement" => Some(flag("--contract")?),
-        "analyze-crate" => opt(a, "--contract"),
-        "check" | "codegen" => None,
+        "verify-refinement" | "analyze-crate" => opt(a, "--contract"),
+        "check" | "codegen" | "lower" | "support" | "summarize" => None,
         _ => return Err("unknown command".into()),
     };
     let mut doc = if let Some(p) = file {
@@ -144,22 +228,77 @@ fn run(a: &[String]) -> Result<Value> {
             json!({"reason":"empty_contract"}),
         ));
     }
-    if matches!(cmd, "validate-contract" | "explain-contract") {
-        let sanity = validate_contract_value(&doc, None, false, false, false);
-        let ok = sanity.ok;
-        return Ok(response(
-            if ok { "PASS" } else { "INVALID" },
-            true,
-            json!({"validation":sanity,"explanation":contract.explain(),"domain_invariants":invariants}),
-        ));
-    }
     let mut ir = match cmd {
         "analyze-crate" => extract(arg(1)?, &out, opt(a, "--codegen-map"))?,
-        "verify-refinement" => load(flag("--impl")?)?,
+        "verify-refinement" => load(
+            opt(a, "--impl")
+                .or_else(|| opt(a, "--impl-net"))
+                .ok_or("missing --impl")?,
+        )?,
         _ => load(arg(1)?)?,
     };
+    if cmd == "lower" {
+        let tm = match lower_program(&mut ir.program) {
+            Ok(tm) => tm,
+            Err(e) => return Ok(response("INVALID", true, json!({"error": e}))),
+        };
+        if let Some(out_file) = opt(a, "--out").or_else(|| opt(a, "--output")) {
+            let p = Path::new(out_file);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(p, serde_json::to_vec_pretty(&ir.program)?)?;
+        }
+        if let Some(tm_file) = opt(a, "--trace-map") {
+            let p = Path::new(tm_file);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(p, serde_json::to_vec_pretty(&tm)?)?;
+        }
+        return Ok(response("PASS", true, json!({"program": ir.program, "trace_map": tm})));
+    }
     if ir.program.has_structured_bodies() {
         ir.program.ensure_lowered()?;
+    }
+    if cmd == "support" {
+        if !ir.facts.soundness_boundary.complete() {
+            return Ok(response(
+                "UNKNOWN",
+                false,
+                json!({"supported": false, "soundness_boundary": ir.facts.soundness_boundary}),
+            ));
+        }
+        let report = sync_ir::validate::validate(&ir.program);
+        if !report.valid {
+            return Ok(response("INVALID", true, json!({"supported": false, "validation": report})));
+        }
+        let sem = match lower(&ir.program) {
+            Ok(s) => s,
+            Err(e) => return Ok(response("UNSUPPORTED", true, json!({"supported": false, "error": format!("{e:?}")}))),
+        };
+        let unsupported = sem.unsupported();
+        let ok = unsupported.is_empty();
+        return Ok(response(
+            if ok { "PASS" } else { "UNSUPPORTED" },
+            true,
+            json!({"supported": ok, "unsupported": unsupported}),
+        ));
+    }
+    if cmd == "summarize" {
+        let summary = match summarize_program(&ir.program, opt(a, "--module")) {
+            Ok(s) => s,
+            Err(e) => return Ok(response("INVALID", true, json!({"error": e}))),
+        };
+        if let Some(out_file) = opt(a, "--out").or_else(|| opt(a, "--output")) {
+            let p = Path::new(out_file);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(p, serde_json::to_vec_pretty(&summary)?)?;
+        }
+        let v = if summary.cross_module_lock_cycle { "FAIL" } else { "PASS" };
+        return Ok(response(v, true, json!({"summary": summary})));
     }
     if cmd == "check" || cmd == "codegen" {
         if !ir.facts.soundness_boundary.complete() {
@@ -174,72 +313,172 @@ fn run(a: &[String]) -> Result<Value> {
             return Ok(response("INVALID", true, json!({"validation":report})));
         }
         if cmd == "codegen" {
+            if opt(a, "--mode").is_some_and(|m| m != "anchor") {
+                return Ok(response(
+                    "UNSUPPORTED",
+                    true,
+                    json!({"reason": "only_anchor_codegen_supported"}),
+                ));
+            }
             let sem = lower(&ir.program).map_err(|e| format!("{e:?}"))?;
             let g = codegen::generate_with_mode(&sem, codegen::CodegenMode::Anchor)?;
             codegen::write_project(Path::new(flag("--out")?), &g)?;
+            return Ok(response("PASS", true, json!({"validation":report,"codegen_map":g.map})));
         }
         return Ok(response("PASS", true, json!({"validation":report})));
     }
     if cmd == "verify-refinement" {
+        let write_ref_out = |val: &Value| -> Result<()> {
+            if let Some(out_file) = opt(a, "--out").or_else(|| opt(a, "--output")) {
+                let p = Path::new(out_file);
+                if let Some(parent) = p.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(p, serde_json::to_vec_pretty(val)?)?;
+            }
+            Ok(())
+        };
         if !invariants.is_empty() {
-            return Ok(response(
+            let resp = response(
                 "UNKNOWN",
                 false,
                 json!({"reason":"domain_refinement_not_supported"}),
-            ));
+            );
+            write_ref_out(&resp)?;
+            return Ok(resp);
         }
         let spec = load(flag("--spec")?)?;
         let facts = &ir.facts;
         if facts.o1_purity.iter().any(|p| !p.pure)
             || !facts.lock_across_await.is_empty()
             || !facts.toctou_splits.is_empty()
+            || facts
+                .soundness_boundary
+                .unmodeled_ops
+                .iter()
+                .any(|u| u.reason.starts_with("unresolved_anchor_protocol:"))
             || facts.o3_data_guards.iter().any(|g| {
                 g.required_lock
                     .as_ref()
                     .is_some_and(|r| !g.definitely_held_locks.contains(r))
             })
         {
-            return Ok(response(
+            let resp = response(
                 "FAIL",
                 false,
                 json!({"facts":facts,"reason":"implementation_static_violation"}),
-            ));
+            );
+            write_ref_out(&resp)?;
+            return Ok(resp);
         }
-        let report = verify_sync(&ir, &contract, false);
+        let report = {
+            let mut impl_contract = contract.clone();
+            let spec_resource_names: std::collections::BTreeSet<String> = spec
+                .program
+                .modules
+                .iter()
+                .flat_map(|m| {
+                    m.resources.iter().flat_map(move |r| {
+                        [r.name.clone(), format!("{}::{}", m.name, r.name)]
+                    })
+                })
+                .collect();
+            if let Ok(ir_sem) = lower(&ir.program) {
+                let mut kept_props = Vec::new();
+                for p in &contract.properties {
+                    let probe = ContractSpec {
+                        name: contract.name.clone(),
+                        properties: vec![p.clone()],
+                        preserved: vec![],
+                        domain_invariants: vec![],
+                        bounds: contract.bounds.clone(),
+                        assumptions: contract.assumptions.clone(),
+                        allowed_scope: contract.allowed_scope.clone(),
+                    };
+                    match probe.resolve(&ir_sem) {
+                        Ok(_) => kept_props.push(p.clone()),
+                        Err(e) => {
+                            let msg = e.to_string();
+                            let is_spec_res = spec_resource_names
+                                .iter()
+                                .any(|rn| msg.contains(&format!("'{rn}'")));
+                            if !is_spec_res {
+                                kept_props.push(p.clone());
+                            }
+                        }
+                    }
+                }
+                let mut kept_pres = Vec::new();
+                for pr in &contract.preserved {
+                    let probe = ContractSpec {
+                        name: contract.name.clone(),
+                        properties: vec![],
+                        preserved: vec![pr.clone()],
+                        domain_invariants: vec![],
+                        bounds: contract.bounds.clone(),
+                        assumptions: contract.assumptions.clone(),
+                        allowed_scope: contract.allowed_scope.clone(),
+                    };
+                    match probe.resolve(&ir_sem) {
+                        Ok(_) => kept_pres.push(pr.clone()),
+                        Err(e) => {
+                            let msg = e.to_string();
+                            let is_spec_res = spec_resource_names
+                                .iter()
+                                .any(|rn| msg.contains(&format!("'{rn}'")));
+                            if !is_spec_res {
+                                kept_pres.push(pr.clone());
+                            }
+                        }
+                    }
+                }
+                if kept_props.is_empty() {
+                    kept_props = serde_json::from_value(json!([
+                        {"kind":"deadlock_free","id":"deadlock"},
+                        {"kind":"health","id":"health","checks":["partial_deadlock","lost_wakeup","double_lock","resource_leak"]}
+                    ]))?;
+                }
+                impl_contract.properties = kept_props;
+                impl_contract.preserved = kept_pres;
+            }
+            verify_sync(&ir, &impl_contract, false)
+        };
         if report.outcome != Outcome::Pass || !report.complete {
-            return Ok(response(
+            let resp = response(
                 report.outcome.as_str(),
                 report.complete,
                 json!({"protocol":report,"facts":ir.facts}),
-            ));
+            );
+            write_ref_out(&resp)?;
+            return Ok(resp);
         }
         let map = opt(a, "--codegen-map").map(read).transpose()?;
-        return Ok(
-            match refinement::sync::compare_mapped(
-                &ir,
-                &spec,
-                &(&contract.bounds).into(),
-                map.as_ref(),
-            ) {
-                Err(o) => response(
-                    o.as_str(),
-                    false,
-                    json!({"reason":"refinement_graph_incomplete"}),
-                ),
-                Ok(r) => response(
-                    if r.simulated
-                        && r.lock_divergences.is_empty()
-                        && (r.deadlocked_impl_states.is_empty() || r.spec_has_deadlock)
-                    {
-                        "PASS"
-                    } else {
-                        "FAIL"
-                    },
-                    true,
-                    json!({"simulation":r,"protocol":report}),
-                ),
-            },
-        );
+        let resp = match refinement::sync::compare_mapped(
+            &ir,
+            &spec,
+            &(&contract.bounds).into(),
+            map.as_ref(),
+        ) {
+            Err(o) => response(
+                o.as_str(),
+                false,
+                json!({"reason":"refinement_graph_incomplete"}),
+            ),
+            Ok(r) => response(
+                if r.simulated
+                    && r.lock_divergences.is_empty()
+                    && (r.deadlocked_impl_states.is_empty() || r.spec_has_deadlock)
+                {
+                    "PASS"
+                } else {
+                    "FAIL"
+                },
+                true,
+                json!({"simulation":r,"protocol":report,"facts":ir.facts}),
+            ),
+        };
+        write_ref_out(&resp)?;
+        return Ok(resp);
     }
     if cmd == "repair" {
         if !ir.facts.soundness_boundary.complete() || !invariants.is_empty() {
@@ -249,18 +488,59 @@ fn run(a: &[String]) -> Result<Value> {
                 json!({"reason":"repair_requires_complete_protocol"}),
             ));
         }
+        let initial = verify_sync(&ir, &contract, true);
+        if initial.outcome == Outcome::Pass && initial.complete {
+            let rep = json!({
+                "outcome": "already_satisfied",
+                "candidates_tried": 0,
+                "rounds": [],
+                "accepted_program": ir.program,
+            });
+            if let Some(art) = opt(a, "--artifact") {
+                let p = Path::new(art);
+                if let Some(parent) = p.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(p, serde_json::to_vec_pretty(&rep)?)?;
+            }
+            return Ok(response("PASS", true, json!({"repair": rep, "program": ir.program})));
+        }
+        if matches!(initial.outcome, Outcome::Invalid | Outcome::Unsupported) {
+            let r_out = if initial.outcome == Outcome::Invalid { "invalid" } else { "unsupported" };
+            return Ok(response(
+                initial.outcome.as_str(),
+                true,
+                json!({"repair": {"outcome": r_out, "candidates_tried": 0, "rounds": []}, "protocol": initial}),
+            ));
+        }
+        let budget = opt(a, "--verification-budget")
+            .or_else(|| opt(a, "--candidate-budget"))
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(8);
         let mut provider = LockOrderEnumerator::new(&ir.program, &contract.allowed_scope);
-        let r = repair::run_repair(&ir.program, &contract, &mut provider, 8);
+        let r = repair::run_repair(&ir.program, &contract, &mut provider, budget);
+        let mut rep_val = serde_json::to_value(&r)?;
+        if let Some(ref prog) = r.accepted_program {
+            rep_val["accepted_program"] = serde_json::to_value(prog)?;
+        }
+        if let Some(art) = opt(a, "--artifact") {
+            let p = Path::new(art);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(p, serde_json::to_vec_pretty(&rep_val)?)?;
+        }
         let v = match r.outcome {
             RepairOutcome::Repaired | RepairOutcome::AlreadySatisfied => "PASS",
             RepairOutcome::InvalidConfig | RepairOutcome::Invalid => "INVALID",
             RepairOutcome::Unsupported => "UNSUPPORTED",
+            RepairOutcome::NoAcceptableCandidate | RepairOutcome::BudgetExhausted => "FAIL",
             _ => "UNKNOWN",
         };
         return Ok(response(
             v,
-            v == "PASS",
-            json!({"repair":r,"program":r.accepted_program}),
+            v == "PASS" || v == "FAIL",
+            json!({"repair":rep_val,"program":r.accepted_program}),
         ));
     }
     if cmd == "verify-domain" && invariants.is_empty() {

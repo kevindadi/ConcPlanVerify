@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -227,7 +228,7 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
 
     def unified(args: dict[str, Any], *, domain: bool) -> dict[str, Any]:
         directory = ws.new_call_dir("concverify")
-        client = ConcverifyClient(timeout=ws.timeout)
+        client = ConcverifyClient(binary=ws.concir_binary, timeout=ws.timeout)
         solver = args.get("solver", "auto")
         contract = None
         if "contract" in args:

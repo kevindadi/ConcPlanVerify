@@ -49,9 +49,9 @@ class McpWorkspace:
         found = find_concir_backend(self.concir_binary)
         if found is None:
             raise FileNotFoundError(
-                "concir-backend binary not found. Build it with "
-                "`cargo build --release --manifest-path backends/concir/Cargo.toml --bin concir-backend` "
-                "or set CONCIR_BACKEND."
+                "concverify binary not found. Build it with "
+                "`cargo build --release --manifest-path backends/concverify/Cargo.toml --bin concverify` "
+                "or set CONCVERIFY_BIN."
             )
         return found
 

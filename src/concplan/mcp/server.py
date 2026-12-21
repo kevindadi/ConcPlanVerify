@@ -231,12 +231,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--binary",
         default=None,
-        help="Path to concir-backend binary (overrides CONCIR_BACKEND)",
+        help="Path to concverify binary (overrides CONCVERIFY_BIN / CONCIR_BACKEND)",
     )
     parser.add_argument(
         "--spn-binary",
         default=None,
-        help="Path to spn binary (overrides CONCIR_SPN)",
+        help="Path to concverify-mir binary (overrides CONCVERIFY_MIR / CONCIR_SPN)",
     )
     parser.add_argument(
         "--lockbud-binary",

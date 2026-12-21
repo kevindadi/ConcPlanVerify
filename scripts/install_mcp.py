@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Deliver and register ConcPlanVerify as an MCP server (plus optional Agent Skill).
 
-Builds an exact, self-contained stdio MCP server configuration pointing to this
-checkout's Python runtime and formal Rust binaries (`concir-backend`, optional
-`spn`), optionally writes it to a target MCP host configuration file and installs
-`skills/concplan/SKILL.md`, and verifies the live JSON-RPC 2.0 stdio handshake.
+Builds a self-contained stdio MCP server configuration pointing to this checkout's
+Python runtime and unified formal Rust binaries (``concverify`` and optional
+``concverify-mir``), optionally writes it to a target MCP host configuration file
+and installs ``skills/concplan/SKILL.md``, and verifies the live JSON-RPC 2.0
+stdio handshake.
 
 Usage:
     # Print MCP JSON snippet & verify stdio handshake
@@ -47,21 +48,21 @@ def _preferred_python(explicit: str | None) -> str:
 
 
 def _discover_binaries(
-    concir_override: str | None,
-    spn_override: str | None,
+    concverify_override: str | None,
+    mir_override: str | None,
 ) -> tuple[Path | None, Path | None]:
     if str(SRC_DIR) not in sys.path:
         sys.path.insert(0, str(SRC_DIR))
-    from concplan.core.toolchain import find_concir_backend, find_spn
+    from concplan.core.toolchain import find_concverify, find_concverify_mir
 
-    return find_concir_backend(concir_override), find_spn(spn_override)
+    return find_concverify(concverify_override), find_concverify_mir(mir_override)
 
 
 def build_mcp_server_entry(
     *,
     python_exe: str,
-    concir_bin: Path | None,
-    spn_bin: Path | None,
+    concverify_bin: Path | None,
+    mir_bin: Path | None,
     workdir: str | None,
     timeout: float,
 ) -> dict[str, Any]:
@@ -71,18 +72,14 @@ def build_mcp_server_entry(
         "PYTHONPATH": str(SRC_DIR.resolve()),
         "PYTHONUTF8": "1",
     }
-    if str(SRC_DIR) not in sys.path:
-        sys.path.insert(0, str(SRC_DIR))
-    from concplan.core.toolchain import find_concverify, find_concverify_mir
-    for key, path in (("CONCVERIFY_BIN", find_concverify()), ("CONCVERIFY_MIR", find_concverify_mir())):
-        if path:
-            env[key] = str(path.resolve())
-    if concir_bin is not None:
-        args.extend(["--binary", str(concir_bin.resolve())])
-        env["CONCIR_BACKEND"] = str(concir_bin.resolve())
-    if spn_bin is not None:
-        args.extend(["--spn-binary", str(spn_bin.resolve())])
-        env["CONCIR_SPN"] = str(spn_bin.resolve())
+    if concverify_bin is not None:
+        resolved = str(concverify_bin.resolve())
+        args.extend(["--binary", resolved])
+        env["CONCVERIFY_BIN"] = resolved
+    if mir_bin is not None:
+        resolved_mir = str(mir_bin.resolve())
+        args.extend(["--spn-binary", resolved_mir])
+        env["CONCVERIFY_MIR"] = resolved_mir
     if workdir:
         args.extend(["--workdir", str(Path(workdir).expanduser().resolve())])
     return {
@@ -270,8 +267,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--server-name", default="concplan", help="MCP server key name (default: concplan).")
     p.add_argument("--config-path", help="Explicit path to a JSON or TOML MCP config file.")
     p.add_argument("--python", help="Explicit Python interpreter path to run concplan.mcp.")
-    p.add_argument("--binary", help="Explicit path to concir-backend binary.")
-    p.add_argument("--spn-binary", help="Explicit path to spn binary.")
+    p.add_argument("--binary", help="Explicit path to concverify binary.")
+    p.add_argument("--mir-binary", "--spn-binary", dest="mir_binary", help="Explicit path to concverify-mir binary.")
     p.add_argument("--workdir", help="Optional persistent MCP scratch workdir.")
     p.add_argument("--timeout", type=float, default=120.0, help="Backend subprocess timeout (default: 120s).")
     p.add_argument(
@@ -292,19 +289,19 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     python_exe = _preferred_python(args.python)
-    concir_bin, spn_bin = _discover_binaries(args.binary, args.spn_binary)
+    concverify_bin, mir_bin = _discover_binaries(args.binary, args.mir_binary)
 
-    if concir_bin is None:
+    if concverify_bin is None:
         print(
-            "[WARN] concir-backend binary was not found. Run `python scripts/setup_dev.py` first "
+            "[WARN] concverify binary was not found. Run `python scripts/setup_dev.py` first "
             "or pass `--binary <path>`.",
             file=sys.stderr,
         )
 
     entry = build_mcp_server_entry(
         python_exe=python_exe,
-        concir_bin=concir_bin,
-        spn_bin=spn_bin,
+        concverify_bin=concverify_bin,
+        mir_bin=mir_bin,
         workdir=args.workdir,
         timeout=args.timeout,
     )

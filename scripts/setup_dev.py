@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Developer environment bootstrapper for ConcPlanVerify.
 
-Initializes core Rust formal-backend submodules (`unipn`, `concir`, `spn`),
-builds `concir-backend` (required) and `spn` (optional MIR extractor),
+Builds the unified Rust formal-verification workspace under ``backends/concverify/``
+(``concverify`` on ``stable`` + optional ``concverify-mir`` on ``nightly-2026-11-25``),
 installs the zero-dependency Python package in editable mode, and runs a
 toolchain + MCP health check.
 
 Usage:
     python scripts/setup_dev.py
     python scripts/setup_dev.py --check-only
-    python scripts/setup_dev.py --skip-spn
+    python scripts/setup_dev.py --skip-mir
 """
 
 from __future__ import annotations
@@ -23,7 +23,8 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CORE_SUBMODULES = ("backends/unipn", "backends/concir", "backends/spn")
+CONCVERIFY_DIR = REPO_ROOT / "backends" / "concverify"
+MIR_TOOLCHAIN = "nightly-2026-11-25"
 
 
 def _banner(msg: str) -> None:
@@ -60,98 +61,65 @@ def _installed_rust_toolchains() -> set[str]:
     return names
 
 
-def _read_pinned_toolchain(crate_dir: Path) -> str | None:
-    tc_file = crate_dir / "rust-toolchain.toml"
-    if not tc_file.is_file():
-        return None
-    for line in tc_file.read_text(encoding="utf-8", errors="replace").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("channel"):
-            _, _, rhs = stripped.partition("=")
-            return rhs.strip().strip('"').strip("'")
-    return None
-
-
-def _sync_submodules(*, with_third_party: bool) -> None:
-    _banner("Syncing core Git submodules (unipn, concir, spn)")
-    if shutil.which("git") is None:
-        raise RuntimeError("git not found on PATH")
-    if with_third_party:
-        _run(["git", "submodule", "sync", "--recursive"])
-        _run(["git", "submodule", "update", "--init", "--recursive"])
-    else:
-        _run(["git", "submodule", "sync", "--", *CORE_SUBMODULES])
-        _run(["git", "submodule", "update", "--init", "--", *CORE_SUBMODULES])
-
-
 def _install_python_package(*, legacy_openai: bool) -> None:
     _banner("Installing Python package (editable mode)")
     target = ".[legacy-openai]" if legacy_openai else "."
     _run([sys.executable, "-m", "pip", "install", "-e", target])
 
 
-def _build_concir(*, offline: bool) -> None:
-    _banner("Building concir-backend (release)")
+def _build_concverify(*, offline: bool) -> None:
+    _banner("Building concverify (stable release)")
     if shutil.which("cargo") is None:
         raise RuntimeError("cargo not found on PATH; install Rust via https://rustup.rs")
-    concir_dir = REPO_ROOT / "backends" / "concir"
-    env = dict(os.environ)
-    if "RUSTUP_TOOLCHAIN" not in env:
-        pinned = _read_pinned_toolchain(concir_dir)
-        installed = _installed_rust_toolchains()
-        if pinned and installed and not any(tc.startswith(pinned) for tc in installed):
-            print(
-                f"    [info] Pinned toolchain '{pinned}' (optional Miri) not installed; "
-                "using RUSTUP_TOOLCHAIN=stable for concir-backend.",
-                flush=True,
-            )
-            env["RUSTUP_TOOLCHAIN"] = "stable"
+    manifest = CONCVERIFY_DIR / "Cargo.toml"
+    cmd = ["cargo", "+stable", "build", "--release", "--manifest-path", str(manifest), "--bin", "concverify"]
+    if offline:
+        cmd.append("--offline")
+    _run(cmd)
+
+
+def _build_concverify_mir(*, offline: bool, require_mir: bool) -> bool:
+    _banner(f"Building concverify-mir ({MIR_TOOLCHAIN} release)")
+    if shutil.which("cargo") is None:
+        if require_mir:
+            raise RuntimeError("cargo not found on PATH")
+        print("    [warn] cargo not found; skipping concverify-mir.", flush=True)
+        return False
+
+    installed = _installed_rust_toolchains()
+    if installed and not any(tc.startswith(MIR_TOOLCHAIN) for tc in installed):
+        msg = (
+            f"concverify-mir requires nightly toolchain '{MIR_TOOLCHAIN}' with rustc-dev, rust-src, llvm-tools-preview.\n"
+            f"    Install with: rustup toolchain install {MIR_TOOLCHAIN} "
+            "--component rustc-dev rust-src llvm-tools-preview"
+        )
+        if require_mir:
+            raise RuntimeError(msg)
+        print(f"    [warn] {msg}\n    Skipping optional concverify-mir build.", flush=True)
+        return False
+
+    manifest = CONCVERIFY_DIR / "Cargo.toml"
     cmd = [
         "cargo",
+        f"+{MIR_TOOLCHAIN}",
         "build",
         "--release",
         "--manifest-path",
-        str(concir_dir / "Cargo.toml"),
+        str(manifest),
+        "-p",
+        "mir-extractor",
         "--bin",
-        "concir-backend",
+        "concverify-mir",
     ]
-    if offline:
-        cmd.append("--offline")
-    _run(cmd, env=env)
-
-
-def _build_spn(*, offline: bool, require_spn: bool) -> bool:
-    _banner("Building spn MIR analyzer (optional O2 refinement backend)")
-    if shutil.which("cargo") is None:
-        if require_spn:
-            raise RuntimeError("cargo not found on PATH")
-        print("    [warn] cargo not found; skipping spn.", flush=True)
-        return False
-
-    spn_dir = REPO_ROOT / "backends" / "spn"
-    pinned = _read_pinned_toolchain(spn_dir)
-    installed = _installed_rust_toolchains()
-    if pinned and installed and not any(tc.startswith(pinned) for tc in installed):
-        msg = (
-            f"spn requires nightly toolchain '{pinned}' with rustc-dev & rust-src.\n"
-            f"    Install with: rustup toolchain install {pinned} "
-            "--component rustc-dev rust-src llvm-tools-preview"
-        )
-        if require_spn:
-            raise RuntimeError(msg)
-        print(f"    [warn] {msg}\n    Skipping optional spn build.", flush=True)
-        return False
-
-    cmd = ["cargo", "build", "--release", "--manifest-path", str(spn_dir / "Cargo.toml")]
     if offline:
         cmd.append("--offline")
     res = _run(cmd, check=False)
     if res.returncode != 0:
-        if require_spn:
-            raise RuntimeError(f"spn build failed (exit {res.returncode})")
+        if require_mir:
+            raise RuntimeError(f"concverify-mir build failed (exit {res.returncode})")
         print(
-            "    [warn] Optional spn build failed; ConcPlanVerify will still run model verification "
-            "and O1/O3 checks, while O2 MIR refinement stays unavailable until spn is built.",
+            "    [warn] Optional concverify-mir build failed; protocol checking, repair, and codegen remain available, "
+            "while MIR extraction and crate analysis require concverify-mir.",
             flush=True,
         )
         return False
@@ -165,33 +133,46 @@ def _health_check() -> int:
         sys.path.insert(0, src_dir)
 
     import concplan
-    from concplan.core.toolchain import find_concir_backend, find_lockbud, find_spn, find_concverify, find_concverify_mir
+    from concplan.core.toolchain import find_concverify, find_concverify_mir, find_lockbud
     from concplan.mcp.server import create_server
 
-    concir_bin = find_concir_backend()
-    spn_bin = find_spn()
+    concverify_bin = find_concverify()
+    mir_bin = find_concverify_mir()
     lockbud_bin = find_lockbud()
+    solver_env = os.environ.get("CONCVERIFY_SMT_SOLVER")
+    smt_solver = shutil.which(solver_env) if solver_env else (shutil.which("z3") or shutil.which("cvc5"))
     server = create_server()
     desc = server.describe()
 
-    concir_ok = False
-    if concir_bin is not None:
-        probe = subprocess.run([str(concir_bin), "schema"], capture_output=True, text=True, check=False)
-        concir_ok = probe.returncode == 0
+    concverify_ok = False
+    if concverify_bin is not None:
+        probe = subprocess.run(
+            [str(concverify_bin), "check"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        # Missing argument returns JSON {"verdict": "ERROR", ...} on stdout with exit code 2.
+        try:
+            parsed = json.loads(probe.stdout)
+            concverify_ok = isinstance(parsed, dict) and "verdict" in parsed
+        except json.JSONDecodeError:
+            concverify_ok = False
 
     report = {
         "concplan_version": concplan.__version__,
-        "concverify": str(find_concverify() or "") or None,
-        "concverify_mir": str(find_concverify_mir() or "") or None,
-        "smt_solver": os.environ.get("CONCVERIFY_SMT_SOLVER") or shutil.which("z3") or shutil.which("cvc5"),
         "python": sys.executable,
-        "concir_backend": {
-            "available": concir_bin is not None and concir_ok,
-            "path": str(concir_bin) if concir_bin else None,
+        "concverify": {
+            "available": concverify_bin is not None and concverify_ok,
+            "path": str(concverify_bin) if concverify_bin else None,
         },
-        "spn": {
-            "available": spn_bin is not None,
-            "path": str(spn_bin) if spn_bin else None,
+        "concverify_mir": {
+            "available": mir_bin is not None,
+            "path": str(mir_bin) if mir_bin else None,
+        },
+        "smt_solver": {
+            "available": smt_solver is not None,
+            "path": smt_solver,
         },
         "lockbud": {
             "available": lockbud_bin is not None,
@@ -207,13 +188,19 @@ def _health_check() -> int:
         "dotenv_present": (REPO_ROOT / ".env").is_file(),
     }
     print(json.dumps(report, indent=2))
-    if not report["concir_backend"]["available"]:
+    if not report["concverify"]["available"]:
         print(
-            "\n[ERROR] concir-backend is missing or failed smoke test. "
-            "Run without --skip-concir to build it.",
+            "\n[ERROR] concverify is missing or failed smoke test. "
+            "Run `python scripts/setup_dev.py` to build backends/concverify.",
             file=sys.stderr,
         )
         return 1
+    if not report["smt_solver"]["available"]:
+        print(
+            "\n[WARN] No SMT solver (z3 or cvc5) found on PATH. "
+            "Protocol model checking works without an SMT solver, while `verify-domain` requires z3 or cvc5.",
+            file=sys.stderr,
+        )
     print(
         "\nReady! Next steps:\n"
         "  - Run offline tests : python -B -X utf8 -m unittest discover -s tests -p \"test_*.py\"\n"
@@ -226,14 +213,11 @@ def _health_check() -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Bootstrap a local ConcPlanVerify development environment.")
     p.add_argument("--check-only", action="store_true", help="Skip install/build and only run health checks.")
-    p.add_argument("--skip-submodules", action="store_true", help="Do not run git submodule sync/update.")
-    p.add_argument("--with-third-party", action="store_true", help="Also initialize optional third_party submodules.")
     p.add_argument("--skip-python", action="store_true", help="Skip `pip install -e .`.")
     p.add_argument("--legacy-openai", action="store_true", help="Install optional legacy `openai` SDK extra.")
-    p.add_argument("--skip-concverify", action="store_true", help="Skip both unified Rust binaries.")
-    p.add_argument("--skip-concir", action="store_true", help="Skip building concir-backend.")
-    p.add_argument("--skip-spn", action="store_true", help="Skip building optional spn MIR analyzer.")
-    p.add_argument("--require-spn", action="store_true", help="Fail setup if optional spn build fails.")
+    p.add_argument("--skip-concverify", action="store_true", help="Skip building both unified Rust binaries.")
+    p.add_argument("--skip-mir", "--skip-spn", dest="skip_mir", action="store_true", help="Skip building optional concverify-mir.")
+    p.add_argument("--require-mir", "--require-spn", dest="require_mir", action="store_true", help="Fail setup if concverify-mir build fails.")
     p.add_argument("--offline", action="store_true", help="Pass --offline to cargo builds.")
     return p
 
@@ -241,27 +225,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if not args.check_only:
-        if not args.skip_submodules:
-            _sync_submodules(with_third_party=args.with_third_party)
         if not args.skip_python:
             _install_python_package(legacy_openai=args.legacy_openai)
-        if not args.skip_concir:
-            _build_concir(offline=args.offline)
         if not args.skip_concverify:
-            manifest = REPO_ROOT / "backends" / "concverify" / "Cargo.toml"
-            for channel, binary in (("stable", "concverify"), ("nightly-2026-11-25", "concverify-mir")):
-                cmd = ["cargo", f"+{channel}", "build", "--release", "--manifest-path", str(manifest), "--bin", binary]
-                if binary == "concverify-mir":
-                    if not any(tc.startswith(channel) for tc in _installed_rust_toolchains()):
-                        print(f"[WARN] Skipping MIR extraction. Install with rustup toolchain install {channel} "
-                              "--component rustc-dev,rust-src,llvm-tools-preview", file=sys.stderr)
-                        continue
-                    cmd.extend(["-p", "mir-extractor"])
-                if args.offline:
-                    cmd.append("--offline")
-                _run(cmd)
-        if not args.skip_spn:
-            _build_spn(offline=args.offline, require_spn=args.require_spn)
+            _build_concverify(offline=args.offline)
+            if not args.skip_mir:
+                _build_concverify_mir(offline=args.offline, require_mir=args.require_mir)
     return _health_check()
 
 

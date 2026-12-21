@@ -7,13 +7,14 @@ description: Design, formally verify, and implement concurrent Rust programs usi
 
 Use this skill together with the **`concplan`** MCP server (`concplan-mcp`).
 
-**Core principle:** You (the host coding agent) act as the reasoning and synthesis engine; `concplan-mcp` provides deterministic, zero-API-key formal verification (`UniPN` / `ConcIR` / `SPN`) and `#![forbid(unsafe_code)]` skeleton generation. Prefer the **16 deterministic MCP tools** directly rather than calling internal LLM wrapper tools (`concplan_plan` / `concplan_build_plan`), unless the user explicitly asks to invoke ConcPlanVerify's standalone LLM pipeline.
+**Core principle:** You (the host coding agent) act as the reasoning and synthesis engine; `concplan-mcp` provides deterministic, zero-API-key formal verification powered by the unified Rust workspace **`backends/concverify/`** (`concverify` + `concverify-mir` + optional Z3/cvc5 SMT solver) and `#![forbid(unsafe_code)]` skeleton generation. Prefer the deterministic MCP tools directly rather than calling internal LLM wrapper tools (`concplan_plan` / `concplan_build_plan`), unless the user explicitly asks to invoke ConcPlanVerify's standalone LLM pipeline.
 
 ## Step 0: Preflight Check
 
 1. Call `concplan_toolchain_status` first.
-   - `concir_backend.available` MUST be `true` to run contract validation, model checking, repair, and codegen.
-   - `spn.available` enables `O2` MIR stuttering refinement during code verification; if unavailable, note that `O1` + `O3` static checks still run while `O2` reports `unknown`.
+   - `concverify.available` MUST be `true` to run contract validation, model checking, repair, and codegen.
+   - `concverify_mir.available` enables MIR extraction (`concplan_analyze_crate` and `O2` MIR stuttering refinement during `concplan_verify_code`).
+   - `smt_solver.available` (Z3 or cvc5) enables `concplan_verify_domain` affine/domain invariant proofs.
 2. When you need schema or authoring guidance, read the bundled MCP resources on demand (`concplan://docs/refinement-spec`, `concplan://prompts/plan-intent-contract`, `concplan://prompts/scir-generation`, `concplan://prompts/anchor-rust-synthesis`, `concplan://prompts/hole-repair`).
 
 ## Phase 1: Verified Plan Mode (Design & Prove Before Writing Rust)
@@ -69,8 +70,10 @@ Never jump directly into writing concurrent Rust before proving the synchronizat
 | :--- | :--- |
 | Discovery | `concplan_toolchain_status`, `concplan_list_examples` |
 | Contract SSoT | `concplan_validate_contract` |
-| Model Verification & Repair | `concplan_lower_scir`, `concplan_check_model`, `concplan_summarize_modules`, `concplan_explore_model`, `concplan_repair_model`, `concplan_check_req`, `concplan_verify_design`, `concplan_export_cvn` |
+| Model Verification & Repair | `concplan_lower_scir`, `concplan_check_model`, `concplan_summarize_modules`, `concplan_explore_model`, `concplan_repair_model` |
+| Rust Crate & Domain SMT Verification | `concplan_analyze_crate`, `concplan_verify_domain` |
 | Safe Rust Codegen & Verification | `concplan_codegen_skeleton`, `concplan_fill_holes`, `concplan_verify_code` |
+| Legacy Placeholders *(retired in unified concverify)* | `concplan_check_req`, `concplan_verify_design`, `concplan_export_cvn` |
 | Standalone Sub-LLM Orchestration *(optional)* | `concplan_plan`, `concplan_revise_plan`, `concplan_build_plan` |
 
 ## Existing Rust crates and business invariants

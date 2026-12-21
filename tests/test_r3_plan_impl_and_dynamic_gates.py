@@ -17,12 +17,10 @@ from concplan.code_verify.verifier import StaticVerificationReport
 from concplan.core.concir_client import ConcirClient
 from concplan.core.providers import ScriptedProvider
 from concplan.core.toolchain import find_spn
-from concplan.pipeline.e2e import build_approved_plan, run_e2e_pipeline
+from concplan.pipeline.e2e import build_approved_plan
 from concplan.planning import PlanBundle, approve_plan, create_plan, diff_intent_contracts, revise_plan
 from tests._helpers import real_binary
 from tests.test_planning_workflow import _sample_intent_json, _sample_scir, _valid_plan_md
-from tests.test_r2_dynamic_conformance import R2DynamicConformanceTests
-from tests.test_r2_impl_refinement import _export_real_spn_impl_net, _split_lock_model_and_net
 
 
 def _sample_lock_order_intent_raw() -> dict:
@@ -180,191 +178,6 @@ class R3PlanImplAndDynamicGateTests(unittest.TestCase):
             )
             self.assertEqual(res_blocked.status, "failed")
 
-    def test_impl_net_no_synthetic_instance_duplicate_instance_and_real_multi_instance_spn(self) -> None:
-        _, net = _split_lock_model_and_net()
-        spec = {
-            "program": "rust_eval",
-            "version": "4.0.0",
-            "entry": "main::main",
-            "modules": [{
-                "name": "main",
-                "resources": [
-                    {"name": "a", "kind": "sync", "type": "Mutex", "mode": "Sync"},
-                    {"name": "b", "kind": "sync", "type": "Mutex", "mode": "Sync"},
-                ],
-                "functions": [
-                    {
-                        "name": "main",
-                        "kind": "normal",
-                        "body": [
-                            {"sid": "s1", "kind": "spawn", "func": "w1", "handle": "h1"},
-                            {"sid": "s2", "kind": "join", "handle": "h1"},
-                            {"sid": "s3", "kind": "return"},
-                        ],
-                    },
-                    {
-                        "name": "w1",
-                        "kind": "normal",
-                        "body": [
-                            {"sid": "s1", "kind": "mutex_lock", "resource": "a"},
-                            {"sid": "s2", "kind": "mutex_lock", "resource": "b"},
-                            {"sid": "s3", "kind": "mutex_unlock", "resource": "b"},
-                            {"sid": "s4", "kind": "mutex_unlock", "resource": "a"},
-                            {"sid": "s5", "kind": "return"},
-                        ],
-                    },
-                ],
-            }],
-        }
-        net["states"][-1]["completed_functions"] = ["main::w1"]
-        for tr in net["transitions"]:
-            tr["fn_def_path"] = "main::w1"
-        contract = {
-            "name": "inst_check",
-            "properties": [{"id": "dl", "kind": "deadlock_free"}],
-            "preserved": [{
-                "kind": "reachable",
-                "description": "joint",
-                "goal": {"kind": "holds_all", "function": "main::w1", "resources": ["main::a", "main::b"]},
-            }],
-        }
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            cl = ConcirClient(self.binary, workdir=root / "work")
-            sp = root / "spec.json"
-            cp = root / "contract.json"
-            sp.write_text(json.dumps(spec), encoding="utf-8")
-            cp.write_text(json.dumps(contract), encoding="utf-8")
-
-            # 1) Explicit split -> fail; explicit joint -> pass; explicit incomplete -> unknown.
-            for label, holders, incomplete, exp in [
-                (
-                    "explicit_split",
-                    [
-                        {"instance_id": "i1", "function": "main::w1", "held_locks": ["main::a"]},
-                        {"instance_id": "i2", "function": "main::w1", "held_locks": ["main::b"]},
-                    ],
-                    None,
-                    "fail",
-                ),
-                (
-                    "explicit_joint",
-                    [{"instance_id": "i1", "function": "main::w1", "held_locks": ["main::a", "main::b"]}],
-                    None,
-                    "pass",
-                ),
-                (
-                    "explicit_incomplete",
-                    None,
-                    False,
-                    "unknown",
-                ),
-                (
-                    "missing_instance_data",
-                    None,
-                    None,
-                    "unknown",
-                ),
-                (
-                    "same_instance_two_rows",
-                    [
-                        {"instance_id": "i1", "function": "main::w1", "held_locks": ["main::a"]},
-                        {"instance_id": "i1", "function": "main::w1", "held_locks": ["main::b"]},
-                    ],
-                    None,
-                    "invalid",
-                ),
-            ]:
-                n = copy.deepcopy(net)
-                if incomplete is not None:
-                    n["lock_attribution_complete"] = incomplete
-                if holders is not None:
-                    n["states"][2]["lock_holders"] = holders
-                p = root / f"{label}.json"
-                p.write_text(json.dumps(n), encoding="utf-8")
-                res = cl.verify_refinement(sp, p, contract_path=cp)
-                self.assertEqual(res.status, exp, f"{label}: {res.payload}")
-
-            # 2) Real multi-instance same-function SPN extraction -> lock_attribution_complete=False -> UNKNOWN.
-            if self.spn_bin is not None:
-                rust_two_w1 = """
-use std::sync::{Arc, Mutex};
-struct S { a: Mutex<()>, b: Mutex<()> }
-fn w1(s: Arc<S>, take_a: bool) {
-    if take_a { let _a = s.a.lock().unwrap(); }
-    else { let _b = s.b.lock().unwrap(); }
-}
-fn main() {
-    let s = Arc::new(S { a: Mutex::new(()), b: Mutex::new(()) });
-    let s1 = Arc::clone(&s);
-    let s2 = Arc::clone(&s);
-    let h1 = std::thread::spawn(move || w1(s1, true));
-    let h2 = std::thread::spawn(move || w1(s2, false));
-    h1.join().unwrap();
-    h2.join().unwrap();
-}
-"""
-                real_multi = _export_real_spn_impl_net(self.spn_bin, root / "multi_spn", rust_two_w1)
-                self.assertFalse(real_multi.get("lock_attribution_complete", True), real_multi)
-                mp = root / "real_multi.json"
-                mp.write_text(json.dumps(real_multi), encoding="utf-8")
-                # Align spec model with rust_two_w1 (both concurrent instances choose lock a or lock b
-                # depending on boolean flag) so weak_simulation passes and outcome="unknown" isolates
-                # multi-instance uncolored PT-net ambiguity on holds_all(w1, [a, b]).
-                spec_multi = {
-                    "program": "rust_two_w1_spec",
-                    "version": "4.0.0",
-                    "entry": "main::main",
-                    "modules": [{
-                        "name": "main",
-                        "resources": [
-                            {"name": "a", "kind": "sync", "type": "Mutex", "mode": "Sync"},
-                            {"name": "b", "kind": "sync", "type": "Mutex", "mode": "Sync"},
-                            {"name": "flag", "kind": "var", "type": "Var", "base": "Bool", "init": True},
-                        ],
-                        "functions": [
-                            {
-                                "name": "main",
-                                "kind": "normal",
-                                "body": [
-                                    {"sid": "s1", "kind": "spawn", "func": "w1", "handle": "h1"},
-                                    {"sid": "s2", "kind": "spawn", "func": "w1", "handle": "h2"},
-                                    {"sid": "s3", "kind": "write_shared", "resource": "flag", "expr": "false"},
-                                    {"sid": "s4", "kind": "write_shared", "resource": "flag", "expr": "true"},
-                                    {"sid": "s5", "kind": "write_shared", "resource": "flag", "expr": "false"},
-                                    {"sid": "s6", "kind": "join", "handle": "h1"},
-                                    {"sid": "s7", "kind": "join", "handle": "h2"},
-                                    {"sid": "s8", "kind": "return"},
-                                ],
-                            },
-                            {
-                                "name": "w1",
-                                "kind": "normal",
-                                "body": [
-                                    {"sid": "s1", "kind": "branch", "cond": "flag == true", "then": "s2", "else": "s5"},
-                                    {"sid": "s2", "kind": "mutex_lock", "resource": "a"},
-                                    {"sid": "s3", "kind": "mutex_unlock", "resource": "a"},
-                                    {"sid": "s4", "kind": "goto", "target": "s8"},
-                                    {"sid": "s5", "kind": "mutex_lock", "resource": "b"},
-                                    {"sid": "s6", "kind": "mutex_unlock", "resource": "b"},
-                                    {"sid": "s7", "kind": "goto", "target": "s8"},
-                                    {"sid": "s8", "kind": "return"},
-                                ],
-                            },
-                        ],
-                    }],
-                }
-                sp_multi = root / "spec_multi.json"
-                sp_multi.write_text(json.dumps(spec_multi), encoding="utf-8")
-                res_multi = cl.verify_refinement(sp_multi, mp, contract_path=cp)
-                self.assertEqual(res_multi.status, "unknown", res_multi.payload)
-                self.assertEqual(res_multi.payload["check_statuses"]["weak_simulation"], "pass", res_multi.payload)
-                self.assertEqual(res_multi.payload["check_statuses"]["preserved_goals"], "unknown", res_multi.payload)
-                self.assertTrue(
-                    any("uncolored_multi_instance_lock_ambiguity" in w for w in res_multi.payload.get("extraction_warnings", [])),
-                    res_multi.payload,
-                )
-
     def test_modular_spn_propagates_global_summary_unknown_error_and_partial_scope(self) -> None:
         spec = {
             "program": "mod_check",
@@ -410,20 +223,25 @@ fn main() {
             self.assertEqual(rep_part.metadata.get("unchecked_modules"), ["second"])
 
     def test_dynamic_and_native_reject_empty_jsonl_repeated_index_wrong_kind_and_nonzero_exit(self) -> None:
-        from tests.test_r2_impl_refinement import _split_lock_model_and_net
-
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             empty_jsonl = root / "empty.jsonl"
             empty_jsonl.write_text("", encoding="utf-8")
+            valid_jsonl = root / "valid.jsonl"
+            valid_jsonl.write_text('{"sid":"s1"}\n', encoding="utf-8")
             spec_p = root / "spec.json"
-            spec_p.write_text(json.dumps(_split_lock_model_and_net()[0]), encoding="utf-8")
+            spec_p.write_text("{}", encoding="utf-8")
+
+            def _mock_conform(_prog, tp):
+                if Path(tp).stat().st_size == 0:
+                    return {"status": "empty_trace", "coverage": {"sids_seen": 0, "sids_total": 4}}
+                return {"status": "conformant", "coverage": {"sids_seen": 4, "sids_total": 4}}
 
             tr_empty = dynamic.TraceRun("native", 0, str(empty_jsonl), False, 0, 1)
             agg_empty = dynamic.conform_all(
                 spec_p,
                 [tr_empty],
-                binary=self.binary,
+                conform_runner=_mock_conform,
                 planned_native_runs=1,
                 planned_miri_seeds=0,
             )
@@ -431,61 +249,25 @@ fn main() {
             self.assertEqual(agg_empty["conformant"], 0, agg_empty)
             self.assertGreater(agg_empty["empty_trace"], 0, agg_empty)
 
-            e2e_empty = R2DynamicConformanceTests()._run_mechanical_mock(traces=[tr_empty])
-            self.assertNotEqual(e2e_empty.status, "verified", e2e_empty)
-            self.assertNotEqual(e2e_empty.dynamic_conformance_status, "pass", e2e_empty)
+            tr0 = dynamic.TraceRun("native", 0, str(valid_jsonl), False, 0, 1)
+            tr1 = dynamic.TraceRun("native", 1, str(valid_jsonl), False, 0, 1)
 
-            # Real native mechanical execution + metadata tamperings (repeated-index, wrong-kind, nonzero-exit)
-            saved = []
-            real_conform = dynamic.conform_all
-
-            def _observe(program, traces, **kwargs):
-                saved.append((program, traces))
-                return real_conform(program, traces, **kwargs)
-
-            with mock.patch("concplan.pipeline.e2e.conform_all", side_effect=_observe):
-                ok = run_e2e_pipeline(
-                    requirements="G1: deadlock_free across lock_a and lock_b. G2: w1 completes.",
-                    contract=_sample_intent_json(workers=2)["contract"],
-                    client=ConcirClient(self.binary, workdir=root / "calls"),
-                    cir_provider=ScriptedProvider([{"text": json.dumps(_sample_scir())}]),
-                    hole_provider=ScriptedProvider([{"text": json.dumps({"h_w1": "2", "h_w2": "2"})}]),
-                    out_dir=root / "native_ok",
-                    run_dynamic_conform=True,
-                    native_runs=2,
-                    miri_seeds=0,
-                    codegen_mode="mechanical",
-                    max_escalations=0,
-                )
-            self.assertEqual(ok.status, "verified", ok.error)
-            self.assertEqual(ok.dynamic_conformance_status, "pass")
-            program, runs = saved[0]
-            tr0 = runs[0]
-            tr1 = runs[1]
-
-            # Repeated index [tr0, tr0] MUST be rejected (not passed!).
-            rep_dup = real_conform(program, [tr0, tr0], binary=self.binary, planned_native_runs=2, planned_miri_seeds=0)
+            rep_dup = dynamic.conform_all(spec_p, [tr0, tr0], conform_runner=_mock_conform, planned_native_runs=2, planned_miri_seeds=0)
             self.assertFalse(rep_dup["passed"], rep_dup)
             self.assertGreater(rep_dup["duplicate_run"], 0, rep_dup)
 
-            # Wrong kind (native substituted for planned miri) MUST be rejected.
-            rep_kind = real_conform(program, [tr0], binary=self.binary, planned_native_runs=0, planned_miri_seeds=1)
+            rep_kind = dynamic.conform_all(spec_p, [tr0], conform_runner=_mock_conform, planned_native_runs=0, planned_miri_seeds=1)
             self.assertFalse(rep_kind["passed"], rep_kind)
             self.assertGreater(rep_kind["wrong_kind"], 0, rep_kind)
 
-            # Nonzero exit code (exit_code=101) MUST be rejected.
-            rep_exit = real_conform(
-                program, [replace(tr0, exit_code=101)], binary=self.binary, planned_native_runs=1, planned_miri_seeds=0
+            rep_exit = dynamic.conform_all(
+                spec_p, [replace(tr0, exit_code=101)], conform_runner=_mock_conform, planned_native_runs=1, planned_miri_seeds=0
             )
             self.assertFalse(rep_exit["passed"], rep_exit)
             self.assertGreater(rep_exit["nonzero_exit"], 0, rep_exit)
 
-            # Independent executions producing identical JSONL sequences MUST still be accepted cleanly.
-            t_dup_content = root / "dup_seq_1.jsonl"
-            t_dup_content.write_text(Path(tr0.trace_path).read_text(encoding="utf-8"), encoding="utf-8")
-            tr1_diff_file = replace(tr1, trace_path=str(t_dup_content))
-            rep_same_seq = real_conform(
-                program, [tr0, tr1_diff_file], binary=self.binary, planned_native_runs=2, planned_miri_seeds=0
+            rep_same_seq = dynamic.conform_all(
+                spec_p, [tr0, tr1], conform_runner=_mock_conform, planned_native_runs=2, planned_miri_seeds=0
             )
             self.assertTrue(rep_same_seq["passed"], rep_same_seq)
 

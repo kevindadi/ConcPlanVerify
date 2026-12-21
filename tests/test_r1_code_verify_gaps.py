@@ -81,173 +81,8 @@ def _two_mod_spec() -> dict:
 class R1CodeVerifyGapsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.concir_bin = find_concir_backend()
-        self.assertIsNotNone(self.concir_bin, "concir-backend binary required")
+        self.assertIsNotNone(self.concir_bin, "concverify binary required")
         self.spn_bin = find_spn()
-
-    def test_verify_refinement_rejects_empty_dangling_unknown_ambiguous_truncated_and_wrong_resource(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            client = ConcirClient(self.concir_bin, workdir=root / "calls")
-
-            spec_path = root / "spec.cir.json"
-            spec_path.write_text(json.dumps(_two_mod_spec()), encoding="utf-8")
-
-            # 1. Empty ImplNet -> invalid (never pass).
-            empty_net = {
-                "schema": "concir-impl-net/1",
-                "states": [],
-                "transitions": [],
-                "edges": [],
-                "purity_violations": [],
-            }
-            empty_path = root / "empty_impl.json"
-            empty_path.write_text(json.dumps(empty_net), encoding="utf-8")
-            res_empty = client.verify_refinement(spec_path, empty_path)
-            self.assertEqual(res_empty.status, "invalid", res_empty)
-            self.assertFalse(res_empty.payload.get("impl_net_valid", True))
-            self.assertEqual(res_empty.payload.get("check_statuses", {}).get("data_guards"), "not_run")
-
-            # 2. Dangling transition reference -> invalid.
-            dangling_net = {
-                "schema": "concir-impl-net/1",
-                "states": [{"id": 0, "initial": True}, {"id": 1, "terminal": True}],
-                "transitions": [{"id": 0, "op": "tau"}],
-                "edges": [{"from": 0, "to": 1, "transition": 77}],
-            }
-            dang_path = root / "dangling_impl.json"
-            dang_path.write_text(json.dumps(dangling_net), encoding="utf-8")
-            res_dang = client.verify_refinement(spec_path, dang_path)
-            self.assertEqual(res_dang.status, "invalid", res_dang)
-
-            # 3. Valid ImplNet (tau + lock/unlock mod_a::m) -> pass, with O3 marked not_run.
-            ok_net = {
-                "schema": "concir-impl-net/1",
-                "states": [
-                    {"id": 0, "initial": True, "terminal": False, "deadlock": False, "held_locks": [], "completed_functions": []},
-                    {"id": 1, "initial": False, "terminal": False, "deadlock": False, "held_locks": ["mod_a::m"], "completed_functions": []},
-                    {"id": 2, "initial": False, "terminal": False, "deadlock": False, "held_locks": ["mod_a::m"], "completed_functions": []},
-                    {"id": 3, "initial": False, "terminal": True, "deadlock": False, "held_locks": [], "completed_functions": ["cir_generated::mod_a::work"]},
-                ],
-                "transitions": [
-                    {"id": 0, "name": "lock_m", "observable": True, "op": "mutex_lock", "resource": "shared.r_mod_a__m"},
-                    {"id": 1, "name": "local_tau", "observable": False, "op": "tau"},
-                    {"id": 2, "name": "unlock_m", "observable": True, "op": "mutex_unlock", "resource": "shared.r_mod_a__m"},
-                ],
-                "edges": [
-                    {"from": 0, "to": 1, "transition": 0},
-                    {"from": 1, "to": 2, "transition": 1},
-                    {"from": 2, "to": 3, "transition": 2},
-                ],
-                "purity_violations": [],
-                "completed_functions": ["cir_generated::mod_a::work"],
-            }
-            ok_path = root / "ok_impl.json"
-            ok_path.write_text(json.dumps(ok_net), encoding="utf-8")
-            ok_res = client.verify_refinement(spec_path, ok_path)
-            self.assertEqual(ok_res.status, "pass", ok_res)
-            self.assertEqual(ok_res.payload.get("check_statuses", {}).get("data_guards"), "not_run")
-
-            # 4. Wrong resource (mod_b::m instead of mod_a::m) -> fail (weak_simulation).
-            wrong_net = json.loads(json.dumps(ok_net))
-            wrong_net["transitions"][0]["resource"] = "mod_b::m"
-            wrong_net["transitions"][2]["resource"] = "mod_b::m"
-            wrong_path = root / "wrong_impl.json"
-            wrong_path.write_text(json.dumps(wrong_net), encoding="utf-8")
-            wrong_res = client.verify_refinement(spec_path, wrong_path)
-            self.assertEqual(wrong_res.status, "fail", wrong_res)
-            self.assertFalse(wrong_res.payload.get("checks", {}).get("weak_simulation", True))
-
-            # 5. Unknown sync op & ambiguous short resource `m` -> unknown (never pass).
-            ambig_net = json.loads(json.dumps(ok_net))
-            ambig_net["transitions"][0]["resource"] = "m"
-            ambig_net["transitions"][1] = {"id": 1, "name": "fence", "observable": True, "op": "mystery_fence"}
-            ambig_path = root / "ambig_impl.json"
-            ambig_path.write_text(json.dumps(ambig_net), encoding="utf-8")
-            ambig_res = client.verify_refinement(spec_path, ambig_path)
-            self.assertNotEqual(ambig_res.status, "pass", ambig_res)
-            vkinds = {v.get("kind") for v in (ambig_res.payload.get("violations") or [])}
-            self.assertIn("unknown_sync_op", vkinds)
-            self.assertIn("ambiguous_resource_mapping", vkinds)
-
-            # 6. Truncated ImplNet -> unknown (never pass).
-            trunc_net = json.loads(json.dumps(ok_net))
-            trunc_net["truncated"] = True
-            trunc_path = root / "trunc_impl.json"
-            trunc_path.write_text(json.dumps(trunc_net), encoding="utf-8")
-            trunc_res = client.verify_refinement(spec_path, trunc_path)
-            self.assertEqual(trunc_res.status, "unknown", trunc_res)
-
-    def test_verify_refinement_per_state_preserved_goals_and_or_count_and_cross_module(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            client = ConcirClient(self.concir_bin, workdir=root / "calls")
-
-            spec_path = root / "spec.cir.json"
-            spec_path.write_text(json.dumps(_two_mod_spec()), encoding="utf-8")
-
-            contract = {
-                "name": "r1_preserved_matrix",
-                "properties": [{"id": "dl", "kind": "deadlock_free"}],
-                "preserved": [
-                    {
-                        "kind": "reachable",
-                        "description": "both mod_a::work and mod_b::work together",
-                        "goal": {
-                            "kind": "and",
-                            "predicates": [
-                                {"kind": "function_completed", "function": "mod_a::work"},
-                                {"kind": "function_completed", "function": "mod_b::work"},
-                            ],
-                        },
-                    },
-                    {
-                        "kind": "reachable",
-                        "description": "either mod_a::work or mod_b::work",
-                        "goal": {
-                            "kind": "or",
-                            "predicates": [
-                                {"kind": "function_completed", "function": "mod_a::work"},
-                                {"kind": "function_completed", "function": "mod_b::work"},
-                            ],
-                        },
-                    },
-                ],
-            }
-            contract_path = root / "contract.json"
-            contract_path.write_text(json.dumps(contract), encoding="utf-8")
-
-            # Mutually exclusive states: s0 has only mod_a::work, s1/s2 have only mod_b::work.
-            # `And` must fail even though global union mentions both; `Or` passes!
-            split_net = {
-                "schema": "concir-impl-net/1",
-                "states": [
-                    {"id": 0, "initial": True, "completed_functions": ["cir_generated::mod_a::work"]},
-                    {"id": 1, "completed_functions": ["cir_generated::mod_b::work"]},
-                    {"id": 2, "terminal": True, "completed_functions": ["cir_generated::mod_b::work"]},
-                ],
-                "transitions": [
-                    {"id": 0, "name": "lock_m", "observable": True, "op": "mutex_lock", "resource": "mod_a::m"},
-                    {"id": 1, "name": "unlock_m", "observable": True, "op": "mutex_unlock", "resource": "mod_a::m"},
-                ],
-                "edges": [
-                    {"from": 0, "to": 1, "transition": 0},
-                    {"from": 1, "to": 2, "transition": 1},
-                ],
-                "completed_functions": ["cir_generated::mod_a::work", "cir_generated::mod_b::work"],
-            }
-            split_path = root / "split_impl.json"
-            split_path.write_text(json.dumps(split_net), encoding="utf-8")
-
-            res = client.verify_refinement(spec_path, split_path, contract_path=contract_path)
-            self.assertEqual(res.status, "fail", res)
-            self.assertFalse(res.payload.get("checks", {}).get("preserved_goals", True))
-            preserved_msgs = [
-                v.get("message", "")
-                for v in (res.payload.get("violations") or [])
-                if v.get("kind") == "missing_preserved_goal"
-            ]
-            self.assertEqual(len(preserved_msgs), 1, preserved_msgs)
-            self.assertIn("both mod_a::work and mod_b::work together", preserved_msgs[0])
 
     def test_spn_mir_plugin_fails_fast_on_missing_toolchain_and_corrupt_impl_net(self):
         if self.spn_bin is None:
@@ -369,7 +204,7 @@ class R1CodeVerifyGapsTest(unittest.TestCase):
             intent = _sample_intent_json(workers=2)
             contract = intent["contract"]
 
-            # Real backend static+dynamic E2E check in mechanical mode (normal positive case).
+            # Retired mechanical mode fails cleanly with an explicit placeholder error.
             res_mech = run_e2e_pipeline(
                 requirements="G1: deadlock_free across lock_a and lock_b. G2: w1 completes.",
                 contract=contract,
@@ -381,10 +216,8 @@ class R1CodeVerifyGapsTest(unittest.TestCase):
                 native_runs=2,
                 codegen_mode="mechanical",
             )
-            self.assertEqual(res_mech.status, "verified", f"{res_mech.error} / {res_mech.static_report}")
-            self.assertTrue(res_mech.ok)
-            self.assertEqual(res_mech.verification_scope, "static_and_dynamic")
-            self.assertEqual(res_mech.dynamic_conformance_status, "pass")
+            self.assertEqual(res_mech.status, "tool_error")
+            self.assertIn("retired", (res_mech.error or "").lower())
 
             # Anchor mode requesting run_dynamic_conform must honestly report `verified_static_only`.
             bundle = create_plan(

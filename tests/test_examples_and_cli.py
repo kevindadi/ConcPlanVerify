@@ -344,7 +344,19 @@ class UnifiedCliTests(unittest.TestCase):
             intent_s.write_text(json.dumps([{"text": json.dumps(intent_payload)}]), encoding="utf-8")
             scir_s.write_text(json.dumps([{"text": json.dumps(scir_payload)}]), encoding="utf-8")
             bp_s.write_text(json.dumps([{"text": plan_md}]), encoding="utf-8")
-            hole_s.write_text(json.dumps([{"text": json.dumps({"h_w1": "1", "h_w2": "1"})}]), encoding="utf-8")
+            hole_s.write_text(
+                json.dumps([
+                    {
+                        "text": json.dumps(
+                            {
+                                "fn_main_w1": "{ let mut g = shared.r_main__m.lock().unwrap(); g.c += 1; }",
+                                "fn_main_w2": "{ let mut g = shared.r_main__m.lock().unwrap(); g.c += 1; }",
+                            }
+                        )
+                    }
+                ]),
+                encoding="utf-8",
+            )
 
             plan_dir = root / "plan-out"
             buf = io.StringIO()
@@ -388,7 +400,7 @@ class UnifiedCliTests(unittest.TestCase):
                     "build",
                     "--plan", str(plan_dir),
                     "--approve",
-                    "--codegen-mode", "mechanical",
+                    "--codegen-mode", "anchor",
                     "--provider", "scripted",
                     "--hole-script", str(hole_s),
                     "--ast-only",

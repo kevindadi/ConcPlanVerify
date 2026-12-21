@@ -119,8 +119,22 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
         ) {
             continue;
         }
-        let n = role(&tcx.def_path_str(d));
         let body = tcx.optimized_mir(d);
+        if matches!(tcx.def_kind(d), rustc_hir::def::DefKind::AssocFn)
+            && tcx.is_automatically_derived(tcx.parent(d))
+            && !body.local_decls.iter().any(|decl| {
+                let t = decl.ty.to_string();
+                [
+                    "Mutex", "RwLock", "Condvar", "Atomic", "mpsc", "Barrier", "Once",
+                    "Sender", "Receiver", "JoinHandle", "Semaphore", "*mut ", "*const ",
+                ]
+                .iter()
+                .any(|k| t.contains(k))
+            })
+        {
+            continue;
+        }
+        let n = role(&tcx.def_path_str(d));
         if let Some(layout) = body
             .coroutine
             .as_ref()
@@ -884,9 +898,10 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                     .iter()
                     .any(|v| v.as_str().is_some_and(|v| !v.contains("seq_hole(")))
             {
+                let hole_id = hole["id"].as_str().unwrap_or("unknown");
                 unsupported(
                     &mut facts,
-                    &format!("unresolved_anchor_protocol:{}", hole["id"]),
+                    &format!("unresolved_anchor_protocol:{hole_id}"),
                     &SourceSpan {
                         file,
                         line,

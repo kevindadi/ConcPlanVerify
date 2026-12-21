@@ -16,7 +16,7 @@ from .models import (
     SanityIssue,
 )
 
-# Schema vocabulary constants matching backends/concir + unipn::analysis::temporal.
+# Schema vocabulary constants matching backends/concverify (protocol-engine + petri-core).
 VALID_PROPERTY_KINDS = frozenset({
     "safety",
     "deadlock_free",
@@ -113,8 +113,9 @@ def _resolve_client(client: ConcirClient | None = None) -> ConcirClient:
     binary = find_concir_backend()
     if binary is None:
         raise FileNotFoundError(
-            "concir-backend binary not found; build backends/concir "
-            "(`cargo build --release --bin concir-backend`) or set CONCIR_BACKEND"
+            "concverify binary not found; build backends/concverify "
+            "(`cargo build --release --manifest-path backends/concverify/Cargo.toml --bin concverify`) "
+            "or set CONCVERIFY_BIN"
         )
     key = str(binary)
     cached = _CLIENT_CACHE.get(key)
