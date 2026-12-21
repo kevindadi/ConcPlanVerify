@@ -717,6 +717,8 @@ pub enum Op {
     Goto { target: String },
     #[serde(rename = "branch")]
     Branch {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        nondeterministic: bool,
         cond: String,
         then: String,
         #[serde(rename = "else")]

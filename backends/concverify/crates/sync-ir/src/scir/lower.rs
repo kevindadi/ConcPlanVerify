@@ -481,6 +481,7 @@ fn lower_function(
                 then,
                 else_target,
             } => Op::Branch {
+                nondeterministic: false,
                 cond,
                 then: resolve(then, &labels, total)?,
                 else_target: resolve(else_target, &labels, total)?,

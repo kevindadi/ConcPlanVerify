@@ -706,6 +706,7 @@ fn lower_op(l: &mut Lowerer, ctx: &BodyCtx, s: &ast::Stmt) -> BackendResult<SemO
             target: ctx.target(target, &at)?,
         },
         ast::Op::Branch {
+            nondeterministic,
             cond,
             then,
             else_target,
@@ -720,6 +721,7 @@ fn lower_op(l: &mut Lowerer, ctx: &BodyCtx, s: &ast::Stmt) -> BackendResult<SemO
             }
             ctx.reject_float_control(&c, &at)?;
             SemOp::Branch {
+                nondeterministic: *nondeterministic,
                 cond: c,
                 then: ctx.target(then, &at)?,
                 else_target: ctx.target(else_target, &at)?,

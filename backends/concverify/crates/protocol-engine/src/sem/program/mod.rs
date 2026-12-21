@@ -174,6 +174,7 @@ pub enum SemOp {
         target: usize,
     },
     Branch {
+        nondeterministic: bool,
         cond: LExpr,
         then: usize,
         else_target: usize,

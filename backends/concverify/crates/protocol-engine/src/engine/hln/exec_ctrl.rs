@@ -509,6 +509,7 @@ impl<'a> UnipnEngine<'a> {
                 self.advance_token(&mut next, tok.clone(), *target)?;
             }
             SemOp::Branch {
+                nondeterministic,
                 cond,
                 then,
                 else_target,
@@ -517,6 +518,15 @@ impl<'a> UnipnEngine<'a> {
                 let take_then = v.as_bool().ok_or_else(|| {
                     BackendError::invalid("E201", "branch condition is not Bool").at(&at)
                 })?;
+                if *nondeterministic {
+                    let mut other = next.clone();
+                    self.advance_token(&mut other, tok.clone(), *else_target)?;
+                    self.advance_token(&mut next, tok.clone(), *then)?;
+                    return Ok(vec![
+                        Step { label: label.clone(), state: next },
+                        Step { label, state: other },
+                    ]);
+                }
                 let target = if take_then { *then } else { *else_target };
                 self.advance_token(&mut next, tok.clone(), target)?;
             }
