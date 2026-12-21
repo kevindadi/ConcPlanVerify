@@ -1,37 +1,94 @@
-"""MCP tool handlers for Stage 3 Rust skeleton codegen, hole filling, and Stage 4 verification."""
+"""MCP tool handlers for Track A (code-first) and Track B Stage 3-4 (Anchor codegen, fill, verify)."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
-from ..core.concverify_client import ConcverifyClient
-from ..code_verify.conformance import (
+from ..code_verify.holes import (
     codegen,
-    collect_traces,
-    conform_all,
     fill_prompt,
     fn_holes_of,
     holes_of,
+    list_src_rs_files,
     o3_obligations_of,
     type_holes_of,
 )
-from ..code_verify.holes import list_src_rs_files
 from ..code_verify.static_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
-    LockbudPlugin,
     O3DataGuardPlugin,
     SpnMirRefinementPlugin,
     fill_holes_marked,
 )
+from ..core.engine import EngineResult, Verdict
+from ..workflow.router import DiagnosticRouter
 from .protocol import ToolSpec
 from .workspace import JSON_OR_PATH_SCHEMA, McpWorkspace
 
 
 def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
-    """Build Stage 3-4 Rust skeleton codegen, hole-fill, and MIR verification MCP tools."""
+    """Build Track A (analyze_crate, verify_domain) and Track B Stage 3-4 MCP tools."""
+
+    def handle_analyze_crate(args: dict[str, Any]) -> dict[str, Any]:
+        if not args.get("crate_dir"):
+            raise ValueError("missing required parameter 'crate_dir'")
+        directory = ws.new_call_dir("analyze-crate")
+        solver = str(args.get("solver") or "auto")
+        require_init = bool(args.get("require_init", False))
+        contract = None
+        if args.get("contract") is not None:
+            contract = ws.materialize_json(args["contract"], directory, "contract.json", field_name="contract")
+        mapping = Path(str(args["codegen_map"])).expanduser().resolve() if args.get("codegen_map") else None
+
+        res = ws.engine().analyze_crate(
+            Path(str(args["crate_dir"])),
+            contract=contract,
+            codegen_map=mapping,
+            solver=solver,
+            query_dir=directory / "queries",
+            require_init=require_init,
+            out_path=directory / "sync_ir.json",
+        )
+        diag = DiagnosticRouter.classify(res, current_solver=solver)
+        out = dict(res.payload)
+        out["workdir"] = str(directory.resolve())
+        out["verdict"] = res.verdict.value
+        out["complete"] = res.complete
+        out["init_status"] = res.init_status
+        out["diagnosis"] = diag.as_dict()
+        out["next_action"] = diag.next_action
+        out["prompt_feedback"] = diag.to_prompt_feedback()
+        return out
+
+    def handle_verify_domain(args: dict[str, Any]) -> dict[str, Any]:
+        if "sync_ir" not in args:
+            raise ValueError("missing required parameter 'sync_ir'")
+        if "contract" not in args:
+            raise ValueError("missing required parameter 'contract'")
+        directory = ws.new_call_dir("verify-domain")
+        solver = str(args.get("solver") or "auto")
+        require_init = bool(args.get("require_init", False))
+        ir = ws.materialize_json(args["sync_ir"], directory, "sync_ir.json", field_name="sync_ir")
+        contract = ws.materialize_json(args["contract"], directory, "contract.json", field_name="contract")
+
+        res = ws.engine().verify_domain(
+            ir,
+            contract,
+            solver=solver,
+            query_dir=directory / "queries",
+            require_init=require_init,
+        )
+        diag = DiagnosticRouter.classify(res, current_solver=solver)
+        out = dict(res.payload)
+        out["workdir"] = str(directory.resolve())
+        out["verdict"] = res.verdict.value
+        out["complete"] = res.complete
+        out["init_status"] = res.init_status
+        out["diagnosis"] = diag.as_dict()
+        out["next_action"] = diag.next_action
+        out["prompt_feedback"] = diag.to_prompt_feedback()
+        return out
 
     def handle_codegen_skeleton(args: dict[str, Any]) -> dict[str, Any]:
         if "program" not in args:
@@ -44,15 +101,14 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             skel_dir = call_dir / "skeleton"
 
         binary = ws.resolve_concir_binary()
-        mode = str(args.get("mode") or "anchor")
-        cg_map = codegen(prog_path, skel_dir, mode=mode, binary=binary)
+        cg_map = codegen(prog_path, skel_dir, mode="anchor", binary=binary)
         holes = holes_of(skel_dir)
         fn_holes = fn_holes_of(skel_dir)
         type_holes = type_holes_of(skel_dir)
         o3_obligations = o3_obligations_of(skel_dir)
         files = list_src_rs_files(skel_dir)
         out: dict[str, Any] = {
-            "mode": cg_map.get("mode", mode),
+            "mode": cg_map.get("mode", "anchor"),
             "program_path": str(prog_path),
             "skeleton_dir": str(skel_dir),
             "files": files,
@@ -122,6 +178,8 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
 
         ast_only = bool(args.get("ast_only", False))
         modular = bool(args.get("modular", False))
+        solver = str(args.get("solver") or "auto")
+        require_init = bool(args.get("require_init", False))
         focus_modules = args.get("focus_modules")
         if focus_modules is not None:
             focus_modules = [str(m) for m in focus_modules]
@@ -137,10 +195,10 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
                     timeout=ws.timeout,
                     modular=modular,
                     focus_modules=focus_modules,
+                    solver=solver,
+                    require_init=require_init,
                 )
             )
-        if bool(args.get("run_lockbud", False)):
-            plugins.append(LockbudPlugin(lockbud_binary=ws.lockbud_binary, timeout=ws.timeout))
 
         verifier = CompositeStaticVerifier(plugins)
         static_report = verifier.verify(
@@ -157,120 +215,85 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             if isinstance(pr, dict) and pr.get("plugin")
         ]
         checks_skipped: list[str] = ["spn_mir_refinement"] if ast_only else []
-
-        if bool(args.get("run_dynamic_conform", False)) and static_report.status == "pass":
-            if spec_path is None:
-                raise ValueError("'program' is required when 'run_dynamic_conform' is true")
-            cmap_data: dict[str, Any] = {}
-            if cmap_path is not None and cmap_path.is_file():
-                cmap_data = json.loads(cmap_path.read_text(encoding="utf-8"))
-            elif (filled_dir / "codegen_filled.json").is_file():
-                cmap_data = json.loads((filled_dir / "codegen_filled.json").read_text(encoding="utf-8"))
-            if str(cmap_data.get("mode") or "") == "anchor":
-                out["dynamic_report"] = {
-                    "skipped": True,
-                    "mode": "anchor",
-                    "dynamic_conformance_status": "not_applicable_anchor",
-                    "reason": "Anchor Safe Rust emits zero-instrumentation std::sync primitives without cir_trace",
-                }
-                checks_skipped.append("dynamic_conformance")
-                out["verification_scope"] = "static_only_dynamic_skipped"
-                out["dynamic_conformance_status"] = "not_applicable_anchor"
-                out["status"] = "verified_static_only"
-            else:
-                native_runs = int(args.get("native_runs", 5))
-                miri_seeds = int(args.get("miri_seeds", 0))
-                if native_runs + miri_seeds <= 0:
-                    out["dynamic_report"] = {
-                        "verdict": "invalid_config",
-                        "passed": False,
-                        "bounded_finite_traces_only": True,
-                        "reason": "run_dynamic_conform=True requires native_runs + miri_seeds >= 1",
-                    }
-                    out["status"] = "invalid_config"
-                    out["ok"] = False
-                    out["dynamic_conformance_status"] = "invalid_config"
-                else:
-                    traces = collect_traces(
-                        filled_dir,
-                        native_runs=native_runs,
-                        miri_seeds=miri_seeds,
-                        run_miri=miri_seeds > 0,
-                        calls_dir=call_dir / "dynamic-traces",
-                    )
-                    dyn = conform_all(
-                        spec_path,
-                        traces,
-                        binary=ws.resolve_concir_binary(),
-                        planned_native_runs=native_runs,
-                        planned_miri_seeds=miri_seeds,
-                        requested=True,
-                        required=True,
-                    )
-                    out["dynamic_report"] = dyn
-                    checks_executed.append("dynamic_conformance")
-                    dyn_verdict = str(dyn.get("verdict") or ("pass" if dyn.get("passed") else "fail"))
-                    if not dyn.get("passed"):
-                        out["status"] = "unknown" if dyn_verdict in ("insufficient_evidence", "incomplete") else "fail_refinement"
-                        out["ok"] = False
-                        out["dynamic_conformance_status"] = dyn_verdict
-                    else:
-                        out["dynamic_conformance_status"] = "pass"
-                out["verification_scope"] = "static_and_dynamic"
-        else:
-            checks_skipped.append("dynamic_conformance")
-            out["verification_scope"] = "static_ast_o3_only" if ast_only else "static_only"
-            out["dynamic_conformance_status"] = "not_requested"
-
+        out["verification_scope"] = "static_ast_o3_only" if ast_only else "static_mir_smt"
         out["checks_executed"] = checks_executed
         out["checks_skipped"] = checks_skipped
-        return out
 
-    def unified(args: dict[str, Any], *, domain: bool) -> dict[str, Any]:
-        directory = ws.new_call_dir("concverify")
-        client = ConcverifyClient(binary=ws.concir_binary, timeout=ws.timeout)
-        solver = args.get("solver", "auto")
-        contract = None
-        if "contract" in args:
-            contract = ws.materialize_json(args["contract"], directory, "contract.json", field_name="contract")
-        if domain:
-            if contract is None:
-                raise ValueError("contract required")
-            ir = ws.materialize_json(args["sync_ir"], directory, "sync.json", field_name="sync_ir")
-            return client.verify_domain(ir, contract, directory, solver)
-        mapping = Path(args["codegen_map"]) if args.get("codegen_map") else None
-        return client.analyze_crate(Path(args["crate_dir"]), directory, contract, solver, mapping)
+        meta = static_report.metadata or {}
+        verdict = (
+            Verdict.PASS
+            if static_report.status == "pass"
+            else (Verdict.UNKNOWN if static_report.status == "unknown" else Verdict.FAIL)
+        )
+        rustc_err = ""
+        if any(v.kind == "compile_error_in_hole" for v in static_report.violations):
+            rustc_err = "\n".join(v.message for v in static_report.violations if v.kind == "compile_error_in_hole")
+        diag = DiagnosticRouter.classify(
+            EngineResult.from_payload(
+                command="verify-refinement",
+                payload={
+                    "verdict": verdict.value,
+                    "complete": static_report.status == "pass",
+                    "facts": meta.get("facts"),
+                    "domain": meta.get("domain") or [],
+                    "simulation": meta.get("simulation"),
+                    "protocol": meta.get("protocol"),
+                    "init_status": meta.get("init_status"),
+                    "reason": static_report.error,
+                },
+            ),
+            rustc_output=rustc_err,
+            current_solver=solver,
+        )
+        out["diagnosis"] = diag.as_dict()
+        out["next_action"] = diag.next_action
+        out["prompt_feedback"] = diag.to_prompt_feedback()
+        return out
 
     solver_schema = {"type": "string", "enum": ["auto", "z3", "cvc5"]}
     return [
         ToolSpec(
             name="concplan_analyze_crate",
-            description="Compile a trusted Rust crate offline and analyze MIR synchronization, guards and optional domain invariants. Cargo may execute build scripts.",
-            input_schema={"type": "object", "properties": {
-                "crate_dir": {"type": "string"}, "contract": JSON_OR_PATH_SCHEMA,
-                "codegen_map": {"type": "string"}, "solver": solver_schema,
-            }, "required": ["crate_dir"]},
-            handler=lambda args: unified(args, domain=False),
+            description="Track A (Code-First): compile a trusted Rust crate offline, extract MIR synchronization/guards/InitStates, check optional protocol & domain_invariants, and return structured diagnosis + next_action.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "crate_dir": {"type": "string"},
+                    "contract": JSON_OR_PATH_SCHEMA,
+                    "codegen_map": {"type": "string"},
+                    "solver": solver_schema,
+                    "require_init": {"type": "boolean", "default": False},
+                },
+                "required": ["crate_dir"],
+                "additionalProperties": False,
+            },
+            handler=handle_analyze_crate,
         ),
         ToolSpec(
             name="concplan_verify_domain",
-            description="Verify SyncIR critical-section invariants and report SMT counterexamples or incomplete checks.",
-            input_schema={"type": "object", "properties": {
-                "sync_ir": JSON_OR_PATH_SCHEMA, "contract": JSON_OR_PATH_SCHEMA,
-                "solver": solver_schema,
-            }, "required": ["sync_ir", "contract"]},
-            handler=lambda args: unified(args, domain=True),
+            description="Track A (Code-First): verify SyncIR critical-section and InitState domain_invariants via SMT and return counterexamples, diagnosis, and next_action.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "sync_ir": JSON_OR_PATH_SCHEMA,
+                    "contract": JSON_OR_PATH_SCHEMA,
+                    "solver": solver_schema,
+                    "require_init": {"type": "boolean", "default": False},
+                },
+                "required": ["sync_ir", "contract"],
+                "additionalProperties": False,
+            },
+            handler=handle_verify_domain,
         ),
         ToolSpec(
             name="concplan_codegen_skeleton",
-            description="Generate a MIR-clean multi-file Rust skeleton crate (src/main.rs, src/<mod>.rs, src/domain.rs) with SeqHole and TypeHole placeholders.",
+            description="Track B Stage 3: generate an Anchor Safe Rust skeleton crate (src/main.rs, src/domain.rs) with SeqHole/FnHole/TypeHole placeholders.",
             input_schema={
                 "type": "object",
                 "properties": {
                     "program": JSON_OR_PATH_SCHEMA,
                     "out_dir": {"type": "string", "description": "Optional destination directory for the generated Cargo project."},
                     "requirements": {"type": "string", "description": "Optional requirements text to include a formatted fill_prompt."},
-                    "mode": {"type": "string", "enum": ["anchor", "mechanical"], "default": "anchor"},
                 },
                 "required": ["program"],
                 "additionalProperties": False,
@@ -279,13 +302,13 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
         ),
         ToolSpec(
             name="concplan_fill_holes",
-            description="Fill SeqHole (h*) and TypeHole (th*) placeholders in a generated Rust skeleton and emit codegen_filled.json with exact line ranges.",
+            description="Track B Stage 3: fill SeqHole (h*), FnHole (fn_*), and TypeHole (th*) placeholders in an Anchor skeleton and emit codegen_filled.json with exact line ranges.",
             input_schema={
                 "type": "object",
                 "properties": {
                     "skeleton_dir": {"type": "string"},
                     "filled_dir": {"type": "string", "description": "Optional output crate directory."},
-                    "fills": {"type": "object", "description": "Map of hole ID (h* or th*) to pure Rust code."},
+                    "fills": {"type": "object", "description": "Map of hole ID (h*, fn_*, or th*) to Safe Rust code."},
                     "type_fills": {"type": "object", "description": "Optional explicit map of TypeHole ID (th*) to pure Rust struct/impl code."},
                 },
                 "required": ["skeleton_dir", "fills"],
@@ -295,7 +318,7 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
         ),
         ToolSpec(
             name="concplan_verify_code",
-            description="Verify a filled Rust crate using AstHolePurityPlugin (O1), SpnMirRefinementPlugin (O2 whole-program or modular), optional Lockbud, and optional dynamic trace conformance.",
+            description="Track B Stage 4: verify a filled Anchor Rust crate using AstHolePurity (O1), O3DataGuard, and unified MIR stuttering refinement + domain_invariants SMT (O2+SMT) with structured diagnosis.",
             input_schema={
                 "type": "object",
                 "properties": {
@@ -307,10 +330,8 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
                     "ast_only": {"type": "boolean", "default": False},
                     "modular": {"type": "boolean", "default": False},
                     "focus_modules": {"type": "array", "items": {"type": "string"}},
-                    "run_lockbud": {"type": "boolean", "default": False},
-                    "run_dynamic_conform": {"type": "boolean", "default": False},
-                    "native_runs": {"type": "integer", "default": 5},
-                    "miri_seeds": {"type": "integer", "default": 0},
+                    "solver": solver_schema,
+                    "require_init": {"type": "boolean", "default": False},
                 },
                 "required": ["skeleton_dir", "filled_dir"],
                 "additionalProperties": False,

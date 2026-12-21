@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from ..code_verify.conformance import fn_holes_of, holes_of, o3_obligations_of, type_holes_of
+from ..code_verify.holes import fn_holes_of, holes_of, o3_obligations_of, type_holes_of
 from ..code_verify.static_verify import StaticViolation
 from ..core.json_utils import extract_json
 

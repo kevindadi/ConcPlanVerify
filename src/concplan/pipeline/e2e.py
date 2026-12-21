@@ -8,10 +8,8 @@ import shutil
 from pathlib import Path
 from typing import Any, Callable
 
-from ..code_verify.conformance import (
+from ..code_verify.holes import (
     codegen as default_codegen,
-    collect_traces,
-    conform_all,
     fn_holes_of,
     holes_of,
     type_holes_of,
@@ -399,92 +397,20 @@ def _run_stage3_4_epoch(
             if isinstance(pr, dict) and pr.get("plugin")
         ]
         if run_dynamic_conform:
-            effective_mode = (last_codegen_filled or {}).get("mode") or codegen_mode
-            if effective_mode == "anchor":
-                result.dynamic_report = {
-                    "skipped": True,
-                    "mode": "anchor",
-                    "dynamic_conformance_status": "not_applicable_anchor",
-                    "reason": "Anchor Safe Rust emits zero-instrumentation std::sync primitives without cir_trace",
-                }
-                result.verification_scope = "static_only_dynamic_skipped"
-                result.checks_executed = checks_exec
-                result.checks_skipped = ["dynamic_conformance"]
-                result.dynamic_conformance_status = "not_applicable_anchor"
-                return "verified_static_only", None, None, last_codegen_filled, last_static_report
-            if int(native_runs) + int(miri_seeds) <= 0:
-                result.dynamic_report = {
-                    "verdict": "invalid_config",
-                    "passed": False,
-                    "requested": True,
-                    "required": True,
-                    "bounded_finite_traces_only": True,
-                    "traces_planned": 0,
-                    "traces_attempted": 0,
-                    "traces_total": 0,
-                    "conformant": 0,
-                    "violation": 0,
-                    "timeout": 0,
-                    "hang_suspect": 0,
-                    "missing": 0,
-                    "parse_or_tool_error": 0,
-                    "reason": "run_dynamic_conform=True requires native_runs + miri_seeds >= 1",
-                }
-                result.verification_scope = "static_and_dynamic"
-                result.checks_executed = checks_exec
-                result.checks_skipped = ["dynamic_conformance"]
-                result.dynamic_conformance_status = "invalid_config"
-                return (
-                    "failed",
-                    "dynamic conformance requested with native_runs + miri_seeds <= 0",
-                    None,
-                    last_codegen_filled,
-                    last_static_report,
-                )
-            traces = collect_traces(
-                filled_dir,
-                native_runs=native_runs,
-                miri_seeds=miri_seeds,
-                run_miri=miri_seeds > 0,
-                calls_dir=epoch_dir / "dynamic-traces",
-            )
-            dyn = conform_all(
-                verified_cir_path,
-                traces,
-                binary=client.binary,
-                planned_native_runs=native_runs,
-                planned_miri_seeds=miri_seeds,
-                requested=True,
-                required=True,
-            )
-            result.dynamic_report = dyn
-            result.verification_scope = "static_and_dynamic"
-            result.checks_executed = checks_exec + ["dynamic_conformance"]
-            result.checks_skipped = []
-            dyn_verdict = str(dyn.get("verdict") or ("pass" if dyn.get("passed") else "fail"))
-            if not dyn.get("passed"):
-                result.dynamic_conformance_status = dyn_verdict
-                out_status = "unknown" if dyn_verdict in ("insufficient_evidence", "incomplete") else "failed"
-                reason = (
-                    f"dynamic conformance reported {dyn.get('violation', 0)} violation(s)"
-                    if dyn.get("violation", 0) > 0
-                    else (
-                        f"dynamic conformance did not pass (verdict={dyn_verdict}, conformant={dyn.get('conformant', 0)}/{dyn.get('traces_total', 0)}, "
-                        f"timeout={dyn.get('timeout', 0)}, missing={dyn.get('missing', 0)}, error={dyn.get('parse_or_tool_error', 0)})"
-                    )
-                )
-                return (
-                    out_status,
-                    reason,
-                    None,
-                    last_codegen_filled,
-                    last_static_report,
-                )
-            result.dynamic_conformance_status = "pass"
-            return "verified", None, None, last_codegen_filled, last_static_report
+            result.dynamic_report = {
+                "skipped": True,
+                "mode": "anchor",
+                "dynamic_conformance_status": "not_applicable_anchor",
+                "reason": "Anchor Safe Rust emits zero-instrumentation std::sync primitives verified statically via MIR + SMT",
+            }
+            result.verification_scope = "static_only_dynamic_skipped"
+            result.checks_executed = checks_exec
+            result.checks_skipped = ["dynamic_conformance"]
+            result.dynamic_conformance_status = "not_applicable_anchor"
+            return "verified_static_only", None, None, last_codegen_filled, last_static_report
         result.verification_scope = "static_only"
         result.checks_executed = checks_exec
-        result.checks_skipped = ["dynamic_conformance"]
+        result.checks_skipped = []
         result.dynamic_conformance_status = "not_requested"
         return "verified", None, None, last_codegen_filled, last_static_report
 
@@ -943,29 +869,10 @@ def run_e2e_pipeline(
     contract_path = write_json(run_dir / "contract.json", contract)
     req_ir_path: Path | None = None
     if req_ir is not None:
-        req_ir_dict = (
-            dict(req_ir)
-            if isinstance(req_ir, dict)
-            else json.loads(Path(req_ir).expanduser().resolve().read_text(encoding="utf-8"))
-        )
-        req_ir_path = write_json(run_dir / "req_ir.json", req_ir_dict)
-        chk_res = client.check_req(
-            req_ir_path, contract=contract_path, out_path=run_dir / "req_check.json"
-        )
-        result.req_net_check = chk_res.payload or {"status": chk_res.status, "error": chk_res.error}
-        if not chk_res.is_semantic:
-            result.error = chk_res.error or f"req_ir check-req failed: {chk_res.status}"
-            _write_e2e_result()
-            return result
-        if chk_res.status in ("fail", "invalid", "unsupported"):
-            result.error = f"Requirement Net N_req check-req returned {chk_res.status}"
-            _write_e2e_result()
-            return result
-        if chk_res.status == "unknown":
-            result.status = "unknown"
-            result.error = "Requirement Net N_req check-req returned unknown (truncated)"
-            _write_e2e_result()
-            return result
+        result.status = "failed"
+        result.error = "legacy req_ir (check-req/verify-design) is retired in the unified concverify backend"
+        _write_e2e_result()
+        return result
     hole_prov = _resolve_hole_provider(
         hole_provider=hole_provider or cir_provider,
         llm_client=llm_client,

@@ -1,12 +1,6 @@
-"""Model-level verification and revision workflows."""
+"""Model-level verification helpers and triage."""
 
 from .normalize import normalize
-from .revision_workflow import (
-    RevisionResult,
-    RevisionVersion,
-    RevisionWorkflow,
-    WholeArtifactRevisionWorkflow,
-)
 from .triage import (
     TriageSummary,
     build_local_scir_revision_prompt,
@@ -15,11 +9,7 @@ from .triage import (
 )
 
 __all__ = [
-    "RevisionResult",
-    "RevisionVersion",
-    "RevisionWorkflow",
     "TriageSummary",
-    "WholeArtifactRevisionWorkflow",
     "build_local_scir_revision_prompt",
     "normalize",
     "triage_verification_failure",

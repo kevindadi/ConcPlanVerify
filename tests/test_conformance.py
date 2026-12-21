@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from concplan.code_verify.conformance import (
-    TraceRun, conform_all, fill_holes, fill_prompt, lint_filled, parse_fill,
+from concplan.code_verify import (
+    fill_holes, fill_prompt, lint_filled, parse_fill,
 )
 
 SKELETON = """fn cf_t1() {
@@ -180,32 +180,6 @@ const _: fn() = || { fn assert_domain_bounds<T: Send + Sync + Clone + Default + 
                 "forbidden_in_hole",
                 [v["kind"] for v in lint_bad_book["violations"]],
             )
-
-
-class ConformAllTests(unittest.TestCase):
-    def test_counts(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            traces = [
-                TraceRun("native", 0, str(root / "a.jsonl"), False, 0, 1),
-                TraceRun("native", 1, str(root / "b.jsonl"), False, 0, 1),
-                TraceRun("native", 2, None, True, None, 5000, hang_suspect=True),
-            ]
-            for name in ("a.jsonl", "b.jsonl"):
-                (root / name).write_text("", encoding="utf-8")
-
-            def runner(program, trace):
-                if trace.name == "a.jsonl":
-                    return {"status": "conformant",
-                            "coverage": {"sids_seen": 4, "sids_total": 4}}
-                return {"status": "violation", "event_index": 2}
-
-            out = conform_all(root / "prog.json", traces, conform_runner=runner)
-            self.assertEqual(out["conformant"], 1)
-            self.assertEqual(out["violation"], 1)
-            self.assertEqual(out["timeout"], 1)
-            self.assertEqual(out["hang_suspect"], 1)
-            self.assertEqual(out["coverage"]["sids_seen"], 4)
 
 
 if __name__ == "__main__":

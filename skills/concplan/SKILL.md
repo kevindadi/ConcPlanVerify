@@ -1,83 +1,81 @@
 ---
 name: concplan
-description: Design, formally verify, and implement concurrent Rust programs using the ConcPlanVerify MCP server (`concplan-mcp`). Use whenever the user asks to design, verify, debug, or implement concurrent Rust code (Mutex, RwLock, Condvar, Semaphore, Channel, Barrier, Atomic, multi-threaded protocols) or asks for Verified Plan Mode / SCIR / UniPN model checking / Safe Rust Anchor codegen and O1/O2/O3 verification.
+description: Design, formally verify, and repair concurrent Rust programs using the ConcPlanVerify v9 MCP server (`concplan-mcp`). Supports BOTH Track A (Code-First verification & repair of existing/agent-authored Rust crates with protocol + SMT domain invariants) and Track B (Plan-First greenfield Verified Plan Mode -> Anchor Safe Rust codegen -> unified MIR + SMT refinement).
 ---
 
-# ConcPlanVerify Workflow Skill
+# ConcPlanVerify v9 Dual-Track Agent Skill
 
 Use this skill together with the **`concplan`** MCP server (`concplan-mcp`).
 
-**Core principle:** You (the host coding agent) act as the reasoning and synthesis engine; `concplan-mcp` provides deterministic, zero-API-key formal verification powered by the unified Rust workspace **`backends/concverify/`** (`concverify` + `concverify-mir` + optional Z3/cvc5 SMT solver) and `#![forbid(unsafe_code)]` skeleton generation. Prefer the deterministic MCP tools directly rather than calling internal LLM wrapper tools (`concplan_plan` / `concplan_build_plan`), unless the user explicitly asks to invoke ConcPlanVerify's standalone LLM pipeline.
+**Core principle:** You (the host coding agent) perform all reasoning, design, and Rust editing; `concplan-mcp` provides deterministic, **zero-API-key** formal verification backed by **`backends/concverify/`** (`concverify` + `concverify-mir` + Z3/cvc5). Every verification tool returns a structured **`diagnosis`** (`category`, `next_action`, `spans`, `counterexamples`) and compact **`prompt_feedback`**. Prefer the deterministic tools directly over the optional standalone LLM wrappers (`concplan_plan` / `concplan_revise_plan` / `concplan_build_plan`).
 
 ## Step 0: Preflight Check
 
-1. Call `concplan_toolchain_status` first.
-   - `concverify.available` MUST be `true` to run contract validation, model checking, repair, and codegen.
-   - `concverify_mir.available` enables MIR extraction (`concplan_analyze_crate` and `O2` MIR stuttering refinement during `concplan_verify_code`).
-   - `smt_solver.available` (Z3 or cvc5) enables `concplan_verify_domain` affine/domain invariant proofs.
-2. When you need schema or authoring guidance, read the bundled MCP resources on demand (`concplan://docs/refinement-spec`, `concplan://prompts/plan-intent-contract`, `concplan://prompts/scir-generation`, `concplan://prompts/anchor-rust-synthesis`, `concplan://prompts/hole-repair`).
+1. Call **`concplan_toolchain_status`**.
+   - `concverify.available == true` enables contract SSoT, model checking, lock-order repair, and Anchor codegen.
+   - `concverify_mir.available == true` enables MIR extraction (`concplan_analyze_crate` and unified `concplan_verify_code`).
+   - `smt_solver.available == true` (Z3 or cvc5) enables inductive + `InitState` domain invariant proofs.
+2. Choose the right track:
+   - **Track A (Code-First)**: The user already has a Rust crate (or you just wrote/modified Rust concurrency code) and wants formal deadlock/guard/TOCTOU/async/domain-invariant verification and repair.
+   - **Track B (Plan-First)**: Greenfield concurrent protocol design where synchronization should be proved at the SCIR model level before writing Rust.
 
-## Phase 1: Verified Plan Mode (Design & Prove Before Writing Rust)
+---
 
-Never jump directly into writing concurrent Rust before proving the synchronization protocol at the model level.
+## Track A: Code-First Verify & Iterative Repair (Existing / Agent-Authored Rust)
 
-1. **Clarify Intent & Contract (`G1..Gn`, `A1..Ak`, `T1..Tm`)**
-   - Extract verifiable concurrency goals (`G1..Gn`), explicit engineering assumptions (`A1..Ak` for queue bounds, lock flavors, worker counts, and contention rules), and ordered subtasks (`T1` domain types, `T2..Tm` concurrent roles/coordinator).
-   - Author a formal ConcIR `contract` JSON covering deadlock freedom, reachability/liveness (`always_reachable`), and non-vacuous action/completion obligations (`before_completion`, `action_sequence`, `channel_delivery`) so trivial/empty workers cannot vacuously pass.
-   - Call **`concplan_validate_contract`** with `enforce_non_vacuous: true`. Fix any sanity or vacuity errors before modeling.
+1. **Author or Validate Optional Contract**
+   - If verifying business invariants (e.g. transfer conservation, pool bounds `0 <= active <= cap`, monotonic counters, guarded predicates), validate the contract first with **`concplan_validate_contract`** (supports both `properties` and `domain_invariants`).
+2. **Analyze Crate Offline**
+   - Call **`concplan_analyze_crate`** with `crate_dir`, optional `contract`, `solver: "auto"`, and `require_init: true` when the crate instantiates its own `Mutex::new(...)` / `RwLock::new(...)` constructors.
+   - For re-checking a saved `sync_ir.json` against a new domain contract without recompiling, call **`concplan_verify_domain`**.
+3. **Follow Exact Triage Routing (`diagnosis.category` -> `next_action`)**
+   - `compile_error` -> `local_code_patch`: fix the attributed rustc spans/symbols.
+   - `lock_order_deadlock` -> `deterministic_repair`: fix the global lock acquisition order (or run `concplan_repair_model` on the protocol model).
+   - `o3_data_guard` -> `local_code_patch`: hold the cited `required_lock` before reading/writing `field` at `span`.
+   - `lock_across_await` -> `local_code_patch`: drop the cited `held_guard_type` before `.await` at `yield_span`.
+   - `toctou_split` -> `local_code_patch`: fuse read-check-write under a single lock guard instead of dropping and reacquiring around `carried_var`.
+   - `domain_invariant_fail` -> `local_code_patch`: inspect `exit` and Z3 counterexample `model`:
+     - `UnwindExit`: guard bounds or use `checked_add`/`checked_sub`/`saturating_*` before mutating fields so panics cannot leave partial updates.
+     - `EarlyReturnErr`: run fallible `?` / validation checks BEFORE mutating guarded state.
+     - `Init`: fix `Mutex::new(...)` / `RwLock::new(...)` constructor values so the base case satisfies the invariant.
+     - `DropExit` / `Normal`: restore the invariant before releasing the guard.
+   - `soundness_boundary_incomplete` -> `boundary_refactor`: remove `unsafe`/raw pointers, dynamic lock collections (`Vec<Arc<Mutex<_>>>`), or unmodeled ops cited in `soundness_boundary`. **NEVER treat `UNKNOWN` as `PASS`.**
+   - `solver_unavailable_or_timeout` -> `fallback_solver_or_halt`: retry once with `solver: "cvc5"` (if available), otherwise report `UNKNOWN` transparently.
+4. **Anti-Degeneration Rules**
+   - Never drop or weaken a protocol property or `domain_invariant` to force `PASS`.
+   - Never repeat a previously rejected patch (`A -> B -> A` oscillation).
+   - Re-run `concplan_analyze_crate` until `verdict == "PASS"` and `complete == true`.
 
-2. **Synthesize & Exhaustively Verify SCIR (Loop A)**
-   - Author a structured `SCIR` JSON implementing the synchronization protocol and declaring `TypeHole` / `SeqHole` boundaries for sequential business logic.
-   - Run in order:
-     1. **`concplan_lower_scir`** — lowers SCIR to flat CIR and emits `trace_map`.
-     2. **`concplan_check_model`** — validates syntax, scope, lock protection, and backend support.
-     3. **`concplan_summarize_modules`** — checks cross-module lock-order cycles.
-     4. **`concplan_explore_model`** — runs `UniPN` state-space exploration with conservative POR and temporal obligation checks.
-   - **Failure & repair discipline:**
-     - On a lock-order deadlock, call **`concplan_repair_model`** (`strategy: "c"`) first to attempt deterministic zero-token lock-order repair.
-     - On any other failure, inspect the `TraceMap`-folded `causal_trace` and fix the SCIR design.
-     - **Never weaken requirements** (never drop mandatory goals, reduce worker counts below spec, or downgrade `AG EF` to `EF`) just to obtain `PASS`. If goals conflict, explain the infeasibility to the user.
-     - **Never treat `UNKNOWN` as `PASS`:** bounded truncation (`complete: false`) means the property is unproved; simplify/bound cleanly or state the limit transparently.
+---
 
+## Track B: Plan-First Constructive Refinement (Greenfield Protocols)
+
+1. **Intent & Contract (`concplan_validate_contract`)**
+   - Extract verifiable goals (`G1..Gn`), explicit defaults/assumptions (`A1..Ak`), subtasks (`T1` domain types, `T2..Tm` concurrent roles), and a formal contract with protocol `properties` + optional `domain_invariants`.
+   - Validate via **`concplan_validate_contract`** (`enforce_non_vacuous: true`).
+2. **SCIR Synthesis & Exhaustive Proof (Loop A)**
+   - Run **`concplan_lower_scir`** -> **`concplan_check_model`** -> **`concplan_summarize_modules`** -> **`concplan_explore_model`**.
+   - On `lock_order_deadlock`, ALWAYS call **`concplan_repair_model`** first (zero-token deterministic repair).
+   - On `state_space_truncated`, increase search bounds at most once; never weaken the contract.
 3. **Human Review Gate (`plan.md`)**
-   - Once `concplan_explore_model` returns `PASS` with `complete: true`, present a concise blueprint summarizing goals (`G1..Gn`), explicit assumptions (`A1..Ak`), a Mermaid architecture/sync diagram, subtask plan (`T1..Tm`), and formal proof status.
-   - **Wait for explicit user approval** before generating Rust code (unless the user explicitly asked for an unattended one-shot build).
+   - Present the verified `plan.md` (goals, assumptions, Mermaid diagrams, subtasks, contract & domain invariant explanations, proof counts) and **wait for explicit user approval** before generating Rust.
+4. **Anchor Safe Rust Codegen & Unified Verification (Loop B / Loop C)**
+   - Call **`concplan_codegen_skeleton`** (emits `#![forbid(unsafe_code)]` Anchor Rust with `Guarded_<lock>`, `TypeHole`, `FnHole`).
+   - Fill `T1` (`src/domain.rs`) then `T2..Tm` via **`concplan_fill_holes`**.
+   - Call **`concplan_verify_code`** (runs `AstHolePurity` O1 + `O3DataGuard` + unified MIR stuttering refinement O2 + `domain_invariants` SMT with optional `require_init: true`).
+   - Route violations via `diagnosis.next_action`:
+     - `local_hole_patch` / `local_code_patch` (Loop B): patch only the attributed hole(s) and re-verify.
+     - `escalate_to_plan` (Loop C): never hack locks outside the Anchor protocol — return to Track B Step 2, update SCIR, re-verify, and re-confirm with the user.
 
-## Phase 2: Stepwise Safe Rust Implementation (O1 + O3 + O2)
+---
 
-1. **Generate Anchor Safe Rust Skeleton**
-   - Call **`concplan_codegen_skeleton`** (`mode: "anchor"`) on the verified CIR.
-   - This emits `#![forbid(unsafe_code)]` Rust with cohesive `Guarded_<lock>` structs, `MpscChannel<T>`, `CountingSemaphore`, `TypeHole` definitions in `src/domain.rs`, and `/* @fn_begin(...) */` anchors.
+## Deterministic MCP Tool Map (17 Tools, Zero Legacy Placeholders)
 
-2. **Fill Holes Stepwise (`T1` Domain Types -> `T2..Tm` Roles)**
-   - Implement `type_fills` (`src/domain.rs`) and sequential hole bodies `fills` via **`concplan_fill_holes`**.
-   - **Strict purity rules:**
-     - Never modify code outside hole/anchor markers.
-     - Never introduce undeclared concurrency primitives (`Mutex`, `RwLock`, `Condvar`, `thread::spawn`, channels, `unsafe`) inside sequential holes.
-
-3. **Verify Implementation & Repair Locally (Loop B / Loop C)**
-   - Call **`concplan_verify_code`** with the skeleton dir, filled dir, verified CIR, and contract.
-   - Verify all active gates:
-     - **O1 (`ast_purity`)**: skeleton integrity & hole purity.
-     - **O3 (`o3_data_guard`)**: guarded shared-field read/write polarity.
-     - **O2 (`spn_mir`)**: MIR Petri-net extraction & stuttering refinement ($N_{\text{code}} \sqsubseteq_{\text{sync}} N_{\text{mir}}$).
-   - **Loop B (local repair):** Fix only the hole IDs attributed in `violations` using `concplan_fill_holes`, then re-run `concplan_verify_code`.
-   - **Loop C (architectural escalation):** If fixing a violation requires changing locks, channels, or synchronization ordering, do NOT hack the Rust skeleton — return to Phase 1, update SCIR, re-verify with `concplan_explore_model`, and re-confirm the updated plan with the user.
-
-## Deterministic MCP Tool Map (Zero Extra API Key)
-
-| Stage | MCP Tools |
+| Category | MCP Tools |
 | :--- | :--- |
-| Discovery | `concplan_toolchain_status`, `concplan_list_examples` |
+| Discovery & Triage | `concplan_toolchain_status`, `concplan_list_examples`, `concplan_diagnose_report` |
 | Contract SSoT | `concplan_validate_contract` |
-| Model Verification & Repair | `concplan_lower_scir`, `concplan_check_model`, `concplan_summarize_modules`, `concplan_explore_model`, `concplan_repair_model` |
-| Rust Crate & Domain SMT Verification | `concplan_analyze_crate`, `concplan_verify_domain` |
-| Safe Rust Codegen & Verification | `concplan_codegen_skeleton`, `concplan_fill_holes`, `concplan_verify_code` |
-| Legacy Placeholders *(retired in unified concverify)* | `concplan_check_req`, `concplan_verify_design`, `concplan_export_cvn` |
-| Standalone Sub-LLM Orchestration *(optional)* | `concplan_plan`, `concplan_revise_plan`, `concplan_build_plan` |
-
-## Existing Rust crates and business invariants
-
-Use `concplan_analyze_crate` on a trusted local `crate_dir`. Cargo runs offline and can execute build scripts. Supply an optional `codegen_map` path for Anchor hole attribution and a `contract` for protocol and domain checks. Inspect MIR facts, guard spans, lock cycles and the soundness boundary. The default checks cover deadlock, partial deadlock, lost wakeups, double locking and resource leaks.
-
-Use `concplan_verify_domain` with `sync_ir` and a `contract` containing `domain_invariants`. Both inputs accept JSON objects or file paths. Choose `auto`, `z3` or `cvc5` for `solver`. Inspect each exit, variable assignment and saved SMT query relative to the reported workdir. Treat UNKNOWN and incomplete reports as unresolved. Keep the existing verification gates enabled during migration.
+| Track A (Code-First, Zero API Key) | `concplan_analyze_crate`, `concplan_verify_domain` |
+| Track B Model (Zero API Key) | `concplan_lower_scir`, `concplan_check_model`, `concplan_summarize_modules`, `concplan_explore_model`, `concplan_repair_model` |
+| Track B Code (Zero API Key) | `concplan_codegen_skeleton`, `concplan_fill_holes`, `concplan_verify_code` |
+| Standalone LLM Wrappers *(optional)* | `concplan_plan`, `concplan_revise_plan`, `concplan_build_plan` |

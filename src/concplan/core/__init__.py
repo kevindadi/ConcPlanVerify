@@ -1,6 +1,17 @@
 """Core infrastructure: toolchain discovery, ConcirClient, LLM clients, providers, prompts."""
 
 from .concir_client import ConcirClient, ConcirIdentity, ConcirResult
+from .concverify_client import ConcverifyClient
+from .engine import (
+    ConcVerifyEngine,
+    DomainCheckRow,
+    EngineResult,
+    MirFactsReport,
+    ProtocolReport,
+    SimulationReport,
+    SoundnessBoundary,
+    Verdict,
+)
 from .env import load_dotenv
 from .json_utils import exclusive_run_dir, extract_json, sha256_bytes, sha256_file, sha256_text, write_json
 from .llm import DeepSeekClient, LlmClient, LlmError, QwenClient, create_llm_client, default_base_url
@@ -55,11 +66,20 @@ __all__ = [
     "CandidateProvider",
     "CandidateRequest",
     "CandidateResponse",
+    "ConcVerifyEngine",
+    "ConcverifyClient",
     "ConcirClient",
     "ConcirIdentity",
     "ConcirResult",
     "Consumption",
     "DeepSeekClient",
+    "DomainCheckRow",
+    "EngineResult",
+    "MirFactsReport",
+    "ProtocolReport",
+    "SimulationReport",
+    "SoundnessBoundary",
+    "Verdict",
     "HOLE_REPAIR_ASSET",
     "LlmCallRecord",
     "LlmCandidateProvider",

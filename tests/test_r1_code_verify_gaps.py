@@ -217,7 +217,7 @@ class R1CodeVerifyGapsTest(unittest.TestCase):
                 codegen_mode="mechanical",
             )
             self.assertEqual(res_mech.status, "tool_error")
-            self.assertIn("retired", (res_mech.error or "").lower())
+            self.assertIn("only 'anchor'", (res_mech.error or "").lower())
 
             # Anchor mode requesting run_dynamic_conform must honestly report `verified_static_only`.
             bundle = create_plan(

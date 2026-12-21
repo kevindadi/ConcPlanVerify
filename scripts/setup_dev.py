@@ -133,12 +133,11 @@ def _health_check() -> int:
         sys.path.insert(0, src_dir)
 
     import concplan
-    from concplan.core.toolchain import find_concverify, find_concverify_mir, find_lockbud
+    from concplan.core.toolchain import find_concverify, find_concverify_mir
     from concplan.mcp.server import create_server
 
     concverify_bin = find_concverify()
     mir_bin = find_concverify_mir()
-    lockbud_bin = find_lockbud()
     solver_env = os.environ.get("CONCVERIFY_SMT_SOLVER")
     smt_solver = shutil.which(solver_env) if solver_env else (shutil.which("z3") or shutil.which("cvc5"))
     server = create_server()
@@ -173,10 +172,6 @@ def _health_check() -> int:
         "smt_solver": {
             "available": smt_solver is not None,
             "path": smt_solver,
-        },
-        "lockbud": {
-            "available": lockbud_bin is not None,
-            "path": str(lockbud_bin) if lockbud_bin else None,
         },
         "mcp_server": {
             "name": server.name,

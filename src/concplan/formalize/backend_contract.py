@@ -185,6 +185,7 @@ def validate_contract_sanity(
         issues=issues,
         checked_properties=int(payload.get("checked_properties", 0)),
         checked_preserved=int(payload.get("checked_preserved", 0)),
+        checked_domain_invariants=int(payload.get("checked_domain_invariants", 0)),
     )
 
 
@@ -242,6 +243,7 @@ def explain_contract_data(
             name=str(payload.get("name") or contract.get("name") or "contract"),
             properties=list(payload.get("properties") or []),
             preserved=list(payload.get("preserved") or []),
+            domain_invariants=list(payload.get("domain_invariants") or []),
             schema=str(payload.get("schema") or "concir-contract-explanation/1"),
             source="concir-backend",
         )

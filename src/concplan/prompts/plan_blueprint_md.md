@@ -25,7 +25,7 @@ You are given:
 2. **`## Revision Summary`** *(INCLUDE ONLY if `<revision_history>` is non-empty)*
    Bullet list summarizing what changed in response to user feedback (updated goals, assumptions, primitives, lock structure, or state counts).
 3. **`## 1. Goals & Formal Verification Scorecard`**
-   Markdown table mapping `Goal ID`, `Target & Guarantee (Plain English)`, `Contract Properties`, and `Verification Result` (`PASS` / `NON-VACUOUS`, with exact `states_explored` & `transitions_explored`).
+   Markdown table mapping `Goal ID`, `Target & Guarantee (Plain English)`, `Contract Properties`, and `Verification Result` (`PASS` / `NON-VACUOUS`, with exact `states_explored` & `transitions_explored`). If `<contract_explanation>` includes `"domain_invariants"`, add a compact subsection listing each domain invariant's ID, kind, scope, and deterministic explanation (noting that critical-section preservation + `InitState` base cases are enforced by SMT during Stage 4 `verify-refinement`).
 4. **`## 2. Scope Boundaries & Explicit Assumptions`**
    - **`### Formally Verified Concurrency Scope`**: bullet list of modeled behaviors and invariants.
    - **`### Deferred Sequential Scope (@fn_begin & TypeHole)`**: bullet list of domain structs/computations deferred to Safe Rust implementation (verified later via `O1` purity + `O3` data-guard checks).

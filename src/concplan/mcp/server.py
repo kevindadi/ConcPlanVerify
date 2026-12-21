@@ -22,13 +22,17 @@ from ..core.toolchain import REPO
 from .protocol import McpServer, PromptArgument, PromptSpec, ResourceSpec
 from .tools import McpWorkspace, register_concplan_tools
 
-SERVER_INSTRUCTIONS = """ConcPlanVerify v8 MCP server for NL-Only Verified Plan Mode and verified concurrent Rust.
+SERVER_INSTRUCTIONS = """ConcPlanVerify v9 MCP server for Dual-Track Formally Verified Concurrent Rust.
 
-Recommended workflow:
+Track A (Code-First — existing or agent-authored Rust crates, zero extra LLM API key):
 1. Check binaries via `concplan_toolchain_status`.
-2. Run `concplan_plan` from free-form natural language to extract goals (`G1..Gn`), explicit defaults/assumptions (`A1..Ak`), scoped sequential vs concurrency boundaries, UniPN-verified SCIR, and visual `plan.md`.
-3. Optionally iterate on user feedback via `concplan_revise_plan`.
-4. After user approval of `plan.md`, run `concplan_build_plan` (with `approve=true`) or `concplan_codegen_skeleton` + `concplan_fill_holes` + `concplan_verify_code`.
+2. Run `concplan_analyze_crate` with `crate_dir` + optional protocol/domain `contract` (and `require_init=true` when constructors are in-crate).
+3. Inspect the returned `diagnosis` + `next_action` (or run `concplan_diagnose_report`), apply targeted Safe Rust fixes, and re-verify until `verdict == "PASS"` and `complete == true`.
+
+Track B (Plan-First — greenfield concurrency protocols):
+1. Validate contracts (protocol properties + optional `domain_invariants`) via `concplan_validate_contract`.
+2. Lower (`concplan_lower_scir`), check (`concplan_check_model`), explore (`concplan_explore_model`), and run deterministic repair (`concplan_repair_model`) on lock-order deadlocks.
+3. After user approval of `plan.md`, run `concplan_codegen_skeleton` -> `concplan_fill_holes` -> `concplan_verify_code` (unified O1 + O2 stuttering refinement + O3 + domain_invariants SMT).
 """
 
 
@@ -191,7 +195,6 @@ def create_server(
     workdir: Path | str | None = None,
     concir_binary: Path | str | None = None,
     spn_binary: Path | str | None = None,
-    lockbud_binary: Path | str | None = None,
     timeout: float = 120.0,
 ) -> McpServer:
     """Create and configure the ConcPlanVerify MCP server with all tools, resources, and prompts."""
@@ -204,7 +207,6 @@ def create_server(
         workdir=resolved_workdir,
         concir_binary=concir_binary,
         spn_binary=spn_binary,
-        lockbud_binary=lockbud_binary,
         timeout=timeout,
     )
     server = McpServer(
@@ -221,7 +223,7 @@ def create_server(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="concplan-mcp",
-        description="ConcPlanVerify v8 Model Context Protocol (MCP) stdio server",
+        description="ConcPlanVerify v9 Model Context Protocol (MCP) stdio server",
     )
     parser.add_argument(
         "--workdir",
@@ -237,11 +239,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--spn-binary",
         default=None,
         help="Path to concverify-mir binary (overrides CONCVERIFY_MIR / CONCIR_SPN)",
-    )
-    parser.add_argument(
-        "--lockbud-binary",
-        default=None,
-        help="Path to lockbud binary (overrides CONCIR_LOCKBUD)",
     )
     parser.add_argument(
         "--timeout",
@@ -266,7 +263,6 @@ def main(argv: list[str] | None = None) -> int:
         workdir=Path(args.workdir) if args.workdir else None,
         concir_binary=args.binary,
         spn_binary=args.spn_binary,
-        lockbud_binary=args.lockbud_binary,
         timeout=args.timeout,
     )
 

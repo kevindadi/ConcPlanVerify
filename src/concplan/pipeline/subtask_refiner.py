@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..code_verify.ast_purity import AstHolePurityPlugin
-from ..code_verify.conformance import fn_holes_of, holes_of, type_holes_of
+from ..code_verify.holes import fn_holes_of, holes_of, type_holes_of
 from ..code_verify.o3_data_guard import O3DataGuardPlugin
 from ..code_verify.spn_mir import (
     _detect_spn_toolchain,

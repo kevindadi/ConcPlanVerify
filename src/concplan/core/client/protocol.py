@@ -287,6 +287,42 @@ def _extract_refinement_violations(raw: dict[str, Any]) -> tuple[list[dict[str, 
                     }
                 )
 
+    domain_rows = raw.get("domain") if isinstance(raw.get("domain"), list) else []
+    if domain_rows:
+        domain_ok = True
+        for row in domain_rows:
+            if not isinstance(row, dict):
+                continue
+            r_verdict = str(row.get("verdict") or "").upper()
+            if r_verdict == "FAIL":
+                domain_ok = False
+                span_obj = row.get("span") if isinstance(row.get("span"), dict) else None
+                rust_span = (
+                    f"{span_obj.get('file')}:{span_obj.get('line', 1)}:{span_obj.get('col', 1)}"
+                    if span_obj and span_obj.get("file")
+                    else None
+                )
+                model = row.get("model") if isinstance(row.get("model"), dict) else {}
+                exit_kind = row.get("exit") or "Normal"
+                violations.append(
+                    {
+                        "obligation": "domain_invariant",
+                        "kind": f"domain_invariant_fail:{exit_kind}",
+                        "invariant_id": row.get("id"),
+                        "exit": exit_kind,
+                        "model": model,
+                        "query": row.get("query"),
+                        "rust_span": rust_span,
+                        "message": (
+                            f"domain invariant '{row.get('id')}' failed on exit={exit_kind} "
+                            f"in '{row.get('function')}' (model={model})"
+                        ),
+                    }
+                )
+            elif r_verdict != "PASS":
+                domain_ok = False
+        checks["domain_invariants"] = domain_ok
+
     return violations, checks
 
 
@@ -394,6 +430,8 @@ def _unwrap_concverify_payload(
             "violations": violations,
             "simulation": payload.get("simulation"),
             "protocol": payload.get("protocol"),
+            "domain": payload.get("domain") or [],
+            "init_status": payload.get("init_status"),
             "facts": payload.get("facts"),
             "reason": payload.get("reason"),
             "message": payload.get("reason"),

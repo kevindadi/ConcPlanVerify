@@ -11,7 +11,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from concplan.code_verify import dynamic
 from concplan.code_verify.spn_mir import SpnMirRefinementPlugin
 from concplan.code_verify.verifier import StaticVerificationReport
 from concplan.core.concir_client import ConcirClient
@@ -221,55 +220,6 @@ class R3PlanImplAndDynamicGateTests(unittest.TestCase):
             self.assertEqual(rep_part.metadata.get("verification_scope"), "partial_modules")
             self.assertFalse(rep_part.metadata.get("is_global_verdict"))
             self.assertEqual(rep_part.metadata.get("unchecked_modules"), ["second"])
-
-    def test_dynamic_and_native_reject_empty_jsonl_repeated_index_wrong_kind_and_nonzero_exit(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            empty_jsonl = root / "empty.jsonl"
-            empty_jsonl.write_text("", encoding="utf-8")
-            valid_jsonl = root / "valid.jsonl"
-            valid_jsonl.write_text('{"sid":"s1"}\n', encoding="utf-8")
-            spec_p = root / "spec.json"
-            spec_p.write_text("{}", encoding="utf-8")
-
-            def _mock_conform(_prog, tp):
-                if Path(tp).stat().st_size == 0:
-                    return {"status": "empty_trace", "coverage": {"sids_seen": 0, "sids_total": 4}}
-                return {"status": "conformant", "coverage": {"sids_seen": 4, "sids_total": 4}}
-
-            tr_empty = dynamic.TraceRun("native", 0, str(empty_jsonl), False, 0, 1)
-            agg_empty = dynamic.conform_all(
-                spec_p,
-                [tr_empty],
-                conform_runner=_mock_conform,
-                planned_native_runs=1,
-                planned_miri_seeds=0,
-            )
-            self.assertFalse(agg_empty["passed"], agg_empty)
-            self.assertEqual(agg_empty["conformant"], 0, agg_empty)
-            self.assertGreater(agg_empty["empty_trace"], 0, agg_empty)
-
-            tr0 = dynamic.TraceRun("native", 0, str(valid_jsonl), False, 0, 1)
-            tr1 = dynamic.TraceRun("native", 1, str(valid_jsonl), False, 0, 1)
-
-            rep_dup = dynamic.conform_all(spec_p, [tr0, tr0], conform_runner=_mock_conform, planned_native_runs=2, planned_miri_seeds=0)
-            self.assertFalse(rep_dup["passed"], rep_dup)
-            self.assertGreater(rep_dup["duplicate_run"], 0, rep_dup)
-
-            rep_kind = dynamic.conform_all(spec_p, [tr0], conform_runner=_mock_conform, planned_native_runs=0, planned_miri_seeds=1)
-            self.assertFalse(rep_kind["passed"], rep_kind)
-            self.assertGreater(rep_kind["wrong_kind"], 0, rep_kind)
-
-            rep_exit = dynamic.conform_all(
-                spec_p, [replace(tr0, exit_code=101)], conform_runner=_mock_conform, planned_native_runs=1, planned_miri_seeds=0
-            )
-            self.assertFalse(rep_exit["passed"], rep_exit)
-            self.assertGreater(rep_exit["nonzero_exit"], 0, rep_exit)
-
-            rep_same_seq = dynamic.conform_all(
-                spec_p, [tr0, tr1], conform_runner=_mock_conform, planned_native_runs=2, planned_miri_seeds=0
-            )
-            self.assertTrue(rep_same_seq["passed"], rep_same_seq)
 
 
 if __name__ == "__main__":

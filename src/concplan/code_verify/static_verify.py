@@ -12,19 +12,13 @@ from .holes import (
     TYPE_HOLE_PLACEHOLDER_RE,
     attribute_span_to_hole,
     augment_codegen_map_with_hole_ranges,
+    codegen,
     fill_holes_marked,
     fill_type_holes_marked,
     fn_hole_meta_index,
     fn_holes_of,
     list_src_rs_files,
     o3_obligations_of,
-)
-from .lockbud import (
-    LOCKBUD_BUG_KIND_RE,
-    LOCKBUD_DEADLOCK_KINDS,
-    LOCKBUD_TOOLCHAIN,
-    LockbudPlugin,
-    classify_lockbud,
 )
 from .o3_data_guard import O3DataGuardPlugin
 from .rust_lexer import strip_rust_comments_and_literals
@@ -41,10 +35,6 @@ __all__ = [
     "BOUNDED_LOOP_HINT_RE",
     "CompositeStaticVerifier",
     "HOLE_MARKER_RE",
-    "LOCKBUD_BUG_KIND_RE",
-    "LOCKBUD_DEADLOCK_KINDS",
-    "LOCKBUD_TOOLCHAIN",
-    "LockbudPlugin",
     "O3DataGuardPlugin",
     "RUSTC_ERROR_SPAN_RE",
     "SID_ANNOTATION_RE",
@@ -58,7 +48,7 @@ __all__ = [
     "TYPE_HOLE_PLACEHOLDER_RE",
     "attribute_span_to_hole",
     "augment_codegen_map_with_hole_ranges",
-    "classify_lockbud",
+    "codegen",
     "fill_holes_marked",
     "fill_type_holes_marked",
     "fn_hole_meta_index",

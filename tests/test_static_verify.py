@@ -13,7 +13,6 @@ from unittest import mock
 from concplan.code_verify.static_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
-    LockbudPlugin,
     SpnMirRefinementPlugin,
     augment_codegen_map_with_hole_ranges,
     fill_holes_marked,
@@ -255,7 +254,7 @@ class ConcirClientV4MethodsTests(unittest.TestCase):
             ])
             self.assertEqual(rc, 0)
 
-    def test_explain_contract_export_cvn_and_verify_refinement_module(self):
+    def test_explain_contract_and_verify_refinement_module(self):
         contract = self.root / "contract.json"
         contract.write_text('{"name": "demo", "properties": []}', encoding="utf-8")
 
@@ -270,13 +269,6 @@ class ConcirClientV4MethodsTests(unittest.TestCase):
         )
         self.assertEqual((r_exp.kind, r_exp.status), ("semantic", "pass"))
         self.assertIn("--output", r_exp.argv)
-
-        cvn_json = json.dumps({"schema": "unipn-cvn/1", "net": {"places": []}})
-        r_cvn = self._client(STUB_STDOUT=cvn_json, STUB_EXIT="0").export_cvn(
-            self.prog, out_path=self.root / "out" / "cvn.json"
-        )
-        self.assertEqual((r_cvn.kind, r_cvn.status), ("semantic", "pass"))
-        self.assertIn("--output", r_cvn.argv)
 
         ref_json = json.dumps({"schema": "concir-refinement-report/1", "outcome": "pass", "violations": []})
         r_mod = self._client(STUB_STDOUT=ref_json, STUB_EXIT="0").verify_refinement(
@@ -661,28 +653,6 @@ class SpnMirRefinementAndLockbudPluginTests(unittest.TestCase):
         self.assertEqual(rep.status, "unknown")
         self.assertTrue(rep.checks["hole_purity"])
         self.assertFalse(rep.checks["spn_available"])
-
-    def test_lockbud_plugin_unknown_clean_and_detected(self):
-        with mock.patch("concplan.code_verify.lockbud.find_lockbud", return_value=None):
-            rep = LockbudPlugin().verify(skeleton_dir=self.skel, filled_dir=self.filled)
-        self.assertEqual(rep.status, "unknown")
-
-        fake_lb = self.root / "bin" / ("lockbud.exe" if os.name == "nt" else "lockbud")
-        fake_lb.write_text("lb", encoding="utf-8")
-        plugin = LockbudPlugin(lockbud_binary=fake_lb)
-
-        clean_proc = subprocess.CompletedProcess(["cargo"], 0, stdout="ok", stderr="")
-        with mock.patch("concplan.code_verify.lockbud.subprocess.run", return_value=clean_proc):
-            rep_ok = plugin.verify(skeleton_dir=self.skel, filled_dir=self.filled)
-        self.assertEqual(rep_ok.status, "pass")
-
-        bug_proc = subprocess.CompletedProcess(
-            ["cargo"], 0, stdout='{"bug_kind": "ConflictLock"}', stderr=""
-        )
-        with mock.patch("concplan.code_verify.lockbud.subprocess.run", return_value=bug_proc):
-            rep_bug = plugin.verify(skeleton_dir=self.skel, filled_dir=self.filled)
-        self.assertEqual(rep_bug.status, "fail_refinement")
-        self.assertEqual(rep_bug.violations[0].kind, "lockbud_ConflictLock")
 
     def test_spn_plugin_modular_mode_runs_per_module_and_global_summary(self):
         multi_spec = self.root / "multi_spec.json"
