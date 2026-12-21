@@ -73,7 +73,9 @@ class McpProtocolTests(unittest.TestCase):
 
         tools = self.server.handle_message({"jsonrpc": "2.0", "id": 4, "method": "tools/list"})["result"]["tools"]
         tool_names = {t["name"] for t in tools}
-        self.assertEqual(len(tool_names), 17)
+        self.assertEqual(len(tool_names), 19)
+        self.assertIn("concplan_analyze_crate", tool_names)
+        self.assertIn("concplan_verify_domain", tool_names)
         self.assertIn("concplan_plan", tool_names)
         self.assertIn("concplan_revise_plan", tool_names)
         self.assertIn("concplan_build_plan", tool_names)
@@ -130,7 +132,7 @@ class McpProtocolTests(unittest.TestCase):
         self.assertEqual(lines[0], {"jsonrpc": "2.0", "id": 1, "result": {}})
         self.assertEqual(lines[1]["error"]["code"], -32700)
         self.assertEqual(lines[2]["id"], 2)
-        self.assertEqual(len(lines[2]["result"]["tools"]), 17)
+        self.assertEqual(len(lines[2]["result"]["tools"]), 19)
 
 
 class McpOfflineToolsTests(unittest.TestCase):
@@ -307,7 +309,7 @@ class McpOfflineToolsTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
-        self.assertEqual(len(data["tools"]), 17)
+        self.assertEqual(len(data["tools"]), 19)
 
 
 class McpLiveWorkflowTests(unittest.TestCase):

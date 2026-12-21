@@ -165,7 +165,7 @@ def _health_check() -> int:
         sys.path.insert(0, src_dir)
 
     import concplan
-    from concplan.core.toolchain import find_concir_backend, find_lockbud, find_spn
+    from concplan.core.toolchain import find_concir_backend, find_lockbud, find_spn, find_concverify, find_concverify_mir
     from concplan.mcp.server import create_server
 
     concir_bin = find_concir_backend()
@@ -181,6 +181,9 @@ def _health_check() -> int:
 
     report = {
         "concplan_version": concplan.__version__,
+        "concverify": str(find_concverify() or "") or None,
+        "concverify_mir": str(find_concverify_mir() or "") or None,
+        "smt_solver": os.environ.get("CONCVERIFY_SMT_SOLVER") or shutil.which("z3") or shutil.which("cvc5"),
         "python": sys.executable,
         "concir_backend": {
             "available": concir_bin is not None and concir_ok,
@@ -243,6 +246,14 @@ def main(argv: list[str] | None = None) -> int:
             _install_python_package(legacy_openai=args.legacy_openai)
         if not args.skip_concir:
             _build_concir(offline=args.offline)
+        manifest = REPO_ROOT / "backends" / "concverify" / "Cargo.toml"
+        for channel, binary in (("stable", "concverify"), ("nightly-2026-11-25", "concverify-mir")):
+            cmd = ["cargo", f"+{channel}", "build", "--release", "--manifest-path", str(manifest), "--bin", binary]
+            if binary == "concverify-mir":
+                cmd.extend(["-p", "mir-extractor"])
+            if args.offline:
+                cmd.append("--offline")
+            _run(cmd)
         if not args.skip_spn:
             _build_spn(offline=args.offline, require_spn=args.require_spn)
     return _health_check()

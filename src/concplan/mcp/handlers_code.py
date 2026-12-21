@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ..core.concverify_client import ConcverifyClient
 from ..code_verify.conformance import (
     codegen,
     collect_traces,
@@ -224,7 +225,41 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
         out["checks_skipped"] = checks_skipped
         return out
 
+    def unified(args: dict[str, Any], *, domain: bool) -> dict[str, Any]:
+        directory = ws.new_call_dir("concverify")
+        client = ConcverifyClient(timeout=ws.timeout)
+        solver = args.get("solver", "auto")
+        contract = None
+        if "contract" in args:
+            contract = ws.materialize_json(args["contract"], directory, "contract.json", field_name="contract")
+        if domain:
+            if contract is None:
+                raise ValueError("contract required")
+            ir = ws.materialize_json(args["sync_ir"], directory, "sync.json", field_name="sync_ir")
+            return client.verify_domain(ir, contract, directory, solver)
+        mapping = Path(args["codegen_map"]) if args.get("codegen_map") else None
+        return client.analyze_crate(Path(args["crate_dir"]), directory, contract, solver, mapping)
+
+    solver_schema = {"type": "string", "enum": ["auto", "z3", "cvc5"]}
     return [
+        ToolSpec(
+            name="concplan_analyze_crate",
+            description="Compile a trusted Rust crate offline and analyze MIR synchronization, guards and optional domain invariants. Cargo may execute build scripts.",
+            input_schema={"type": "object", "properties": {
+                "crate_dir": {"type": "string"}, "contract": JSON_OR_PATH_SCHEMA,
+                "codegen_map": {"type": "string"}, "solver": solver_schema,
+            }, "required": ["crate_dir"]},
+            handler=lambda args: unified(args, domain=False),
+        ),
+        ToolSpec(
+            name="concplan_verify_domain",
+            description="Verify SyncIR critical-section invariants and report SMT counterexamples or incomplete checks.",
+            input_schema={"type": "object", "properties": {
+                "sync_ir": JSON_OR_PATH_SCHEMA, "contract": JSON_OR_PATH_SCHEMA,
+                "solver": solver_schema,
+            }, "required": ["sync_ir", "contract"]},
+            handler=lambda args: unified(args, domain=True),
+        ),
         ToolSpec(
             name="concplan_codegen_skeleton",
             description="Generate a MIR-clean multi-file Rust skeleton crate (src/main.rs, src/<mod>.rs, src/domain.rs) with SeqHole and TypeHole placeholders.",

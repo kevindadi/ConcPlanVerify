@@ -1,0 +1,21 @@
+[package]
+name = "mir-extractor"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+sync-ir={path="../sync-ir"}
+serde_json.workspace=true
+shellwords="1.1"
+[[bin]]
+name="concverify-mir"
+path="src/main.rs"
+
+
+[dev-dependencies]
+protocol-engine={path="../protocol-engine"}
+[[test]]
+name="compiled"
+path="../../tests/compiled.rs"
+[dev-dependencies.domain-smt]
+path="../domain-smt"
