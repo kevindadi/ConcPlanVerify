@@ -22,6 +22,23 @@ pub struct CirStatementRef {
     pub sid: Option<String>,
 }
 
+pub use diagnostics::{build_interleaving_timeline, enrich_report_timelines, read_source_line};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimelineStep {
+    pub step: usize,
+    pub thread: u32,
+    pub role_fn: String,
+    pub sid: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<sync_ir::sync::SourceSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_line: Option<String>,
+    #[serde(default)]
+    pub held_locks_after: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CausalStep {
     pub seq: usize,
@@ -60,6 +77,9 @@ pub struct DiagnosticRecord {
     /// TraceMap/SCIR-folded causal step sequence filtering out internal branches/gotos.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub causal_trace: Vec<CausalStep>,
+    /// Source-mapped interleaving timeline with running per-thread held locks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interleaving_timeline: Vec<TimelineStep>,
     /// Obligation-driven triage class (`lock_order_deadlock`, `condvar_lost_wakeup`, etc.).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triage_category: Option<String>,
@@ -486,6 +506,7 @@ pub fn verify_with_por<S: TransitionSystem>(
                         counterexample_names: Vec::new(),
                         doom_state: Default::default(),
                         causal_trace: Vec::new(),
+                        interleaving_timeline: Vec::new(),
                         triage_category: Some("unreachable_goal".to_string()),
                     });
                 }
@@ -1068,5 +1089,7 @@ pub fn verify_sync(
         report.por_disabled_reason = Some("incomplete_soundness_boundary".into());
         return report;
     }
-    verify_program_with_por(&ir.program, contract, EngineKind::Petri, por)
+    let mut report = verify_program_with_por(&ir.program, contract, EngineKind::Petri, por);
+    enrich_report_timelines(&mut report, &ir.locations, None);
+    report
 }

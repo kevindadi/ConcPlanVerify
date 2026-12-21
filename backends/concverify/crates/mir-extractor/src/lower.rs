@@ -660,6 +660,9 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
     let pt = points_to::analyze(tcx);
 
     let mut sections = vec![];
+    let mut all_o3_sites = Vec::<(String, BasicBlock, usize)>::new();
+    let mut inst_ins = Map::<String, Map<BasicBlock, Set<String>>>::new();
+    let mut call_held_edges = Vec::<(String, String, Set<String>)>::new();
     let mut initializations = vec![];
     let mut seen_inits = Set::<(points_to::DefKey, BasicBlock)>::new();
     let mut facts = MirFacts::default();
@@ -777,6 +780,7 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
         let (const_locals, struct_inits) = collect_body_inits(tcx, body);
         let mut changes = Map::<BasicBlock, Vec<(String, bool)>>::new();
         let mut sites = vec![];
+        let mut local_call_sites = Vec::<(BasicBlock, String)>::new();
         let mut held = Map::<String, SourceSpan>::new();
         let mut dependencies = Map::<Local, Set<String>>::new();
         let mut decisions = Set::<String>::new();
@@ -1774,6 +1778,7 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                                 .entry(n.clone())
                                 .or_default()
                                 .push((base_target, pos.clone()));
+                            local_call_sites.push((bid, target.clone()));
                             emit!(json!({"kind":"call","func":target}), &pos);
                         }
                         None => {
@@ -1988,10 +1993,23 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
             }
         }
 
-        for (bid, index) in sites {
-            facts.o3_data_guards[index].definitely_held_locks =
-                ins.get(&bid).cloned().unwrap_or_default();
+        for (cbid, callee_name) in local_call_sites {
+            let mut held_at_call = ins.get(&cbid).cloned().unwrap_or_default();
+            if let Some(evts) = changes.get(&cbid) {
+                for (r, acquire) in evts {
+                    if *acquire {
+                        held_at_call.insert(r.clone());
+                    } else {
+                        held_at_call.remove(r);
+                    }
+                }
+            }
+            call_held_edges.push((n.clone(), callee_name, held_at_call));
         }
+        for (bid, index) in sites {
+            all_o3_sites.push((n.clone(), bid, index));
+        }
+        inst_ins.insert(n.clone(), ins.clone());
         let mut unresolved_drop = false;
         for (bid, bb) in body
             .basic_blocks
@@ -2048,6 +2066,51 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
         }
         functions.push(json!({"name":n,"kind":"normal","locals":locals,"body":ops}));
         facts.effects.insert(n, effects);
+    }
+
+    // Interprocedural must-held lockset propagation across local call edges.
+    // A lock is definitely held on entry to a callee only if EVERY call site
+    // reaching it holds that lock (meet by intersection).
+    let mut callers_of = Map::<String, Vec<(String, Set<String>)>>::new();
+    for (caller, callee, local_held) in call_held_edges {
+        callers_of
+            .entry(callee)
+            .or_default()
+            .push((caller, local_held));
+    }
+    let mut entry_held = Map::<String, Set<String>>::new();
+    for _ in 0..(facts.effects.len() + 2) {
+        let mut changed = false;
+        for (callee, edges) in &callers_of {
+            let mut meet: Option<Set<String>> = None;
+            for (caller, local_held) in edges {
+                if caller == callee {
+                    continue;
+                }
+                let mut site_held = entry_held.get(caller).cloned().unwrap_or_default();
+                site_held.extend(local_held.iter().cloned());
+                meet = Some(match meet {
+                    None => site_held,
+                    Some(prev) => prev.intersection(&site_held).cloned().collect(),
+                });
+            }
+            if let Some(m) = meet
+                && entry_held.get(callee) != Some(&m)
+            {
+                entry_held.insert(callee.clone(), m);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (fn_name, bid, index) in all_o3_sites {
+        let mut held_set = entry_held.get(&fn_name).cloned().unwrap_or_default();
+        if let Some(local_set) = inst_ins.get(&fn_name).and_then(|m| m.get(&bid)) {
+            held_set.extend(local_set.iter().cloned());
+        }
+        facts.o3_data_guards[index].definitely_held_locks = held_set;
     }
 
     if let Some(map) = map {

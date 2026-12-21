@@ -1106,3 +1106,487 @@ fn verify_refinement_with_domain_invariants() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn cross_fn_parameterized_abba_deadlock() {
+    use serde_json::Value;
+    let abba_src = r#"use std::sync::{Arc, Mutex};
+fn transfer_locks(x: &Mutex<u64>, y: &Mutex<u64>) {
+    let mut gx = x.lock().unwrap();
+    let mut gy = y.lock().unwrap();
+    *gx = *gx;
+    *gy = *gy;
+}
+fn main() {
+    let a = Arc::new(Mutex::new(1u64));
+    let b = Arc::new(Mutex::new(2u64));
+    let a1 = a.clone();
+    let b1 = b.clone();
+    let h1 = std::thread::spawn(move || transfer_locks(&a1, &b1));
+    let h2 = std::thread::spawn(move || transfer_locks(&b, &a));
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+"#;
+    let pass_src = abba_src.replace("transfer_locks(&b, &a)", "transfer_locks(&a, &b)");
+
+    let cli = ensure_release_cli();
+    let root = std::env::temp_dir().join(format!(
+        "concverify-param-abba-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let crate_dir = root.join("probe");
+    fs::create_dir_all(crate_dir.join("src")).unwrap();
+    fs::write(
+        crate_dir.join("Cargo.toml"),
+        "[workspace]\n[package]\nname='probe'\nversion='0.1.0'\nedition='2024'",
+    )
+    .unwrap();
+
+    // Deadlock case via real analyze-crate CLI (verifies source_line & interleaving_timeline)
+    fs::write(crate_dir.join("src/main.rs"), abba_src).unwrap();
+    let out = Command::new(&cli)
+        .env("CONCVERIFY_MIR", env!("CARGO_BIN_EXE_concverify-mir"))
+        .args(["analyze-crate", crate_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["verdict"], "FAIL", "{report}");
+    assert_eq!(
+        report["facts"]["soundness_boundary"]["alias_complete"], true,
+        "{report}"
+    );
+    let diags = report["protocol"]["diagnostics"].as_array().unwrap();
+    assert!(
+        diags.iter().any(|d| {
+            d["triage_category"] == "lock_order_deadlock"
+                && d["interleaving_timeline"]
+                    .as_array()
+                    .is_some_and(|tl| !tl.is_empty() && tl.iter().any(|s| s["source_line"].is_string()))
+        }),
+        "{report}"
+    );
+
+    // Consistent order case -> PASS, complete == true
+    fs::write(crate_dir.join("src/main.rs"), &pass_src).unwrap();
+    let ir_pass = extract("param_abba_pass", &pass_src);
+    assert!(ir_pass.facts.soundness_boundary.alias_complete, "{:?}", ir_pass.facts.soundness_boundary);
+    assert_eq!(check(&ir_pass), Outcome::Pass, "{:?}", ir_pass.program);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn struct_field_alias_disambiguation() {
+    let src = r#"use std::sync::{Arc, Mutex};
+struct Vault { left: Mutex<u64>, right: Mutex<u64> }
+fn lock_left_then_right(v: &Vault) {
+    let _l = v.left.lock().unwrap();
+    let _r = v.right.lock().unwrap();
+}
+fn lock_right(v: &Vault) {
+    let _r = v.right.lock().unwrap();
+}
+fn main() {
+    let v = Arc::new(Vault { left: Mutex::new(0), right: Mutex::new(0) });
+    let v1 = v.clone();
+    let h1 = std::thread::spawn(move || lock_left_then_right(&v1));
+    let h2 = std::thread::spawn(move || lock_right(&v));
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+"#;
+    let ir = extract("vault_fields", src);
+    assert!(
+        ir.facts.soundness_boundary.alias_complete,
+        "{:?}",
+        ir.facts.soundness_boundary
+    );
+    let res_names: Vec<&str> = ir.program.modules[0]
+        .resources
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert!(
+        res_names.contains(&"lock_left") && res_names.contains(&"lock_right"),
+        "{res_names:?}"
+    );
+    assert_eq!(check(&ir), Outcome::Pass, "{:?}", ir.program);
+}
+
+#[test]
+fn section_inlines_local_method_and_catches_unwind() {
+    use serde_json::{Value, json};
+    let buggy_src = r#"use std::sync::Mutex;
+struct Pair { a: u64, b: u64 }
+impl Pair {
+    fn debit(&mut self, amt: u64) {
+        self.a -= amt;
+    }
+    fn credit(&mut self, amt: u64) {
+        self.b += amt;
+    }
+}
+fn transfer(m: &Mutex<Pair>, amt: u64) {
+    let mut g = m.lock().unwrap();
+    if g.a >= amt {
+        g.debit(amt);
+        g.credit(amt);
+    }
+}
+fn main() {
+    let m = Mutex::new(Pair { a: 10, b: 20 });
+    transfer(&m, 5);
+}
+"#;
+    let fixed_src = r#"use std::sync::Mutex;
+struct Pair { a: u64, b: u64 }
+impl Pair {
+    fn try_transfer(&mut self, amt: u64) -> Option<()> {
+        let na = self.a.checked_sub(amt)?;
+        let nb = self.b.checked_add(amt)?;
+        self.a = na;
+        self.b = nb;
+        Some(())
+    }
+}
+fn transfer(m: &Mutex<Pair>, amt: u64) -> Option<()> {
+    let mut g = m.lock().unwrap();
+    g.try_transfer(amt)
+}
+fn main() {
+    let m = Mutex::new(Pair { a: 10, b: 20 });
+    let _ = transfer(&m, 5);
+}
+"#;
+    let cli = ensure_release_cli();
+    let root = std::env::temp_dir().join(format!(
+        "concverify-inline-sec-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let crate_dir = root.join("probe");
+    fs::create_dir_all(crate_dir.join("src")).unwrap();
+    fs::write(
+        crate_dir.join("Cargo.toml"),
+        "[workspace]\n[package]\nname='probe'\nversion='0.1.0'\nedition='2024'",
+    )
+    .unwrap();
+    let contract = json!({
+        "name": "pair_conservation",
+        "domain_invariants": [{
+            "kind": "conservation",
+            "id": "sum_ok",
+            "scope": {"structs": ["Pair"]},
+            "expr_lhs": {"Bin": ["Add", {"Var": "a"}, {"Var": "b"}]},
+            "expr_rhs": {"Bin": ["Add", {"Pre": "a"}, {"Pre": "b"}]}
+        }]
+    });
+    fs::write(root.join("c.json"), contract.to_string()).unwrap();
+
+    // Buggy: UnwindExit inside callee `Pair::credit` with counterexample summaries & source_line
+    fs::write(crate_dir.join("src/main.rs"), buggy_src).unwrap();
+    let out = Command::new(&cli)
+        .env("CONCVERIFY_MIR", env!("CARGO_BIN_EXE_concverify-mir"))
+        .args([
+            "analyze-crate",
+            crate_dir.to_str().unwrap(),
+            "--contract",
+            root.join("c.json").to_str().unwrap(),
+            "--require-init",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let buggy_rep: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let unwind_fail = buggy_rep["domain"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["verdict"] == "FAIL" && r["exit"] == "UnwindExit")
+        .unwrap_or_else(|| panic!("expected UnwindExit fail: {buggy_rep}"));
+    let cx = &unwind_fail["counterexample"];
+    assert!(cx["pre_summary"].as_str().is_some_and(|s| s.starts_with("pre:")), "{unwind_fail}");
+    assert!(cx["post_summary"].as_str().is_some_and(|s| s.contains("UnwindExit")), "{unwind_fail}");
+    assert!(cx["source_line"].as_str().is_some_and(|s| s.contains("self.b += amt")), "{unwind_fail}");
+
+    // Checked: PASS, complete == true
+    fs::write(crate_dir.join("src/main.rs"), fixed_src).unwrap();
+    let out_ok = Command::new(&cli)
+        .env("CONCVERIFY_MIR", env!("CARGO_BIN_EXE_concverify-mir"))
+        .args([
+            "analyze-crate",
+            crate_dir.to_str().unwrap(),
+            "--contract",
+            root.join("c.json").to_str().unwrap(),
+            "--require-init",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out_ok.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out_ok.stdout),
+        String::from_utf8_lossy(&out_ok.stderr)
+    );
+    let ok_rep: Value = serde_json::from_slice(&out_ok.stdout).unwrap();
+    assert_eq!(ok_rep["complete"], true, "{ok_rep}");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn init_state_through_constructor_helper() {
+    use serde_json::{Value, json};
+    let make_src = |a: i64, b: i64| {
+        format!(
+            r#"use std::sync::Mutex;
+struct Pair {{ a: i64, b: i64 }}
+impl Pair {{
+    fn new(a: i64, b: i64) -> Self {{
+        Self {{ a, b }}
+    }}
+}}
+fn touch(m: &Mutex<Pair>) {{
+    let mut g = m.lock().unwrap();
+    if g.a >= 0 {{
+        g.a = g.a;
+    }}
+}}
+fn main() {{
+    let m = Mutex::new(Pair::new({a}, {b}));
+    touch(&m);
+}}
+"#
+        )
+    };
+    let good_ir = extract("ctor_good", &make_src(10, 20));
+    let good_init = &good_ir.initializations[0];
+    assert!(good_init.complete, "{good_init:?}");
+    assert_eq!(good_init.values.get("a"), Some(&Expr::Int(10)));
+    assert_eq!(good_init.values.get("b"), Some(&Expr::Int(20)));
+
+    let bad_ir = extract("ctor_bad", &make_src(-1, 5));
+    let bad_init = &bad_ir.initializations[0];
+    assert!(bad_init.complete, "{bad_init:?}");
+    assert_eq!(bad_init.values.get("a"), Some(&Expr::Int(-1)));
+
+    let cli = ensure_release_cli();
+    let root = std::env::temp_dir().join(format!(
+        "concverify-ctor-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let contract = json!({
+        "name": "nonneg_a",
+        "domain_invariants": [{
+            "kind": "bounds",
+            "id": "a_nonneg",
+            "expr": {"Var": "a"},
+            "min": {"Int": 0},
+            "max": {"Int": 100}
+        }]
+    });
+    fs::write(root.join("c.json"), contract.to_string()).unwrap();
+    fs::write(root.join("bad.json"), serde_json::to_vec(&bad_ir).unwrap()).unwrap();
+    let out = Command::new(&cli)
+        .args(["verify-domain", root.join("bad.json").to_str().unwrap(), root.join("c.json").to_str().unwrap(), "--require-init"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stdout));
+    let rep: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        rep["domain"].as_array().unwrap().iter().any(|r| r["exit"] == "Init" && r["verdict"] == "FAIL"),
+        "{rep}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn std_thread_scope_verified() {
+    let pass_src = r#"use std::sync::Mutex;
+fn main() {
+    let a = Mutex::new(0u64);
+    let b = Mutex::new(0u64);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let _ga = a.lock().unwrap();
+            let _gb = b.lock().unwrap();
+        });
+        s.spawn(|| {
+            let _ga = a.lock().unwrap();
+            let _gb = b.lock().unwrap();
+        });
+    });
+}
+"#;
+    let abba_src = r#"use std::sync::Mutex;
+fn main() {
+    let a = Mutex::new(0u64);
+    let b = Mutex::new(0u64);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let _ga = a.lock().unwrap();
+            let _gb = b.lock().unwrap();
+        });
+        s.spawn(|| {
+            let _gb = b.lock().unwrap();
+            let _ga = a.lock().unwrap();
+        });
+    });
+}
+"#;
+    let ir_pass = extract("scope_pass", pass_src);
+    assert!(
+        ir_pass.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_pass.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_pass), Outcome::Pass, "{:?}", ir_pass.program);
+
+    let ir_abba = extract("scope_abba", abba_src);
+    assert!(
+        ir_abba.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_abba.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_abba), Outcome::Fail, "{:?}", ir_abba.program);
+}
+
+#[test]
+fn std_sync_barrier_pass_and_deadlock() {
+    let make_src = |parties: usize| {
+        format!(
+            r#"use std::sync::{{Arc, Barrier}};
+fn main() {{
+    let bar = Arc::new(Barrier::new({parties}));
+    let b1 = bar.clone();
+    let h1 = std::thread::spawn(move || {{
+        b1.wait();
+    }});
+    let h2 = std::thread::spawn(move || {{
+        bar.wait();
+    }});
+    h1.join().unwrap();
+    h2.join().unwrap();
+}}
+"#
+        )
+    };
+    let ir_pass = extract("barrier_pass", &make_src(2));
+    assert!(
+        ir_pass.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_pass.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_pass), Outcome::Pass, "{:?}", ir_pass.program);
+
+    let ir_dl = extract("barrier_dl", &make_src(3));
+    assert!(
+        ir_dl.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_dl.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_dl), Outcome::Fail, "{:?}", ir_dl.program);
+}
+
+#[test]
+fn try_lock_branch_no_false_unlock() {
+    let src = r#"use std::sync::Mutex;
+fn main() {
+    let m = Mutex::new(0u64);
+    if let Ok(mut g) = m.try_lock() {
+        *g += 1;
+    }
+}
+"#;
+    let ir = extract("try_lock", src);
+    assert!(
+        ir.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir), Outcome::Pass, "{:?}", ir.program);
+}
+
+#[test]
+fn multi_channel_distinct_instances() {
+    let src = r#"use std::sync::mpsc;
+fn main() {
+    let (req_tx, req_rx) = mpsc::sync_channel(1);
+    let (resp_tx, resp_rx) = mpsc::sync_channel(1);
+    req_tx.send(1).unwrap();
+    let _q = req_rx.recv().unwrap();
+    resp_tx.send(2).unwrap();
+    let _r = resp_rx.recv().unwrap();
+}
+"#;
+    let ir = extract("multi_chan", src);
+    assert!(
+        ir.facts.soundness_boundary.alias_complete,
+        "{:?}",
+        ir.facts.soundness_boundary
+    );
+    let chans: Vec<&str> = ir.program.modules[0]
+        .resources
+        .iter()
+        .filter(|r| r.res_type == "Channel")
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(chans.len(), 2, "{chans:?}");
+    assert!(!chans.contains(&"mailbox"), "{chans:?}");
+}
+
+#[test]
+fn atomic_fetch_sub_swap_and_weak_cas() {
+    let src = r#"use std::sync::atomic::{AtomicU64, Ordering::*};
+static CNT: AtomicU64 = AtomicU64::new(10);
+fn main() {
+    let _ = CNT.fetch_sub(1, AcqRel);
+    let _ = CNT.swap(5, SeqCst);
+    let _ = CNT.compare_exchange_weak(5, 6, AcqRel, Relaxed);
+}
+"#;
+    let ir = extract("atom_extra", src);
+    assert!(
+        ir.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir.facts.soundness_boundary
+    );
+    let body = &ir.program.modules[0].functions[0].body;
+    let has_nondet_branch = body.iter().any(|s| {
+        matches!(
+            s.op,
+            sync_ir::ast::Op::Branch {
+                nondeterministic: true,
+                ..
+            }
+        )
+    });
+    assert!(has_nondet_branch, "{body:?}");
+}

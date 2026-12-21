@@ -114,6 +114,10 @@ class Diagnosis:
                 model = cx.get("model")
                 query = cx.get("query")
                 span = cx.get("span")
+                pre_summary = cx.get("pre_summary")
+                post_summary = cx.get("post_summary")
+                post_values = cx.get("post_values")
+                source_line = cx.get("source_line")
                 parts = [f"id=`{inv_id}`"]
                 if fn:
                     parts.append(f"fn=`{fn}`")
@@ -121,11 +125,38 @@ class Diagnosis:
                     parts.append(f"exit=`{exit_kind}`")
                 if span:
                     parts.append(f"span=`{span}`")
+                if pre_summary:
+                    parts.append(f"{pre_summary}")
+                if post_summary:
+                    parts.append(f"{post_summary}")
+                if post_values:
+                    parts.append(f"post_values={json.dumps(post_values, sort_keys=True, ensure_ascii=False)}")
+                if source_line:
+                    parts.append(f"code=`{source_line}`")
                 if model:
                     parts.append(f"model={json.dumps(model, sort_keys=True, ensure_ascii=False)}")
                 if query:
                     parts.append(f"smt2=`{query}`")
                 lines.append(f"  - {', '.join(parts)}")
+        timelines: list[dict[str, Any]] = []
+        for item in self.details:
+            tl = item.get("interleaving_timeline")
+            if isinstance(tl, list) and tl:
+                timelines.extend(step for step in tl if isinstance(step, dict))
+                break
+        if timelines:
+            lines.append("- Interleaving Timeline:")
+            for step in timelines[:16]:
+                sno = step.get("step", "?")
+                tid = step.get("thread", "?")
+                rfn = step.get("role_fn") or ""
+                sp = _fmt_span(step.get("span"))
+                loc = f" @ {sp}" if sp else ""
+                act = step.get("action") or ""
+                holds = step.get("held_locks_after") or []
+                code = step.get("source_line")
+                tail = f" | `{code}`" if code else ""
+                lines.append(f"  - Step {sno} [T{tid} {rfn}{loc}] {act} | holds=[{', '.join(holds)}]{tail}")
         if self.details:
             lines.append("- Actionable Findings:")
             for item in self.details[:10]:
@@ -417,7 +448,8 @@ class DiagnosticRouter:
             for row in domain_fails:
                 sp_str = _fmt_span(row.span)
                 exit_k = row.exit or "Normal"
-                cx = {
+                raw_cx = row.counterexample if isinstance(row.counterexample, dict) else {}
+                cx: dict[str, Any] = {
                     "id": row.id,
                     "function": row.function,
                     "exit": exit_k,
@@ -425,6 +457,9 @@ class DiagnosticRouter:
                     "model": dict(row.model),
                     "query": row.query,
                 }
+                for key in ("pre_values", "post_values", "pre_summary", "post_summary", "source_line"):
+                    if raw_cx.get(key) is not None:
+                        cx[key] = raw_cx[key]
                 counterexamples.append(cx)
                 hint = ""
                 if exit_k == "UnwindExit":
@@ -435,12 +470,21 @@ class DiagnosticRouter:
                     hint = " Validate fallible operations (`?`/early Err return) BEFORE mutating guarded state."
                 elif exit_k == "DropExit":
                     hint = " Restore the invariant before explicitly dropping the lock guard."
+                trace_bits = []
+                if cx.get("pre_summary"):
+                    trace_bits.append(str(cx["pre_summary"]))
+                if cx.get("post_summary"):
+                    trace_bits.append(str(cx["post_summary"]))
+                if cx.get("source_line"):
+                    trace_bits.append(f"code=`{cx['source_line']}`")
+                trace_msg = ("; " + "; ".join(trace_bits)) if trace_bits else ""
                 details.append(
                     {
                         **cx,
                         "message": (
                             f"Domain invariant `{row.id}` FAILED in `{row.function}` on exit `{exit_k}`"
                             + (f" at {sp_str}" if sp_str else "")
+                            + trace_msg
                             + f" with counterexample model={json.dumps(row.model, sort_keys=True)}"
                             + (f" (query: {row.query})" if row.query else "")
                             + f".{hint}"
@@ -461,14 +505,23 @@ class DiagnosticRouter:
         if res.verdict == Verdict.FAIL:
             if _is_deadlock_protocol_failure(res):
                 diags = [dict(d) for d in (res.protocol.diagnostics if res.protocol else ())]
+                spans = []
+                for d in diags:
+                    for step in d.get("interleaving_timeline") or []:
+                        if isinstance(step, dict):
+                            sp = _fmt_span(step.get("span"))
+                            if sp and sp not in spans:
+                                spans.append(sp)
                 return Diagnosis(
                     category="lock_order_deadlock",
                     next_action="deterministic_repair",
                     verdict=res.verdict.value,
                     summary="Lock-order deadlock / cycle detected; run deterministic zero-token `concverify repair` first.",
                     details=diags or [{"message": "deadlock or lock-order cycle detected"}],
+                    spans=spans,
                 )
             details = []
+            spans = []
             if res.simulation is not None and not res.simulation.ok:
                 details.append(
                     {
@@ -485,7 +538,13 @@ class DiagnosticRouter:
                 )
             if res.protocol is not None:
                 for d in res.protocol.diagnostics:
-                    details.append(dict(d))
+                    dd = dict(d)
+                    for step in dd.get("interleaving_timeline") or []:
+                        if isinstance(step, dict):
+                            sp = _fmt_span(step.get("span"))
+                            if sp and sp not in spans:
+                                spans.append(sp)
+                    details.append(dd)
             next_act = (
                 "escalate_to_plan"
                 if res.command in ("verify-refinement", "analyze-crate")
@@ -497,6 +556,7 @@ class DiagnosticRouter:
                 verdict=res.verdict.value,
                 summary=f"Protocol or stuttering refinement check failed during `{res.command}`.",
                 details=details or [{"message": res.reason or "protocol or refinement check failed"}],
+                spans=spans,
             )
 
         # 6. Solver unavailable or timeout

@@ -179,6 +179,7 @@ class DomainCheckRow:
     span: dict[str, Any] | None = None
     model: dict[str, str] = field(default_factory=dict)
     query: str | None = None
+    counterexample: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "DomainCheckRow":
@@ -191,6 +192,8 @@ class DomainCheckRow:
         raw_span = data.get("span")
         span = dict(raw_span) if isinstance(raw_span, dict) else None
         raw_exit = data.get("exit")
+        raw_cx = data.get("counterexample")
+        cx = dict(raw_cx) if isinstance(raw_cx, dict) else None
         return cls(
             function=str(data.get("function") or ""),
             id=str(data.get("id") or ""),
@@ -201,10 +204,11 @@ class DomainCheckRow:
             span=span,
             model=model,
             query=str(data["query"]) if data.get("query") is not None else None,
+            counterexample=cx,
         )
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "function": self.function,
             "id": self.id,
             "verdict": self.verdict,
@@ -215,6 +219,9 @@ class DomainCheckRow:
             "model": dict(self.model),
             "query": self.query,
         }
+        if self.counterexample is not None:
+            out["counterexample"] = dict(self.counterexample)
+        return out
 
 
 @dataclass(frozen=True)

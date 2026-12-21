@@ -1,4 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::Path;
+use sync_ir::sync::SourceSpan;
 
 
 use crate::engine::graph::StateGraph;
@@ -13,7 +15,7 @@ use crate::sem::system::{
 };
 use petri_core::analysis::obligations::BugKind;
 
-use super::{CausalStep, CirStatementRef, DiagnosticRecord, VerificationReport};
+use super::{CausalStep, CirStatementRef, DiagnosticRecord, TimelineStep, VerificationReport};
 
 pub(super) fn report_early(
     outcome: Outcome,
@@ -133,6 +135,7 @@ pub(super) fn make_diagnostic<S: TransitionSystem>(
         counterexample_names: ce_names,
         doom_state,
         causal_trace,
+        interleaving_timeline: Vec::new(),
         triage_category,
     }
 }
@@ -363,6 +366,145 @@ pub(super) fn fold_causal_trace(program: &SemProgram, ce: &[StepLabel]) -> Vec<C
         });
     }
     out
+}
+
+/// Read the trimmed 1-indexed source line referenced by `span`, if accessible.
+pub fn read_source_line(base_dir: Option<&Path>, span: &SourceSpan) -> Option<String> {
+    if span.file.is_empty() || span.line == 0 {
+        return None;
+    }
+    let raw = Path::new(&span.file);
+    let path = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else if let Some(dir) = base_dir {
+        dir.join(raw)
+    } else {
+        raw.to_path_buf()
+    };
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.lines().nth((span.line - 1) as usize)?.trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
+fn parse_action_resource(action: &str, prefix: &str) -> Option<(String, Option<String>)> {
+    let inner = action.strip_prefix(prefix)?.strip_prefix('(')?.strip_suffix(')')?;
+    let mut parts = inner.split(',').map(str::trim);
+    let res = parts.next()?.to_string();
+    let phase = parts.last().filter(|_| inner.contains(',')).map(str::to_string);
+    Some((res, phase))
+}
+
+/// Enrich a folded `causal_trace` with `SourceSpan`, `source_line`, and running
+/// per-thread `held_locks_after` (accounting for contention vs acquisition).
+pub fn build_interleaving_timeline(
+    causal_trace: &[CausalStep],
+    locations: &BTreeMap<String, SourceSpan>,
+    project_dir: Option<&Path>,
+) -> Vec<TimelineStep> {
+    let mut mutex_owner: BTreeMap<String, u32> = BTreeMap::new();
+    let mut rw_writer: BTreeMap<String, u32> = BTreeMap::new();
+    let mut rw_readers: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    let mut held_by_thread: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+
+    let push_lock = |held: &mut BTreeMap<u32, Vec<String>>, tid: u32, res: &str| {
+        let v = held.entry(tid).or_default();
+        if !v.iter().any(|x| x == res) {
+            v.push(res.to_string());
+        }
+    };
+    let remove_lock = |held: &mut BTreeMap<u32, Vec<String>>, tid: u32, res: &str| {
+        if let Some(v) = held.get_mut(&tid) {
+            v.retain(|x| x != res);
+        }
+    };
+
+    let mut out = Vec::with_capacity(causal_trace.len());
+    for (idx, step) in causal_trace.iter().enumerate() {
+        let tid = step.thread;
+        let act = step.action.as_str();
+        if let Some((res, _)) = parse_action_resource(act, "mutex_lock") {
+            if mutex_owner.get(&res).copied().is_none() {
+                mutex_owner.insert(res.clone(), tid);
+                push_lock(&mut held_by_thread, tid, &res);
+            }
+        } else if let Some((res, _)) = parse_action_resource(act, "mutex_unlock") {
+            if mutex_owner.get(&res).copied() == Some(tid) {
+                mutex_owner.remove(&res);
+                remove_lock(&mut held_by_thread, tid, &res);
+            }
+        } else if let Some((res, _)) = parse_action_resource(act, "rwlock_read") {
+            if rw_writer.get(&res).copied().is_none() {
+                rw_readers.entry(res.clone()).or_default().insert(tid);
+                push_lock(&mut held_by_thread, tid, &res);
+            }
+        } else if let Some((res, _)) = parse_action_resource(act, "rwlock_write") {
+            let no_readers = rw_readers.get(&res).is_none_or(BTreeSet::is_empty);
+            if rw_writer.get(&res).copied().is_none() && no_readers {
+                rw_writer.insert(res.clone(), tid);
+                push_lock(&mut held_by_thread, tid, &res);
+            }
+        } else if let Some((res, _)) = parse_action_resource(act, "rwlock_unlock") {
+            if rw_writer.get(&res).copied() == Some(tid) {
+                rw_writer.remove(&res);
+                remove_lock(&mut held_by_thread, tid, &res);
+            } else if let Some(rs) = rw_readers.get_mut(&res)
+                && rs.remove(&tid)
+            {
+                remove_lock(&mut held_by_thread, tid, &res);
+            }
+        } else if let Some(inner) = act
+            .strip_prefix("condvar_wait(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+            if parts.len() >= 3 {
+                let lock = parts[1];
+                let phase = parts[2];
+                if phase == "Reacquire" {
+                    if mutex_owner.get(lock).copied().is_none() {
+                        mutex_owner.insert(lock.to_string(), tid);
+                        push_lock(&mut held_by_thread, tid, lock);
+                    }
+                } else if mutex_owner.get(lock).copied() == Some(tid) {
+                    mutex_owner.remove(lock);
+                    remove_lock(&mut held_by_thread, tid, lock);
+                }
+            }
+        }
+
+        let loc_key = format!("{}::{}", step.role_fn, step.sid);
+        let span = locations.get(&loc_key).cloned();
+        let source_line = span
+            .as_ref()
+            .and_then(|sp| read_source_line(project_dir, sp));
+        let held_locks_after = held_by_thread.get(&tid).cloned().unwrap_or_default();
+
+        out.push(TimelineStep {
+            step: idx + 1,
+            thread: tid,
+            role_fn: step.role_fn.clone(),
+            sid: step.sid.clone(),
+            action: step.action.clone(),
+            span,
+            source_line,
+            held_locks_after,
+        });
+    }
+    out
+}
+
+/// Populate `interleaving_timeline` on every diagnostic record in `report`.
+pub fn enrich_report_timelines(
+    report: &mut VerificationReport,
+    locations: &BTreeMap<String, SourceSpan>,
+    project_dir: Option<&Path>,
+) {
+    for diag in &mut report.diagnostics {
+        if !diag.causal_trace.is_empty() {
+            diag.interleaving_timeline =
+                build_interleaving_timeline(&diag.causal_trace, locations, project_dir);
+        }
+    }
 }
 
 pub(super) fn classify_triage(
