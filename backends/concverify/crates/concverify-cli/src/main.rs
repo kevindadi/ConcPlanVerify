@@ -189,8 +189,38 @@ fn run(a: &[String]) -> Result<Value> {
             ));
         }
         let spec = load(flag("--spec")?)?;
+        let facts = &ir.facts;
+        if facts.o1_purity.iter().any(|p| !p.pure)
+            || !facts.lock_across_await.is_empty()
+            || !facts.toctou_splits.is_empty()
+            || facts.o3_data_guards.iter().any(|g| {
+                g.required_lock
+                    .as_ref()
+                    .is_some_and(|r| !g.definitely_held_locks.contains(r))
+            })
+        {
+            return Ok(response(
+                "FAIL",
+                false,
+                json!({"facts":facts,"reason":"implementation_static_violation"}),
+            ));
+        }
+        let report = verify_sync(&ir, &contract, false);
+        if report.outcome != Outcome::Pass || !report.complete {
+            return Ok(response(
+                report.outcome.as_str(),
+                report.complete,
+                json!({"protocol":report,"facts":ir.facts}),
+            ));
+        }
+        let map = opt(a, "--codegen-map").map(read).transpose()?;
         return Ok(
-            match refinement::sync::compare(&ir, &spec, &(&contract.bounds).into()) {
+            match refinement::sync::compare_mapped(
+                &ir,
+                &spec,
+                &(&contract.bounds).into(),
+                map.as_ref(),
+            ) {
                 Err(o) => response(
                     o.as_str(),
                     false,
@@ -206,7 +236,7 @@ fn run(a: &[String]) -> Result<Value> {
                         "FAIL"
                     },
                     true,
-                    json!({"simulation":r}),
+                    json!({"simulation":r,"protocol":report}),
                 ),
             },
         );

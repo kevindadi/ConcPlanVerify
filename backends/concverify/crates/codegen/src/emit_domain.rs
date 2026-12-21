@@ -32,10 +32,8 @@ impl<'a> Gen<'a> {
             program,
             lines: Vec::new(),
             current_file: "src/main.rs".to_string(),
-            sids: BTreeMap::new(),
             holes: Vec::new(),
             type_holes: Vec::new(),
-            tags: Vec::new(),
             hole_seq: 0,
             named_types,
             anon_structs: BTreeMap::new(),
@@ -311,13 +309,6 @@ impl<'a> Gen<'a> {
         Ok(Some(self.domain_lines.join("\n") + "\n"))
     }
 
-    pub(crate) fn resource_payload_ty(&mut self, r: ResourceId) -> Result<String, String> {
-        let res = self.program.resource(r).clone();
-        match &res.ty {
-            Some(bt) => self.resolve_rust_ty(res.module, res.raw_ty.as_ref(), bt, false),
-            None => Ok("()".to_string()),
-        }
-    }
 
     pub(crate) fn line(&self) -> usize {
         self.lines.len() + 1
@@ -336,10 +327,6 @@ impl<'a> Gen<'a> {
         sync_ir::fqn::fqn(self.program.module_name(res.module), &res.name)
     }
 
-    pub(crate) fn function_fqn(&self, f: protocol_engine::sem::ids::FunctionId) -> String {
-        let fun = self.program.function(f);
-        sync_ir::fqn::fqn(self.program.module_name(fun.module), &fun.name)
-    }
 
     pub(crate) fn field(&self, r: ResourceId) -> String {
         let res = self.program.resource(r);
@@ -407,17 +394,6 @@ impl<'a> Gen<'a> {
         }
     }
 
-    pub(crate) fn render_shared_write(&self, r: ResourceId, val_expr: &str) -> String {
-        let f = self.field(r);
-        let res = self.program.resource(r);
-        match res.kind {
-            ResKind::Var => format!("shared.{f}.write({val_expr});"),
-            ResKind::Atomic if self.is_std_atomic(r) => {
-                format!("shared.{f}.store({val_expr}, std::sync::atomic::Ordering::SeqCst);")
-            }
-            _ => format!("*shared.{f}.lock().unwrap() = {val_expr};"),
-        }
-    }
 
     pub(crate) fn render_expr(&mut self, module: &str, function: &str, sid: &str, e: &LExpr) -> String {
         match e {

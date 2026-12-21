@@ -1,5 +1,5 @@
 //! Weak simulation over two complete colored graphs. Local control steps
-//! stutter. Observable labels retain the role, operation and binding phase.
+//! stutter. Observable labels pair operations with canonical resources.
 use crate::engine::{
     graph::{ExploreOptions, explore_system},
     hln::UnipnEngine,
@@ -18,7 +18,11 @@ struct Graph {
     held: Vec<bool>,
 }
 
-fn graph(ir: &SyncIR, bounds: &AnalysisBounds) -> Result<Graph, Outcome> {
+fn graph(
+    map: Option<&serde_json::Value>,
+    ir: &SyncIR,
+    bounds: &AnalysisBounds,
+) -> Result<Graph, Outcome> {
     if !ir.facts.soundness_boundary.complete() {
         return Err(Outcome::Unknown);
     }
@@ -51,6 +55,7 @@ fn graph(ir: &SyncIR, bounds: &AnalysisBounds) -> Result<Graph, Outcome> {
     {
         return Err(Outcome::Unknown);
     }
+    let terminal = out.graph.states.len();
     let mut g = Graph {
         edges: vec![],
         blocked: vec![],
@@ -58,6 +63,10 @@ fn graph(ir: &SyncIR, bounds: &AnalysisBounds) -> Result<Graph, Outcome> {
     };
     for (i, state) in out.graph.states.iter().enumerate() {
         let successors = &out.graph.edges[i];
+        // A terminating implementation must match termination in the design.
+        if net.is_finished(state) {
+            g.edges.push((i, terminal, Some("complete".into())));
+        }
         g.blocked
             .push(successors.is_empty() && !net.is_finished(state));
         g.held
@@ -73,27 +82,28 @@ fn graph(ir: &SyncIR, bounds: &AnalysisBounds) -> Result<Graph, Outcome> {
                     .iter()
                     .find(|s| s.sid == *sid)
                     .ok_or(Outcome::Unknown)?;
-                match stmt.op {
-                    Op::Nop
-                    | Op::Goto { .. }
-                    | Op::AssignLocal { .. }
-                    | Op::Branch { .. }
-                    | Op::Switch { .. }
-                        if stmt.milestone.is_none() =>
-                    {
-                        None
+                // Calls, closures, joins and scope scaffolding stutter. Spawn and join
+                // constraints are still enforced by the two independently explored nets.
+                match &stmt.op {
+                    Op::WriteShared { .. } | Op::ReadShared { .. } => None,
+                    op => {
+                        if let Some(resource) = op.resource_name() {
+                            let short = resource.rsplit("::").next().unwrap();
+                            let field = short.strip_prefix("lock_").unwrap_or(short);
+                            let mapped = map
+                                .and_then(|m| m["resources"].as_array())
+                                .and_then(|rows| rows.iter().find(|r| r["field"] == field))
+                                .and_then(|r| r["fqn"].as_str());
+                            let key = mapped.and_then(|x| x.rsplit("::").next()).unwrap_or(field);
+                            let wire = serde_json::to_value(op).map_err(|_| Outcome::Invalid)?;
+                            Some(format!(
+                                "{}:{key}",
+                                wire["kind"].as_str().ok_or(Outcome::Invalid)?
+                            ))
+                        } else {
+                            None
+                        }
                     }
-                    _ => Some(
-                        serde_json::to_string(&(
-                            module,
-                            &f.name,
-                            step.thread,
-                            step.origin.phase,
-                            &stmt.op,
-                            &stmt.milestone,
-                        ))
-                        .map_err(|_| Outcome::Invalid)?,
-                    ),
                 }
             } else {
                 None
@@ -101,6 +111,8 @@ fn graph(ir: &SyncIR, bounds: &AnalysisBounds) -> Result<Graph, Outcome> {
             g.edges.push((i, *j, label));
         }
     }
+    g.blocked.push(false);
+    g.held.push(false);
     Ok(g)
 }
 
@@ -109,8 +121,16 @@ pub fn compare(
     specification: &SyncIR,
     bounds: &AnalysisBounds,
 ) -> Result<StutteringResult<String>, Outcome> {
-    let a = graph(implementation, bounds)?;
-    let b = graph(specification, bounds)?;
+    compare_mapped(implementation, specification, bounds, None)
+}
+pub fn compare_mapped(
+    implementation: &SyncIR,
+    specification: &SyncIR,
+    bounds: &AnalysisBounds,
+    map: Option<&serde_json::Value>,
+) -> Result<StutteringResult<String>, Outcome> {
+    let a = graph(map, implementation, bounds)?;
+    let b = graph(None, specification, bounds)?;
     let edges = a
         .edges
         .into_iter()

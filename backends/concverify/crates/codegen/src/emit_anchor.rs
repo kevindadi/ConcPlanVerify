@@ -604,8 +604,14 @@ pub(crate) fn generate_anchor(program: &SemProgram) -> Result<Generated, String>
         sids: BTreeMap::new(),
         holes: Vec::new(),
         hole_ranges: BTreeMap::new(),
+        fn_hole_ranges: fn_holes.iter().map(|h| {
+            (h.id.clone(), crate::HoleRange {
+                file: h.file.clone(),
+                start_line: h.start_line,
+                end_line: h.end_line,
+            })
+        }).collect(),
         fn_holes,
-        fn_hole_ranges: BTreeMap::new(),
         type_holes: g.type_holes.clone(),
         type_hole_ranges: BTreeMap::new(),
         o3_obligations,
@@ -616,7 +622,6 @@ pub(crate) fn generate_anchor(program: &SemProgram) -> Result<Generated, String>
     Ok(Generated {
         cargo_toml: "[workspace]\n\n[package]\nname = \"cir_generated\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n".to_string(),
         main_rs: g.lines.join("\n") + "\n",
-        trace_rs: None,
         domain_rs,
         module_files,
         map,
