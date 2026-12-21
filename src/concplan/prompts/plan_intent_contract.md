@@ -169,3 +169,14 @@ Temporal CTL (`kind: "ctl"`, `"formula": <CtlNode>` with `"non_vacuous": true` o
   - N-ary: `{"op": "and" | "or", "args": [<Node>, ...]}` (NOT `"predicates"`)
   - Implication / Binary: `{"op": "implies", "lhs": <Node>, "rhs": <Node>}` (and `until` / `release` with `"lhs"`, `"rhs"`)
 - Prefer `safety`, `deadlock_free`, `reachability`, `pattern`, and `health` whenever sufficient; use `ctl`/`ltl` when explicit temporal nesting is needed.
+
+## 6. Optional `domain_invariants` (SMT Critical-Section & Base-Case Invariants)
+
+When the user specifies data invariants over lock-guarded numeric/boolean fields (such as conservation across account transfers, capacity bounds `0 <= active <= cap`, monotonic counters, or guarded state predicates), include an optional `"domain_invariants"` array inside `"contract"` (validated by Rust SSoT `validate-contract` and checked by Z3/cvc5 during unified `verify-refinement` and `analyze-crate`):
+
+- **Conservation**: `{"kind": "conservation", "id": "sum-conserved", "scope": {"structs": ["Pair"]}, "expr_lhs": {"Bin": ["Add", {"Var": "a"}, {"Var": "b"}]}, "expr_rhs": {"Bin": ["Add", {"Pre": "a"}, {"Pre": "b"}]}}`
+- **Bounds**: `{"kind": "bounds", "id": "pool-cap", "scope": {"structs": ["Pool"]}, "expr": {"Var": "active"}, "min": {"Int": 0}, "max": {"Var": "cap"}}`
+- **Monotonic**: `{"kind": "monotonic", "id": "seq-inc", "expr": {"Var": "seq"}, "strict": false}`
+- **Predicate**: `{"kind": "predicate", "id": "nonneg", "post": {"Bin": ["Ge", {"Var": "balance"}, {"Int": 0}]}, "check_err_exits": true}`
+
+Every `domain_invariants` entry MUST have a non-empty `id` unique across BOTH `properties` and `domain_invariants`, non-empty variable names in `Var`/`Pre`, and non-tautological expressions.

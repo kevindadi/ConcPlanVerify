@@ -90,6 +90,28 @@ def _canonical_preserved_structure(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _canonical_domain_invariant_structure(inv: dict[str, Any]) -> dict[str, Any]:
+    """Extract semantically binding structure of a contract.domain_invariants entry."""
+    skip_keys = {"id", "description"}
+    out: dict[str, Any] = {}
+    for k, v in inv.items():
+        if k in skip_keys:
+            continue
+        if k == "scope" and isinstance(v, dict):
+            scope_norm = {
+                sk: sorted(str(x).strip() for x in (sv or []) if str(x).strip())
+                for sk, sv in v.items()
+                if sv
+            }
+            if scope_norm:
+                out["scope"] = scope_norm
+        else:
+            out[k] = _canonicalize_expr_tree(v)
+    if str(out.get("kind") or "").strip().lower() == "predicate":
+        out.setdefault("check_err_exits", True)
+    return out
+
+
 def _norm_req_set(raw_req: Any) -> list[str]:
     return sorted({str(x).strip() for x in (raw_req or []) if str(x).strip()})
 
@@ -106,6 +128,8 @@ class RequirementDiff:
     scope_narrowing: list[str] = field(default_factory=list)
     removed_contract_properties: list[dict[str, Any]] = field(default_factory=list)
     modified_contract_properties: list[dict[str, Any]] = field(default_factory=list)
+    removed_domain_invariants: list[dict[str, Any]] = field(default_factory=list)
+    modified_domain_invariants: list[dict[str, Any]] = field(default_factory=list)
     removed_or_weakened_preserved: list[dict[str, Any]] = field(default_factory=list)
     broken_requirement_mappings: list[dict[str, Any]] = field(default_factory=list)
     bound_conflicts: list[dict[str, Any]] = field(default_factory=list)
@@ -128,6 +152,8 @@ class RequirementDiff:
             "scope_narrowing": list(self.scope_narrowing),
             "removed_contract_properties": copy.deepcopy(self.removed_contract_properties),
             "modified_contract_properties": copy.deepcopy(self.modified_contract_properties),
+            "removed_domain_invariants": copy.deepcopy(self.removed_domain_invariants),
+            "modified_domain_invariants": copy.deepcopy(self.modified_domain_invariants),
             "removed_or_weakened_preserved": copy.deepcopy(self.removed_or_weakened_preserved),
             "broken_requirement_mappings": copy.deepcopy(self.broken_requirement_mappings),
             "bound_conflicts": copy.deepcopy(self.bound_conflicts),
@@ -170,6 +196,15 @@ def _check_ids_and_dangling(intent: IntentContract, contract: dict[str, Any], di
         for req_id in _norm_req_set(p.get("req")):
             if seen_g and req_id not in seen_g:
                 diff.duplicate_or_dangling_ids.append(f"dangling_property_req:{pid or '?'}->{req_id}")
+
+    for d in contract.get("domain_invariants") or []:
+        if not isinstance(d, dict):
+            continue
+        did = str(d.get("id") or "").strip()
+        if did:
+            if did in seen_p:
+                diff.duplicate_or_dangling_ids.append(f"duplicate_property_id:{did}")
+            seen_p.add(did)
 
     for m in intent.requirement_mappings:
         if not isinstance(m, dict):
@@ -374,6 +409,39 @@ def diff_intent_contracts(
                 }
             )
 
+    # 5b. Domain invariants (`contract.domain_invariants`): must not be dropped or modified.
+    prev_doms = [d for d in (c_prev.get("domain_invariants") or []) if isinstance(d, dict)]
+    next_doms = [d for d in (c_next.get("domain_invariants") or []) if isinstance(d, dict)]
+    next_dom_by_id: dict[str, dict[str, Any]] = {}
+    next_dom_by_sk: dict[str, list[dict[str, Any]]] = {}
+    for nd in next_doms:
+        ndid = str(nd.get("id") or "").strip()
+        if ndid and ndid not in next_dom_by_id:
+            next_dom_by_id[ndid] = nd
+        sk = _canon_key(_canonical_domain_invariant_structure(nd))
+        next_dom_by_sk.setdefault(sk, []).append(nd)
+
+    for d in prev_doms:
+        did = str(d.get("id") or "").strip()
+        prev_struct = _canonical_domain_invariant_structure(d)
+        prev_sk = _canon_key(prev_struct)
+        cand = next_dom_by_id.get(did) if did else None
+        if cand is not None:
+            cand_struct = _canonical_domain_invariant_structure(cand)
+            if _canon_key(cand_struct) != prev_sk:
+                diff.modified_domain_invariants.append(
+                    {
+                        "id": did,
+                        "kind_before": d.get("kind"),
+                        "kind_after": cand.get("kind"),
+                        "before": prev_struct,
+                        "after": cand_struct,
+                    }
+                )
+            continue
+        if not next_dom_by_sk.get(prev_sk):
+            diff.removed_domain_invariants.append(copy.deepcopy(d))
+
     # 6. Preserved obligations (`contract.preserved`): must not be dropped or weakened.
     prev_pres = [p for p in (c_prev.get("preserved") or []) if isinstance(p, dict)]
     next_pres = [p for p in (c_next.get("preserved") or []) if isinstance(p, dict)]
@@ -517,6 +585,13 @@ def diff_intent_contracts(
             "modified_contract_properties="
             + ",".join(str(x.get("id") or "?") for x in diff.modified_contract_properties)
         )
+    if diff.removed_domain_invariants:
+        reasons.append(f"removed_domain_invariants={len(diff.removed_domain_invariants)}")
+    if diff.modified_domain_invariants:
+        reasons.append(
+            "modified_domain_invariants="
+            + ",".join(str(x.get("id") or "?") for x in diff.modified_domain_invariants)
+        )
     if diff.removed_or_weakened_preserved:
         reasons.append(f"removed_or_weakened_preserved={len(diff.removed_or_weakened_preserved)}")
     if diff.broken_requirement_mappings:
@@ -536,3 +611,18 @@ def diff_intent_contracts(
     diff.preserves_requirements = len(reasons) == 0
     diff.requires_user_approval = not diff.preserves_requirements
     return diff
+
+
+def diff_contract_only(
+    prev_contract: dict[str, Any],
+    next_contract: dict[str, Any],
+) -> RequirementDiff:
+    """Compare two standalone contracts (protocol properties, preserved obligations, and domain_invariants)."""
+    dummy_prev = IntentContract.from_raw({"title": "baseline", "contract": prev_contract})
+    dummy_next = IntentContract.from_raw({"title": "candidate", "contract": next_contract})
+    return diff_intent_contracts(
+        dummy_prev,
+        dummy_next,
+        prev_contract=prev_contract,
+        next_contract=next_contract,
+    )
