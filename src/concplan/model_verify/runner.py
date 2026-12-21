@@ -245,71 +245,21 @@ def verify_model_candidate(
     design_res: ConcirResult | None = None
     if explore_res.outcome == "PASS" and explore_res.complete is True:
         if req_ir_path is not None:
-            design_res = client.verify_design(
-                req_ir_path,
-                active_cir_path,
-                contract=contract_path,
-                out_path=attempt_dir / "design_refinement.json",
+            return ModelVerificationOutcome(
+                decision="unsupported",
+                accepted=False,
+                active_cir_path=active_cir_path,
+                active_program=active_program,
+                trace_map=trace_map,
+                trace_map_path=trace_map_path,
+                lower_res=lower_res,
+                check_res=check_res,
+                support_res=support_res,
+                summarize_res=summarize_res,
+                explore_res=explore_res,
+                tool_wall_ms=wall_ms,
+                error="legacy req_ir (verify-design) is retired in the unified concverify backend",
             )
-            wall_ms += design_res.wall_ms
-            if not design_res.is_semantic:
-                return ModelVerificationOutcome(
-                    decision="tool_error",
-                    accepted=False,
-                    active_cir_path=active_cir_path,
-                    active_program=active_program,
-                    trace_map=trace_map,
-                    trace_map_path=trace_map_path,
-                    lower_res=lower_res,
-                    check_res=check_res,
-                    support_res=support_res,
-                    summarize_res=summarize_res,
-                    explore_res=explore_res,
-                    design_res=design_res,
-                    tool_wall_ms=wall_ms,
-                    error=design_res.error or "verify-design failed",
-                )
-            if design_res.status == "unknown":
-                return ModelVerificationOutcome(
-                    decision="design_refinement_unknown",
-                    accepted=False,
-                    active_cir_path=active_cir_path,
-                    active_program=active_program,
-                    trace_map=trace_map,
-                    trace_map_path=trace_map_path,
-                    lower_res=lower_res,
-                    check_res=check_res,
-                    support_res=support_res,
-                    summarize_res=summarize_res,
-                    explore_res=explore_res,
-                    design_res=design_res,
-                    tool_wall_ms=wall_ms,
-                    error="Stage 2 design refinement (N_req <=_ext N_code) returned unknown (truncated bounds)",
-                )
-            if design_res.status != "pass":
-                payload = design_res.payload or {}
-                return ModelVerificationOutcome(
-                    decision=f"design_refinement_{design_res.status}",
-                    accepted=False,
-                    active_cir_path=active_cir_path,
-                    active_program=active_program,
-                    trace_map=trace_map,
-                    trace_map_path=trace_map_path,
-                    lower_res=lower_res,
-                    check_res=check_res,
-                    support_res=support_res,
-                    summarize_res=summarize_res,
-                    explore_res=explore_res,
-                    design_res=design_res,
-                    tool_wall_ms=wall_ms,
-                    feedback={
-                        "stage": "verify_design",
-                        "status": design_res.status,
-                        "missing_milestones": payload.get("missing_milestones", []),
-                        "violations": payload.get("violations", []),
-                        "checks": payload.get("checks", {}),
-                    },
-                )
         return ModelVerificationOutcome(
             decision="accepted",
             accepted=True,

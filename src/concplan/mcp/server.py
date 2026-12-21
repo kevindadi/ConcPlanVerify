@@ -1,4 +1,4 @@
-"""ConcPlanVerify v8 MCP server assembly (tools, resources, and workflow prompts)."""
+"""ConcPlanVerify v9 MCP server assembly (tools, resources, and workflow prompts)."""
 
 from __future__ import annotations
 

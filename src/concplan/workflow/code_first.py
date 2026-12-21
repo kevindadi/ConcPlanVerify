@@ -94,15 +94,19 @@ def _apply_crate_files(crate_dir: Path, files: dict[str, str]) -> list[str]:
     written: list[str] = []
     root = crate_dir.resolve()
     for rel, content in files.items():
-        clean_rel = rel.replace("\\", "/").lstrip("/")
-        target = (root / clean_rel).resolve()
+        norm = rel.replace("\\", "/")
+        if not norm or norm.startswith("/") or Path(rel).is_absolute() or (len(norm) >= 2 and norm[1] == ":"):
+            raise ValueError(f"refusing absolute or empty path in crate patch: {rel}")
+        target = (root / norm).resolve()
         try:
             target.relative_to(root)
         except ValueError as exc:
             raise ValueError(f"refusing to write outside crate directory: {rel}") from exc
+        if target == root:
+            raise ValueError(f"refusing to overwrite crate root directory: {rel}")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-        written.append(clean_rel)
+        written.append(norm)
     return written
 
 
@@ -216,7 +220,7 @@ def run_code_first_workflow(
 
     if patch_provider is not None and not in_place:
         existing_work = active_ledger.checkpoint.artifacts.get("work_crate_dir")
-        if existing_work and Path(existing_work).is_dir():
+        if existing_work and Path(existing_work).is_dir() and Path(existing_work).resolve() != orig_crate:
             work_crate = Path(existing_work).resolve()
         else:
             work_crate = _copy_crate_clean(orig_crate, run_root / "work_crate")
@@ -285,11 +289,12 @@ def run_code_first_workflow(
     active_solver = solver
     last_res: EngineResult | None = None
     last_diag: Diagnosis | None = None
-    rounds_run = 0
+    prior_rounds = int(active_ledger.checkpoint.attempts.get("analyze", 0))
+    rounds_run = prior_rounds
     extra_feedback_notes: list[str] = []
 
     max_iters = 1 if patch_provider is None else max(1, int(max_rounds))
-    for round_idx in range(1, max_iters + 1):
+    for step_idx in range(1, max_iters + 1):
         b_status = budget.check_stage("analyze")
         if not b_status.allowed:
             active_ledger.record_transition(
@@ -317,11 +322,12 @@ def run_code_first_workflow(
                 error=b_status.reason,
             )
 
+        round_idx = prior_rounds + step_idx
         rounds_run = round_idx
         crate_hash = canonical_crate_hash(work_crate)
         osc = osc_guard.check_and_record(crate_hash, step_id=active_ledger.checkpoint.step_id + 1)
         active_ledger.checkpoint.visited_hashes = list(osc_guard.visited_hashes)
-        if osc.oscillating and round_idx > 1:
+        if osc.oscillating and step_idx > 1:
             active_ledger.record_transition(
                 state=WorkflowState.FAILED,
                 input_hash=crate_hash,
@@ -556,9 +562,16 @@ def resume_code_first_workflow(
             ledger_path=str(ledger.ledger_path),
             state_path=str(ledger.state_path),
         )
-    crate = cp.artifacts.get("work_crate_dir") or cp.config.get("crate_dir")
+    crate = cp.artifacts.get("orig_crate_dir") or cp.artifacts.get("work_crate_dir") or cp.config.get("crate_dir")
     if not crate:
         raise ValueError(f"cannot resume code_first run in {ledger.run_dir}: missing crate_dir")
+    eff_solver = solver if solver is not None else str(cp.config.get("solver") or "auto")
+    eff_require_init = require_init if require_init is not None else bool(cp.config.get("require_init", False))
+    eff_max_rounds = max_rounds if max_rounds is not None else int(cp.config.get("max_rounds", 4))
+    cp.config["solver"] = eff_solver
+    cp.config["require_init"] = eff_require_init
+    cp.config["max_rounds"] = eff_max_rounds
+    ledger.save_checkpoint()
     return run_code_first_workflow(
         crate,
         out_dir=ledger.run_dir,
@@ -566,10 +579,10 @@ def resume_code_first_workflow(
         codegen_map=cp.artifacts.get("codegen_map_path"),
         engine=engine,
         patch_provider=patch_provider,
-        solver=solver if solver is not None else str(cp.config.get("solver") or "auto"),
-        require_init=require_init if require_init is not None else bool(cp.config.get("require_init", False)),
-        max_rounds=max_rounds if max_rounds is not None else int(cp.config.get("max_rounds", 4)),
-        in_place=True,
+        solver=eff_solver,
+        require_init=eff_require_init,
+        max_rounds=eff_max_rounds,
+        in_place=bool(cp.config.get("in_place", False)),
         ledger=ledger,
     )
 

@@ -41,6 +41,7 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             contract = ws.materialize_json(args["contract"], directory, "contract.json", field_name="contract")
         mapping = Path(str(args["codegen_map"])).expanduser().resolve() if args.get("codegen_map") else None
 
+        ir_out = directory / "sync_ir.json"
         res = ws.engine().analyze_crate(
             Path(str(args["crate_dir"])),
             contract=contract,
@@ -48,11 +49,15 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             solver=solver,
             query_dir=directory / "queries",
             require_init=require_init,
-            out_path=directory / "sync_ir.json",
+            out_path=ir_out,
         )
         diag = DiagnosticRouter.classify(res, current_solver=solver)
         out = dict(res.payload)
         out["workdir"] = str(directory.resolve())
+        if res.artifact_path and Path(res.artifact_path).is_file():
+            out["sync_ir_path"] = res.artifact_path
+        elif ir_out.is_file():
+            out["sync_ir_path"] = str(ir_out.resolve())
         out["verdict"] = res.verdict.value
         out["complete"] = res.complete
         out["init_status"] = res.init_status
@@ -245,6 +250,8 @@ def build_code_tool_specs(ws: McpWorkspace) -> list[ToolSpec]:
             rustc_output=rustc_err,
             current_solver=solver,
         )
+        if not diag.offending_holes and static_report.offending_holes:
+            diag.offending_holes = list(static_report.offending_holes)
         out["diagnosis"] = diag.as_dict()
         out["next_action"] = diag.next_action
         out["prompt_feedback"] = diag.to_prompt_feedback()

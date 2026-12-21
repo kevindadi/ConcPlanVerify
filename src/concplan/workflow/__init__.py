@@ -30,12 +30,43 @@ from .plan_first import (
 from .router import FAILURE_CATEGORIES, Diagnosis, DiagnosticRouter
 
 
+_CODE_FIRST_RESUME_KEYS = frozenset({
+    "engine",
+    "patch_provider",
+    "solver",
+    "require_init",
+    "max_rounds",
+})
+_PLAN_FIRST_RESUME_KEYS = frozenset({
+    "approve",
+    "client",
+    "engine",
+    "llm_client",
+    "model_config",
+    "intent_provider",
+    "scir_provider",
+    "repair_provider",
+    "blueprint_provider",
+    "hole_provider",
+    "static_verifier",
+    "solver",
+    "require_init",
+    "taskwise",
+})
+
+
 def resume_workflow(run_dir: Path | str, **kwargs: Any) -> CodeFirstResult | PlanFirstResult:
     """Resume any persisted Track A or Track B workflow from ``run_dir/state.json``."""
     ledger = RunLedger.load(run_dir)
     if ledger.checkpoint.track == "code_first":
-        return resume_code_first_workflow(run_dir, **kwargs)
-    return resume_plan_workflow(run_dir, **kwargs)
+        cf_kwargs = {k: v for k, v in kwargs.items() if k in _CODE_FIRST_RESUME_KEYS}
+        return resume_code_first_workflow(run_dir, **cf_kwargs)
+    pf_kwargs = {
+        k: v
+        for k, v in kwargs.items()
+        if k in _PLAN_FIRST_RESUME_KEYS and (k not in ("solver", "require_init") or v is not None)
+    }
+    return resume_plan_workflow(run_dir, **pf_kwargs)
 
 
 __all__ = [

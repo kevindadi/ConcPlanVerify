@@ -66,8 +66,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("run_dir", help="Workflow run directory containing state.json")
     p.add_argument("--approve", action="store_true", help="Approve waiting Track B plan before building")
-    p.add_argument("--require-init", action="store_true", help="Require matching InitState base-case proofs")
-    p.add_argument("--solver", default="auto", choices=["auto", "z3", "cvc5"])
+    p.add_argument(
+        "--require-init",
+        action="store_true",
+        default=None,
+        help="Override saved config to require matching InitState base-case proofs",
+    )
+    p.add_argument(
+        "--solver",
+        default=None,
+        choices=["auto", "z3", "cvc5"],
+        help="Override saved SMT solver selection",
+    )
+    p.add_argument(
+        "--provider",
+        default=None,
+        choices=["deepseek", "qwen", "scripted"],
+        help="Optional LLM provider when resuming stages that need code/hole synthesis",
+    )
+    p.add_argument("--script", help="Fallback JSON list of scripted responses (for --provider scripted)")
+    p.add_argument("--hole-script", help="Scripted JSON responses for Track B hole filling on resume")
+    p.add_argument("--patch-script", help="Scripted JSON responses for Track A iterative patching on resume")
+    p.add_argument("--model", help="LLM model id (for deepseek/qwen)")
+    p.add_argument("--api-key-env", help="Env var holding the LLM API key")
+    p.add_argument("--base-url", help="Override OpenAI-compatible endpoint base URL")
+    p.add_argument("--llm-timeout", type=float, default=120.0)
     p.add_argument("--report", help="Write resumed workflow JSON here")
 
     # ---- Track B: Plan -> Revise -> Build orchestration commands ----

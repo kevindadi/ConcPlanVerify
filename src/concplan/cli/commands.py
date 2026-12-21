@@ -185,13 +185,26 @@ def main(argv: list[str] | None = None) -> int:
                 workdir=Path(args.run_dir) / "engine",
                 timeout=args.timeout,
             )
-            res = resume_workflow(
-                args.run_dir,
-                engine=engine,
-                approve=args.approve,
-                solver=args.solver,
-                require_init=args.require_init,
-            )
+            resume_kwargs: dict[str, Any] = {
+                "engine": engine,
+                "approve": bool(args.approve),
+            }
+            if args.solver is not None:
+                resume_kwargs["solver"] = args.solver
+            if args.require_init is not None:
+                resume_kwargs["require_init"] = bool(args.require_init)
+            if args.provider in ("deepseek", "qwen"):
+                model_cfg, llm_client = _build_model_and_client(args)
+                resume_kwargs["model_config"] = model_cfg
+                resume_kwargs["llm_client"] = llm_client
+            fallback_script = _load_script_provider(args.script)
+            hole_prov = _load_script_provider(args.hole_script) or fallback_script
+            patch_prov = _load_script_provider(args.patch_script) or fallback_script
+            if hole_prov is not None:
+                resume_kwargs["hole_provider"] = hole_prov
+            if patch_prov is not None:
+                resume_kwargs["patch_provider"] = patch_prov
+            res = resume_workflow(args.run_dir, **resume_kwargs)
             payload = res.as_dict()
             if args.report:
                 write_json(args.report, payload)

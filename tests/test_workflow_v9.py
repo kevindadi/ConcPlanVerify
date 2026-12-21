@@ -824,6 +824,120 @@ fn main() {
                 sr_meta,
             )
 
+    def test_track_a_cli_resume_preserves_config_and_round_dirs_and_mcp_chains_sync_ir(self):
+        from concplan.mcp.server import create_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            crate = root / "xfer_resume"
+            (crate / "src").mkdir(parents=True)
+            (crate / "Cargo.toml").write_text(
+                "[workspace]\n[package]\nname = 'xfer_resume'\nversion = '0.1.0'\nedition = '2024'\n",
+                encoding="utf-8",
+            )
+            buggy_src = """use std::sync::Mutex;
+struct Pair { a: u64, b: u64 }
+fn transfer(m: &Mutex<Pair>, amt: u64) {
+    let mut g = m.lock().unwrap();
+    if g.a >= amt {
+        g.a -= amt;
+        g.b += amt;
+    }
+}
+fn main() {
+    let m = Mutex::new(Pair { a: 10, b: 20 });
+    transfer(&m, 5);
+}
+"""
+            fixed_src = """use std::sync::Mutex;
+struct Pair { a: u64, b: u64 }
+fn transfer(m: &Mutex<Pair>, amt: u64) -> Option<()> {
+    let mut g = m.lock().unwrap();
+    let na = g.a.checked_sub(amt)?;
+    let nb = g.b.checked_add(amt)?;
+    g.a = na;
+    g.b = nb;
+    Some(())
+}
+fn main() {
+    let m = Mutex::new(Pair { a: 10, b: 20 });
+    let _ = transfer(&m, 5);
+}
+"""
+            (crate / "src/main.rs").write_text(buggy_src, encoding="utf-8")
+            contract = {
+                "name": "xfer_cons",
+                "domain_invariants": [
+                    {
+                        "kind": "conservation",
+                        "id": "sum_ok",
+                        "scope": {"structs": ["Pair"]},
+                        "expr_lhs": {"Bin": ["Add", {"Var": "a"}, {"Var": "b"}]},
+                        "expr_rhs": {"Bin": ["Add", {"Pre": "a"}, {"Pre": "b"}]},
+                    }
+                ],
+            }
+            cpath = root / "contract.json"
+            cpath.write_text(json.dumps(contract), encoding="utf-8")
+            run_dir = root / "run_cli_resume"
+
+            buf1 = io.StringIO()
+            with contextlib.redirect_stdout(buf1):
+                rc1 = cli_main([
+                    "--out", str(run_dir),
+                    "analyze", str(crate),
+                    "--contract", str(cpath),
+                    "--require-init",
+                    "--solver", "z3",
+                ])
+            self.assertEqual(rc1, 1, buf1.getvalue())
+            self.assertTrue((run_dir / "round_01" / "sync_ir.json").is_file())
+
+            # Fix the crate and resume via CLI WITHOUT passing --require-init / --solver
+            (crate / "src/main.rs").write_text(fixed_src, encoding="utf-8")
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                rc2 = cli_main(["resume", str(run_dir)])
+            self.assertEqual(rc2, 0, buf2.getvalue())
+            res2 = json.loads(buf2.getvalue())
+            self.assertEqual(res2["status"], "verified")
+            self.assertEqual(res2["rounds"], 2)
+            # Round 1 preserved and Round 2 written separately
+            self.assertTrue((run_dir / "round_01" / "sync_ir.json").is_file())
+            self.assertTrue((run_dir / "round_02" / "sync_ir.json").is_file())
+            # Saved config preserved without clobbering
+            cp = RunLedger.load(run_dir).checkpoint
+            self.assertTrue(cp.config.get("require_init"))
+            self.assertEqual(cp.config.get("solver"), "z3")
+
+            # Verify MCP concplan_analyze_crate exposes sync_ir_path and chains into concplan_verify_domain
+            srv = create_server(workdir=root / "mcp_chain")
+            r_a = srv.handle_message({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "concplan_analyze_crate",
+                    "arguments": {"crate_dir": str(crate), "contract": contract, "require_init": True},
+                },
+            })["result"]
+            pay_a = r_a["structuredContent"]
+            self.assertEqual(pay_a["verdict"], "PASS", pay_a)
+            sync_ir_path = pay_a.get("sync_ir_path")
+            self.assertTrue(sync_ir_path and Path(sync_ir_path).is_file(), pay_a)
+
+            r_d = srv.handle_message({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "concplan_verify_domain",
+                    "arguments": {"sync_ir": sync_ir_path, "contract": contract, "require_init": True},
+                },
+            })["result"]
+            pay_d = r_d["structuredContent"]
+            self.assertEqual(pay_d["verdict"], "PASS", pay_d)
+
 
 if __name__ == "__main__":
     unittest.main()
