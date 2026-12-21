@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::expr::{BoolExpr, Val, VarUpdate};
+use super::expr::{BoolExpr, Val, VarUpdate};
 use crate::net::{
     ArcDir, ControlSub, Labeled, Net, NetBuilder, PlaceCapacity, PlaceClass, PlaceId,
     TransitionId, TransitionRole,

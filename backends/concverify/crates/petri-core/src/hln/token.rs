@@ -9,7 +9,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::expr::{ConcreteVal, Val};
+use super::expr::{ConcreteVal, Val};
 use crate::net::{Marking, PlaceId};
 
 /// Lossless typed runtime value carried by HLN variables, channels, and locals.

@@ -16,3 +16,5 @@ pub use token::{
     ControlToken, HlnAlloc, HlnFrame, HlnRetAddr, HlnScope, HlnState, HlnVal, LockHoldMode,
     RwState, WaitTag,
 };
+
+pub mod expr;

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::analysis::{AnalysisConfig, ReachabilityGraph, SearchStrategy, Semantics};
-use crate::expr::{ConcreteVal, GuardResult, Val, eval_expr, eval_guard};
+use super::expr::{ConcreteVal, GuardResult, Val, eval_expr, eval_guard};
 use crate::net::{ArcDir, PlaceId, TransitionId};
 
 use super::kinds::{HlnArcKind, HlnNet, HlnResource, HlnTransitionKind};
