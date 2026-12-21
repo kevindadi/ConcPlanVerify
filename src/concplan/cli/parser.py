@@ -1,4 +1,4 @@
-"""CLI argument parser definitions for ``concplan`` (v8 NL-Only Verified Plan Mode)."""
+"""CLI argument parser definitions for ``concplan`` (v9 Dual-Track FSM Workflow)."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def add_provider_args(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="concplan",
-        description="ConcPlanVerify v8 CLI: NL-Only Verified Plan Mode, UniPN/ConcIR model checking, and Safe Rust verification",
+        description="ConcPlanVerify v9 CLI: Dual-Track FSM Verification (Code-First & Plan-First) over unified concverify",
     )
     parser.add_argument(
         "--binary",
@@ -47,10 +47,33 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout", type=float, default=60.0)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # ---- v8 Plan -> Revise -> Build orchestration commands ----
+    # ---- Track A: Code-First analyze & resume ----
+    p = sub.add_parser(
+        "analyze",
+        help="Track A (Code-First): analyze a Rust crate with MIR + optional protocol/domain contract and triage",
+    )
+    p.add_argument("crate_dir", help="Path to the Rust crate directory to analyze")
+    p.add_argument("--contract", help="Optional contract JSON path (protocol properties and/or domain_invariants)")
+    p.add_argument("--codegen-map", help="Optional Anchor codegen_filled.json mapping")
+    p.add_argument("--require-init", action="store_true", help="Require matching InitState base-case proofs")
+    p.add_argument("--solver", default="auto", choices=["auto", "z3", "cvc5"])
+    p.add_argument("--max-rounds", type=int, default=4)
+    p.add_argument("--report", help="Write CodeFirstResult JSON here")
+
+    p = sub.add_parser(
+        "resume",
+        help="Resume a paused or interrupted Track A / Track B FSM workflow from run_dir/state.json",
+    )
+    p.add_argument("run_dir", help="Workflow run directory containing state.json")
+    p.add_argument("--approve", action="store_true", help="Approve waiting Track B plan before building")
+    p.add_argument("--require-init", action="store_true", help="Require matching InitState base-case proofs")
+    p.add_argument("--solver", default="auto", choices=["auto", "z3", "cvc5"])
+    p.add_argument("--report", help="Write resumed workflow JSON here")
+
+    # ---- Track B: Plan -> Revise -> Build orchestration commands ----
     p = sub.add_parser(
         "plan",
-        help="run NL-Only Verified Plan Mode (NL -> IntentContract -> SCIR+UniPN -> plan.md) or revise a plan",
+        help="Track B: run NL-Only Verified Plan Mode (NL -> IntentContract -> SCIR+UniPN -> plan.md) or revise a plan",
     )
     p.add_argument("--nl-spec", help="raw natural-language specification text")
     p.add_argument("--nl-file", help="path to raw natural-language specification file")
@@ -85,23 +108,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-por", action="store_true", help="disable Partial-Order Reduction during exploration")
     p.add_argument("--report", help="write revised PlanBundle JSON summary here")
 
-    p = sub.add_parser("build", help="compile and verify Safe Rust from an approved PlanBundle (Stage 3-4)")
+    p = sub.add_parser("build", help="compile and verify Anchor Safe Rust from an approved PlanBundle (Stage 3-4)")
     p.add_argument("--plan", required=True, help="path to plan directory or plan_bundle.json")
     p.add_argument("--approve", action="store_true", help="mark unapproved plan as approved before building")
     add_provider_args(p)
     p.add_argument("--hole-script", help="scripted JSON responses for SeqHole/TypeHole filling and repair")
-    p.add_argument("--codegen-mode", default="anchor", choices=["anchor", "mechanical"])
     p.add_argument("--monolithic-fill", action="store_true", help="fill all holes in one monolithic prompt instead of per-subtask stepwise refinement")
     p.add_argument("--max-hole-rounds", type=int, default=3)
     p.add_argument("--max-escalations", type=int, default=1)
     p.add_argument("--auto-escalate-replan", action="store_true", help="automatically revise & re-approve plan on Loop C escalation")
-    p.add_argument("--modular-refinement", action="store_true", help="enable per-module SPN + verify-refinement --module")
+    p.add_argument("--modular-refinement", action="store_true", help="enable per-module MIR refinement")
     p.add_argument("--focus-module", action="append", help="explicit module(s) for modular refinement")
-    p.add_argument("--run-dynamic-conform", action="store_true", help="enable post-static dynamic conformance")
-    p.add_argument("--native-runs", type=int, default=10)
-    p.add_argument("--miri-seeds", type=int, default=0)
-    p.add_argument("--ast-only", action="store_true", help="run only AstHolePurityPlugin + O3DataGuardPlugin (skip SPN)")
-    p.add_argument("--spn-binary", help="explicit path to spn binary")
+    p.add_argument("--ast-only", action="store_true", help="run only AstHolePurityPlugin + O3DataGuardPlugin (skip MIR)")
+    p.add_argument("--spn-binary", help="explicit path to concverify-mir binary")
+    p.add_argument("--solver", default="auto", choices=["auto", "z3", "cvc5"])
+    p.add_argument("--require-init", action="store_true", help="require InitState base-case proof for single-state domain invariants")
     p.add_argument("--report", help="write E2EResult JSON here")
 
     p = sub.add_parser("e2e", help="run one-shot NL-only Plan -> Approve -> Build verification pipeline")
@@ -121,16 +142,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-hole-rounds", type=int, default=3)
     p.add_argument("--max-escalations", type=int, default=2)
     p.add_argument("--engine", default="petri", choices=["petri", "interp"])
-    p.add_argument("--codegen-mode", default="anchor", choices=["anchor", "mechanical"])
     p.add_argument("--monolithic-fill", action="store_true", help="fill all holes in one monolithic prompt instead of per-subtask stepwise refinement")
     p.add_argument("--no-por", action="store_true", help="disable Partial-Order Reduction during exploration")
-    p.add_argument("--modular-refinement", action="store_true", help="enable per-module SPN + verify-refinement --module")
+    p.add_argument("--modular-refinement", action="store_true", help="enable per-module MIR refinement")
     p.add_argument("--focus-module", action="append", help="explicit module(s) for modular refinement")
-    p.add_argument("--run-dynamic-conform", action="store_true", help="enable post-static dynamic conformance")
-    p.add_argument("--native-runs", type=int, default=10)
-    p.add_argument("--miri-seeds", type=int, default=0)
-    p.add_argument("--ast-only", action="store_true", help="run only AstHolePurityPlugin + O3DataGuardPlugin (skip SPN)")
-    p.add_argument("--spn-binary", help="explicit path to spn binary")
+    p.add_argument("--ast-only", action="store_true", help="run only AstHolePurityPlugin + O3DataGuardPlugin (skip MIR)")
+    p.add_argument("--spn-binary", help="explicit path to concverify-mir binary")
+    p.add_argument("--solver", default="auto", choices=["auto", "z3", "cvc5"])
+    p.add_argument("--require-init", action="store_true")
     p.add_argument("--report", help="write E2EResult JSON here")
 
     # ---- Backend pass-through & utility commands ----
@@ -156,27 +175,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--module", help="optional single module name to summarize")
     p.add_argument("--output", help="write concir-module-summary/1 JSON here")
 
-    p = sub.add_parser("check-req", help="validate & explore abstract Requirement Net (concir-req-ir/1)")
-    p.add_argument("req_ir", help="Requirement Net IR JSON path")
-    p.add_argument("--contract", help="optional contract JSON path")
-    p.add_argument("--output", help="write concir-req-check/1 JSON here")
-
-    p = sub.add_parser("verify-design", help="verify SCIR/CIR extension stuttering refinement against N_req")
-    p.add_argument("--req", required=True, help="Requirement Net IR JSON path (N_req)")
-    p.add_argument("--design", required=True, help="SCIR/CIR design JSON path (N_code)")
-    p.add_argument("--contract", help="optional contract JSON path")
-    p.add_argument("--output", help="write concir-design-refinement/1 JSON here")
-
-    p = sub.add_parser("verify-refinement", help="verify code-to-model stuttering refinement")
+    p = sub.add_parser("verify-refinement", help="verify code-to-model stuttering refinement and domain_invariants")
     p.add_argument("--spec", required=True, help="verified CIR program JSON")
-    p.add_argument("--impl-net", required=True, help="exported concir-impl-net/1 JSON")
-    p.add_argument("--contract", help="optional contract JSON")
+    p.add_argument("--impl-net", "--impl", dest="impl_net", required=True, help="extracted SyncIR JSON")
+    p.add_argument("--contract", help="optional contract JSON (protocol + domain_invariants)")
     p.add_argument("--codegen-map", help="optional codegen.json / codegen_filled.json")
     p.add_argument("--module", help="optional single module name for modular refinement")
-    p.add_argument("--project-dir", help="optional filled Rust crate directory for O3 data-guard checks")
-    p.add_argument("--output", help="write concir-refinement-report/1 JSON here")
+    p.add_argument("--project-dir", help="optional filled Rust crate directory")
+    p.add_argument("--solver", default="auto", choices=["auto", "z3", "cvc5"])
+    p.add_argument("--require-init", action="store_true")
+    p.add_argument("--output", help="write refinement report JSON here")
 
-    p = sub.add_parser("validate-contract", help="validate contract schema, grounding, clauses, and vacuity (Rust SSoT)")
+    p = sub.add_parser("validate-contract", help="validate contract schema (properties + domain_invariants), grounding, and vacuity (Rust SSoT)")
     p.add_argument("contract", help="contract JSON path")
     p.add_argument("--requirements", help="optional validation context JSON path")
     p.add_argument("--no-strict-entities", action="store_true")
@@ -188,10 +198,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("contract", help="contract JSON path")
     p.add_argument("--output", help="write concir-contract-explanation/1 JSON here")
 
-    p = sub.add_parser("export-cvn", help="export a CIR/SCIR program to UniPN CVN JSON")
-    p.add_argument("program", help="CIR or SCIR program JSON path")
-    p.add_argument("--output", help="write exported CVN JSON here")
-
     p = sub.add_parser("repair", help="run deterministic backend repair search")
     p.add_argument("program")
     p.add_argument("contract")
@@ -201,21 +207,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-depth", type=int, default=4)
     p.add_argument("--max-total-edits", type=int, default=4)
 
-    p = sub.add_parser("replay", help="replay and verify a repair artifact")
-    p.add_argument("artifact")
-
-    p = sub.add_parser("conformance", help="run skeleton codegen + traces + dynamic conformance")
-    p.add_argument("--cases", required=True, help="JSON list of [label, program_path] pairs")
-    p.add_argument("--native-runs", type=int, default=10)
-    p.add_argument("--miri-seeds", type=int, default=0)
-
     p = sub.add_parser("list-examples", help="print JSON summary of NL-only examples")
     p.add_argument("--examples-dir", help="override examples directory")
 
     p = sub.add_parser("mcp", help="run the ConcPlanVerify MCP stdio server (or inspect tools)")
     p.add_argument("--workdir", help="override workspace directory for MCP tool artifacts")
     p.add_argument("--spn-binary", help="explicit path to concverify-mir binary (overrides CONCVERIFY_MIR)")
-    p.add_argument("--lockbud-binary", help="explicit path to lockbud binary")
     p.add_argument("--list-tools", action="store_true", help="print registered MCP tools/resources/prompts and exit")
 
     return parser

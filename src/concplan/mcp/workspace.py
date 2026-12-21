@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from ..core.concir_client import ConcirClient, ConcirResult
-from ..core.toolchain import find_concir_backend
+from ..core.engine import ConcVerifyEngine
+from ..core.toolchain import find_concverify, find_concverify_mir
 
 JSON_OR_PATH_SCHEMA: dict[str, Any] = {
     "type": ["object", "string"],
@@ -37,7 +38,6 @@ class McpWorkspace:
     workdir: Path
     concir_binary: Path | str | None = None
     spn_binary: Path | str | None = None
-    lockbud_binary: Path | str | None = None
     timeout: float = 120.0
     _counter: int = field(default=0, init=False, repr=False)
 
@@ -46,14 +46,22 @@ class McpWorkspace:
         self.workdir.mkdir(parents=True, exist_ok=True)
 
     def resolve_concir_binary(self) -> Path:
-        found = find_concir_backend(self.concir_binary)
+        found = find_concverify(self.concir_binary)
         if found is None:
             raise FileNotFoundError(
                 "concverify binary not found. Build it with "
-                "`cargo build --release --manifest-path backends/concverify/Cargo.toml --bin concverify` "
+                "`cargo +stable build --release --manifest-path backends/concverify/Cargo.toml --bin concverify` "
                 "or set CONCVERIFY_BIN."
             )
         return found
+
+    def engine(self) -> ConcVerifyEngine:
+        return ConcVerifyEngine(
+            binary=self.resolve_concir_binary(),
+            mir_binary=find_concverify_mir(self.spn_binary),
+            workdir=self.workdir / "engine-calls",
+            timeout=self.timeout,
+        )
 
     def client(self) -> ConcirClient:
         return ConcirClient(

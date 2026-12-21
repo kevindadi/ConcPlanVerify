@@ -1,4 +1,4 @@
-"""CLI command execution dispatch for ``concplan`` (v8 NL-Only Verified Plan Mode)."""
+"""CLI command execution dispatch for ``concplan`` (v9 Dual-Track FSM Workflow)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ..code_verify.conformance import run_conformance_smoke
 from ..code_verify.static_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
@@ -16,6 +15,7 @@ from ..code_verify.static_verify import (
     SpnMirRefinementPlugin,
 )
 from ..core.concir_client import ConcirClient
+from ..core.engine import ConcVerifyEngine
 from ..core.env import load_dotenv
 from ..core.json_utils import write_json
 from ..core.llm import LlmClient, create_llm_client, default_base_url
@@ -24,6 +24,7 @@ from ..core.providers import CandidateProvider, ScriptedProvider
 from ..pipeline.e2e import build_approved_plan, run_e2e_pipeline
 from ..pipeline.examples import examples_summary, load_example
 from ..planning import PlanBundle, approve_plan, create_plan, revise_plan
+from ..workflow import resume_workflow, run_code_first_workflow
 from .parser import build_parser
 
 
@@ -119,6 +120,8 @@ def _build_static_verifier(args: argparse.Namespace, client: ConcirClient) -> Co
                 spn_binary=args.spn_binary,
                 modular=args.modular_refinement,
                 focus_modules=args.focus_module,
+                solver=getattr(args, "solver", "auto"),
+                require_init=bool(getattr(args, "require_init", False)),
             )
         )
     return CompositeStaticVerifier(plugins)
@@ -142,7 +145,6 @@ def main(argv: list[str] | None = None) -> int:
                 workdir=args.workdir or (Path(args.out) / "mcp"),
                 concir_binary=args.binary if Path(args.binary).is_file() else None,
                 spn_binary=args.spn_binary,
-                lockbud_binary=args.lockbud_binary,
                 timeout=args.timeout,
             )
             if args.list_tools:
@@ -150,6 +152,55 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             server.serve_stdio()
             return 0
+
+        if args.command == "analyze":
+            engine = ConcVerifyEngine(
+                binary=args.binary if Path(args.binary).is_file() else None,
+                workdir=Path(args.out) / "engine",
+                timeout=args.timeout,
+            )
+            res = run_code_first_workflow(
+                args.crate_dir,
+                out_dir=args.out,
+                contract=args.contract,
+                codegen_map=args.codegen_map,
+                engine=engine,
+                solver=args.solver,
+                require_init=args.require_init,
+                max_rounds=args.max_rounds,
+            )
+            payload = res.as_dict()
+            if args.report:
+                write_json(args.report, payload)
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            if res.status == "verified":
+                return 0
+            if res.status == "unknown":
+                return 3
+            return 1
+
+        if args.command == "resume":
+            engine = ConcVerifyEngine(
+                binary=args.binary if Path(args.binary).is_file() else None,
+                workdir=Path(args.run_dir) / "engine",
+                timeout=args.timeout,
+            )
+            res = resume_workflow(
+                args.run_dir,
+                engine=engine,
+                approve=args.approve,
+                solver=args.solver,
+                require_init=args.require_init,
+            )
+            payload = res.as_dict()
+            if args.report:
+                write_json(args.report, payload)
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            if res.status == "verified":
+                return 0
+            if res.status in ("unknown", "waiting_approval", "needs_plan_reapproval"):
+                return 3
+            return 1
 
         client = ConcirClient(args.binary, workdir=args.out, timeout=args.timeout)
 
@@ -164,10 +215,6 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(client.lower(args.program, out_path=args.output, trace_map_path=args.trace_map))
         if args.command == "summarize":
             return _emit(client.summarize(args.program, module=args.module, out_path=args.output))
-        if args.command == "check-req":
-            return _emit(client.check_req(args.req_ir, contract=args.contract, out_path=args.output))
-        if args.command == "verify-design":
-            return _emit(client.verify_design(args.req, args.design, contract=args.contract, out_path=args.output))
         if args.command == "verify-refinement":
             return _emit(client.verify_refinement(
                 args.spec,
@@ -176,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
                 codegen_map_path=args.codegen_map,
                 module=args.module,
                 project_dir=args.project_dir,
+                solver=args.solver,
+                require_init=args.require_init,
                 out_path=args.output,
             ))
         if args.command == "validate-contract":
@@ -189,8 +238,6 @@ def main(argv: list[str] | None = None) -> int:
             ))
         if args.command == "explain-contract":
             return _emit(client.explain_contract(args.contract, out_path=args.output))
-        if args.command == "export-cvn":
-            return _emit(client.export_cvn(args.program, out_path=args.output))
         if args.command == "repair":
             return _emit(client.repair(
                 args.program,
@@ -201,10 +248,8 @@ def main(argv: list[str] | None = None) -> int:
                 max_depth=args.max_depth,
                 max_total_edits=args.max_total_edits,
             ))
-        if args.command == "replay":
-            return _emit(client.replay(args.artifact))
 
-        # ---- v8 Verified Plan Mode ----
+        # ---- Track B Verified Plan Mode ----
         if args.command in ("plan", "revise"):
             model_cfg, llm_client = _build_model_and_client(args)
             fallback_script = _load_script_provider(args.script) if args.provider == "scripted" else None
@@ -325,12 +370,9 @@ def main(argv: list[str] | None = None) -> int:
                 require_approval=True,
                 approve=args.approve,
                 auto_escalate_replan=args.auto_escalate_replan,
-                run_dynamic_conform=args.run_dynamic_conform,
-                native_runs=args.native_runs,
-                miri_seeds=args.miri_seeds,
                 modular_refinement=args.modular_refinement,
                 focus_modules=args.focus_module,
-                codegen_mode=args.codegen_mode,
+                codegen_mode="anchor",
                 taskwise=False if args.monolithic_fill else None,
             )
             payload = result.as_dict()
@@ -371,9 +413,6 @@ def main(argv: list[str] | None = None) -> int:
                 max_escalations=args.max_escalations,
                 engine=args.engine,
                 initial_program=args.initial_program,
-                run_dynamic_conform=args.run_dynamic_conform,
-                native_runs=args.native_runs,
-                miri_seeds=args.miri_seeds,
                 nl_spec=nl_text,
                 llm_client=llm_client,
                 model_config=model_cfg,
@@ -383,7 +422,7 @@ def main(argv: list[str] | None = None) -> int:
                 blueprint_provider=blueprint_prov,
                 modular_refinement=args.modular_refinement,
                 focus_modules=args.focus_module,
-                codegen_mode=args.codegen_mode,
+                codegen_mode="anchor",
                 no_por=args.no_por,
                 taskwise=False if args.monolithic_fill else None,
             )
@@ -396,19 +435,6 @@ def main(argv: list[str] | None = None) -> int:
             if result.status in ("unknown", "needs_plan_reapproval"):
                 return 3
             return 1
-
-        if args.command == "conformance":
-            raw_cases = _read_json(args.cases)
-            cases = [(str(label), Path(path)) for label, path in raw_cases]
-            payload = run_conformance_smoke(
-                cases,
-                args.out,
-                binary=args.binary,
-                native_runs=args.native_runs,
-                miri_seeds=args.miri_seeds,
-            )
-            print(json.dumps(payload, ensure_ascii=False, indent=2))
-            return 0 if all(c.get("status") == "ready" for c in payload.get("cases", [])) else 1
 
     except (FileNotFoundError, KeyError, ValueError, json.JSONDecodeError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
