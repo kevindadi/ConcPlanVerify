@@ -96,6 +96,8 @@ pub enum Terminator {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CriticalSectionIr {
+    #[serde(default)]
+    pub struct_names: Vec<String>,
     pub function: String,
     pub locks: Vec<String>,
     pub inputs: BTreeMap<String, ScalarTy>,
@@ -107,22 +109,30 @@ pub struct CriticalSectionIr {
 pub enum DomainInvariant {
     Conservation {
         id: String,
+        #[serde(default)]
+        scope: InvariantScope,
         expr_lhs: Expr,
         expr_rhs: Expr,
     },
     Bounds {
         id: String,
+        #[serde(default)]
+        scope: InvariantScope,
         expr: Expr,
         min: Expr,
         max: Expr,
     },
     Monotonic {
         id: String,
+        #[serde(default)]
+        scope: InvariantScope,
         expr: Expr,
         strict: bool,
     },
     Predicate {
         id: String,
+        #[serde(default)]
+        scope: InvariantScope,
         pre: Option<Expr>,
         post: Expr,
         #[serde(default = "enabled")]
@@ -227,4 +237,52 @@ fn integer<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i128, D::Error> {
         }
     }
     d.deserialize_any(Integer)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InvariantScope {
+    pub functions: Vec<String>,
+    pub locks: Vec<String>,
+    pub structs: Vec<String>,
+}
+impl DomainInvariant {
+    pub fn matches(&self, s: &CriticalSectionIr) -> bool {
+        use DomainInvariant::*;
+        let (scope, exprs) = match self {
+            Conservation {
+                scope,
+                expr_lhs,
+                expr_rhs,
+                ..
+            } => (scope, vec![expr_lhs, expr_rhs]),
+            Bounds {
+                scope,
+                expr,
+                min,
+                max,
+                ..
+            } => (scope, vec![expr, min, max]),
+            Monotonic { scope, expr, .. } => (scope, vec![expr]),
+            Predicate {
+                scope, pre, post, ..
+            } => (scope, pre.iter().chain([post]).collect()),
+        };
+        if scope.functions.is_empty() && scope.locks.is_empty() && scope.structs.is_empty() {
+            fn covered(e: &Expr, s: &CriticalSectionIr) -> bool {
+                match e {
+                    Expr::Pre(k) | Expr::Var(k) => s.inputs.contains_key(k),
+                    Expr::Not(a) => covered(a, s),
+                    Expr::Bin(_, a, b) => covered(a, s) && covered(b, s),
+                    Expr::If(a, b, c) => covered(a, s) && covered(b, s) && covered(c, s),
+                    _ => true,
+                }
+            }
+            return exprs.iter().all(|x| covered(x, s));
+        }
+        (scope.functions.is_empty() || scope.functions.contains(&s.function))
+            && (scope.locks.is_empty() || scope.locks.iter().any(|l| s.locks.contains(l)))
+            && (scope.structs.is_empty()
+                || scope.structs.iter().any(|k| s.struct_names.contains(k)))
+    }
 }

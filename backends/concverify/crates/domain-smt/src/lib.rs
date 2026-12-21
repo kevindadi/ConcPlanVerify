@@ -174,37 +174,56 @@ fn solve(path: &Path, solver: &str, pre: &Env) -> Check<Option<Env>> {
         }
         let output = child.wait_with_output().map_err(|_| "solver_io")?;
         let text = String::from_utf8_lossy(&output.stdout);
-        let mut lines = text.lines();
-        match lines.next().map(str::trim) {
-            Some("unsat") => return Ok(None),
-            Some("sat") => {
-                let words = text
-                    .split(|c: char| c == '(' || c == ')' || c.is_whitespace())
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>();
-                let mut model = Map::new();
-                for (key, var) in pre {
-                    let i = words
-                        .windows(2)
-                        .position(|w| w[0] == "define-fun" && w[1] == var)
-                        .ok_or("missing_model")?;
-                    let value = *words.get(i + 3).ok_or("bad_model")?;
-                    model.insert(
-                        key.clone(),
-                        if value == "-" {
-                            format!("-{}", words.get(i + 4).ok_or("bad_model")?)
-                        } else {
-                            value.into()
-                        },
-                    );
-                }
-                return Ok(Some(model));
-            }
-            Some("timeout") => return Err("solver_timeout"),
-            _ => return Err("solver_unknown"),
-        }
+        return parse_result(&text, pre);
     }
     Err("solver_unavailable")
+}
+// SAT is the proof of a violation. A solver may omit unconstrained
+// symbols from its model. Report only values it supplied.
+fn parse_result(text: &str, pre: &Env) -> Check<Option<Env>> {
+    let mut lines = text.lines();
+    match lines.next().map(str::trim) {
+        Some("unsat") => Ok(None),
+        Some("sat") => {
+            let words = text
+                .split(|c: char| c == '(' || c == ')' || c.is_whitespace())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            let mut model = Map::new();
+            for (key, var) in pre {
+                let Some(i) = words
+                    .windows(2)
+                    .position(|w| w[0] == "define-fun" && w[1] == var)
+                else {
+                    continue;
+                };
+                let value = *words.get(i + 3).ok_or("bad_model")?;
+                model.insert(
+                    key.clone(),
+                    if value == "-" {
+                        format!("-{}", words.get(i + 4).ok_or("bad_model")?)
+                    } else {
+                        value.into()
+                    },
+                );
+            }
+            Ok(Some(model))
+        }
+        Some("timeout") => Err("solver_timeout"),
+        _ => Err("solver_unknown"),
+    }
+}
+#[test]
+fn partial_model_is_a_violation() {
+    let names = Env::from([
+        ("unused".into(), "x0".into()),
+        ("amount".into(), "x1".into()),
+    ]);
+    let model = parse_result("sat\n(model (define-fun x1 () Int (- 2)))", &names)
+        .unwrap()
+        .unwrap();
+    assert_eq!(model["amount"], "-2");
+    assert!(!model.contains_key("unused"));
 }
 pub fn verify(
     s: &CriticalSectionIr,
@@ -327,47 +346,6 @@ pub fn verify(
     rows
 }
 
-/// For a finite predicate vector, compute the membership expressions before
-/// and after each simultaneous update. Keep path guards on the original CFG.
-#[derive(Serialize)]
-pub struct PredicateTransition {
-    pub block: usize,
-    pub before: Vec<Expr>,
-    pub after: Vec<Expr>,
-}
-pub fn abstract_exits(
-    section: &CriticalSectionIr,
-    predicates: &[Expr],
-) -> Vec<PredicateTransition> {
-    fn substitute(expr: &Expr, post: &Map<String, Expr>) -> Expr {
-        let sub = |x| Box::new(substitute(x, post));
-        match expr {
-            Expr::Var(k) => post.get(k).cloned().unwrap_or_else(|| expr.clone()),
-            Expr::Not(a) => Expr::Not(sub(a)),
-            Expr::Bin(op, a, b) => Expr::Bin(op.clone(), sub(a), sub(b)),
-            Expr::If(c, a, b) => Expr::If(sub(c), sub(a), sub(b)),
-            _ => expr.clone(),
-        }
-    }
-    section
-        .blocks
-        .iter()
-        .enumerate()
-        .filter_map(|(block, b)| {
-            let Terminator::Exit(exit) = &b.next else {
-                return None;
-            };
-            Some(PredicateTransition {
-                block,
-                before: predicates.to_vec(),
-                after: predicates
-                    .iter()
-                    .map(|e| substitute(e, &exit.post))
-                    .collect(),
-            })
-        })
-        .collect()
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +353,7 @@ mod tests {
         let sum = |op, a, b| Expr::Bin(op, Box::new(a), Box::new(b));
         let pre = |k: &str| Expr::Pre(k.into());
         let s = CriticalSectionIr {
+            struct_names: vec![],
             function: "transfer".into(),
             locks: vec!["m".into()],
             inputs: ["a", "b", "amt"]
@@ -402,6 +381,7 @@ mod tests {
             }],
         };
         let inv = DomainInvariant::Conservation {
+            scope: Default::default(),
             id: "transfer".into(),
             expr_lhs: sum(Binary::Add, Expr::Var("a".into()), Expr::Var("b".into())),
             expr_rhs: sum(Binary::Add, pre("a"), pre("b")),

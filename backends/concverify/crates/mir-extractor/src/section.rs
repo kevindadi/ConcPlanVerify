@@ -5,8 +5,8 @@ use sync_ir::sync::{self as ir, Binary, CriticalSectionIr, ExitKind, Expr, Scala
 
 #[derive(Clone, Default)]
 struct State {
-    guards: Set<Local>,
-    refs: Set<Local>,
+    guards: Map<Local, String>,
+    refs: Map<Local, String>,
     values: Map<Local, Expr>,
     fields: Map<String, Expr>,
     visited: Set<BasicBlock>,
@@ -18,6 +18,7 @@ struct State {
 struct Builder<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     body: &'a Body<'tcx>,
+    locks: Map<BasicBlock, String>,
     section: CriticalSectionIr,
 }
 
@@ -93,7 +94,7 @@ fn validator<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, value: bool) -> Option<
 
 impl<'a, 'tcx> Builder<'a, 'tcx> {
     fn field(&mut self, p: Place<'tcx>, s: &State) -> Option<String> {
-        if !s.refs.contains(&p.local) || p.projection.is_empty() {
+        if !s.refs.contains_key(&p.local) || p.projection.is_empty() {
             return None;
         }
         let base = self.body.local_decls[p.local].ty.peel_refs();
@@ -108,10 +109,20 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 }
                 (adt.non_enum_variant().fields[*i].name.to_string(), *t)
             }
-            ProjectionElem::Deref => ("value".into(), base),
+            ProjectionElem::Deref => {
+                let lock = &s.refs[&p.local];
+                (
+                    if lock == "mutex" || lock == "rwlock" {
+                        "value".into()
+                    } else {
+                        lock.clone()
+                    },
+                    base,
+                )
+            }
             _ => return None,
         };
-        if self.body.var_debug_info.iter().any(|info|info.name.as_str()==key && matches!(info.value,VarDebugInfoContents::Place(local) if self.body.args_iter().any(|a|a==local.local))){return None}
+        if !matches!(p.projection.last(),Some(ProjectionElem::Deref)) && self.body.var_debug_info.iter().any(|info|info.name.as_str()==key && matches!(info.value,VarDebugInfoContents::Place(local) if self.body.args_iter().any(|a|a==local.local))){return None}
         self.section.inputs.insert(key.clone(), scalar(ty)?);
         Some(key)
     }
@@ -154,6 +165,67 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             (0, (1i128 << bits) - 1)
         })
     }
+    fn acquire(&mut self, i: BasicBlock, state: &mut State) -> Option<BasicBlock> {
+        let lock = self.locks.get(&i)?.clone();
+        if !self.section.locks.contains(&lock) {
+            self.section.locks.push(lock.clone())
+        }
+        let TerminatorKind::Call {
+            target: Some(next), ..
+        } = self.body.basic_blocks[i].terminator().kind
+        else {
+            return None;
+        };
+        let mut entry = next;
+        let mut guard = None;
+        if let TerminatorKind::Call {
+            ref func,
+            destination,
+            target: Some(after),
+            ..
+        } = self.body.basic_blocks[next].terminator().kind
+        {
+            let path = self.tcx.def_path_str(func.const_fn_def()?.0);
+            if path.ends_with("::expect") || path.ends_with("::unwrap") {
+                guard = Some(destination.local)
+            } else if !path.ends_with("::branch") {
+                return None;
+            }
+            entry = after;
+        }
+        if guard.is_none() {
+            let TerminatorKind::SwitchInt { ref targets, .. } =
+                self.body.basic_blocks[entry].terminator().kind
+            else {
+                return None;
+            };
+            entry = targets.target_for_value(0);
+            for stmt in &self.body.basic_blocks[entry].statements {
+                if let StatementKind::Assign(pair) = &stmt.kind
+                    && self.body.local_decls[pair.0.local]
+                        .ty
+                        .to_string()
+                        .contains("Guard<")
+                {
+                    guard = Some(pair.0.local);
+                    break;
+                }
+            }
+        }
+        let local = guard?;
+        let ty = self.body.local_decls[local].ty;
+        if let rustc_middle::ty::Adt(_, args) = ty.kind()
+            && let Some(payload) = args.types().next()
+            && let Some(def) = payload.ty_adt_def()
+        {
+            let key = self.tcx.item_name(def.did()).to_string();
+            if !self.section.struct_names.contains(&key) {
+                self.section.struct_names.push(key)
+            }
+        }
+        state.guards.insert(local, lock);
+        Some(entry)
+    }
     fn walk(&mut self, mut i: BasicBlock, mut s: State) -> Option<u32> {
         let index = self.section.blocks.len() as u32;
         if index >= 256 {
@@ -175,17 +247,17 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 let (dst, rv) = &**pair;
                 let val = match rv {
                     Rvalue::Ref(_, _, p) => {
-                        if s.guards.contains(&p.local) {
-                            s.guards.insert(dst.local);
+                        if s.guards.contains_key(&p.local) {
+                            s.guards.insert(dst.local, s.guards[&p.local].clone());
                         }
                         None
                     }
                     Rvalue::Use(op, _) => {
                         if let Some(p) = operand(op)
                             && p.projection.is_empty()
-                            && s.guards.contains(&p.local)
+                            && s.guards.contains_key(&p.local)
                         {
-                            s.guards.insert(dst.local);
+                            s.guards.insert(dst.local, s.guards[&p.local].clone());
                         }
                         self.expr(op, &s)
                     }
@@ -272,10 +344,35 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     target,
                     ..
                 } => {
+                    if self.locks.contains_key(&i) {
+                        let next = self.acquire(i, &mut s)?;
+                        // A poisoned nested lock can leave prior updates visible.
+                        let fail = self.section.blocks.len() as u32;
+                        self.section.blocks.push(ir::Block {
+                            bindings: vec![],
+                            next: ir::Terminator::Exit(ir::Exit {
+                                kind: ExitKind::UnwindExit,
+                                span: Some(pos),
+                                post: s.fields.clone(),
+                            }),
+                        });
+                        let key = format!("acquired_{}", i.as_usize());
+                        self.section.inputs.insert(key.clone(), ScalarTy::Bool);
+                        let normal = self.walk(next, s)?;
+                        self.section.blocks[index as usize].next =
+                            ir::Terminator::Branch(Expr::Pre(key), normal, fail);
+                        return Some(index);
+                    }
                     let (d, _) = func.const_fn_def()?;
                     let path = self.tcx.def_path_str(d);
                     let arg = args.first().and_then(|a| operand(&a.node));
-                    if path == "std::mem::drop" && s.guards.contains(&arg?.local) {
+                    if path == "std::mem::drop" && s.guards.contains_key(&arg?.local) {
+                        let lock = s.guards[&arg?.local].clone();
+                        s.guards.retain(|_, r| *r != lock);
+                        if !s.guards.is_empty() {
+                            i = (*target)?;
+                            continue;
+                        }
                         self.section.blocks[index as usize].next = ir::Terminator::Exit(ir::Exit {
                             kind: ExitKind::DropExit,
                             span: Some(pos),
@@ -299,10 +396,11 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                             ),
                         );
                     } else if path.ends_with("::deref_mut") || path.ends_with("::deref") {
-                        if !s.guards.contains(&arg?.local) {
+                        if !s.guards.contains_key(&arg?.local) {
                             return None;
                         }
-                        s.refs.insert(destination.local);
+                        s.refs
+                            .insert(destination.local, s.guards[&arg?.local].clone());
                     } else if [
                         "::checked_add",
                         "::checked_sub",
@@ -399,7 +497,15 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     };
                     ir::Terminator::Branch(cond, self.walk(a, s.clone())?, self.walk(b, s)?)
                 }
-                TerminatorKind::Drop { place, .. } if s.guards.contains(&place.local) => {
+                TerminatorKind::Drop { place, target, .. }
+                    if s.guards.contains_key(&place.local) =>
+                {
+                    let lock = s.guards[&place.local].clone();
+                    s.guards.retain(|_, r| *r != lock);
+                    if !s.guards.is_empty() {
+                        i = *target;
+                        continue;
+                    }
                     ir::Terminator::Exit(ir::Exit {
                         kind: if s.err {
                             ExitKind::EarlyReturnErr
@@ -423,11 +529,14 @@ pub fn extract<'tcx>(
     start: BasicBlock,
     n: &str,
     r: &str,
+    locks: &Map<BasicBlock, String>,
 ) -> CriticalSectionIr {
     let mut b = Builder {
+        locks: locks.clone(),
         tcx,
         body,
         section: CriticalSectionIr {
+            struct_names: vec![],
             function: n.into(),
             locks: vec![r.into()],
             inputs: Map::new(),
@@ -446,20 +555,7 @@ pub fn extract<'tcx>(
             b.section.inputs.insert(key, ty);
         }
     }
-    if let TerminatorKind::Call {
-        target: Some(next), ..
-    } = body.basic_blocks[start].terminator().kind
-        && let TerminatorKind::Call {
-            destination,
-            target: Some(entry),
-            ref func,
-            ..
-        } = body.basic_blocks[next].terminator().kind
-        && func
-            .const_fn_def()
-            .is_some_and(|(d, _)| tcx.def_path_str(d).ends_with("::unwrap"))
-    {
-        state.guards.insert(destination.local);
+    if let Some(entry) = b.acquire(start, &mut state) {
         b.section.complete = b.walk(entry, state).is_some();
     }
     if !b.section.complete {

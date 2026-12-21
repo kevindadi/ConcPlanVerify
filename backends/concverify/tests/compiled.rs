@@ -213,6 +213,7 @@ fn unsafe_boundary() {
 fn conservation() -> DomainInvariant {
     let sum = |a, b| Expr::Bin(Binary::Add, Box::new(a), Box::new(b));
     DomainInvariant::Conservation {
+        scope: Default::default(),
         id: "sum".into(),
         expr_lhs: sum(Expr::Var("a".into()), Expr::Var("b".into())),
         expr_rhs: sum(Expr::Pre("a".into()), Expr::Pre("b".into())),
@@ -276,6 +277,7 @@ const LEASE: &str = r#"use std::sync::Mutex;
  fn main(){}"#;
 fn bounds() -> DomainInvariant {
     DomainInvariant::Bounds {
+        scope: Default::default(),
         id: "leases".into(),
         expr: Expr::Var("active".into()),
         min: Expr::Int(0),
@@ -300,6 +302,7 @@ fn missing_guard() {
 fn missing_solver() {
     let ir = extract("missing", LEASE);
     let inv = DomainInvariant::Predicate {
+        scope: Default::default(),
         id: "nonlinear".into(),
         pre: None,
         post: Expr::Bin(
@@ -353,6 +356,7 @@ fn checked_and_saturating() {
  }
  fn main(){}"#,
         DomainInvariant::Conservation {
+            scope: Default::default(),
             id: "cancel".into(),
             expr_lhs: Expr::Var("active".into()),
             expr_rhs: Expr::Pre("active".into()),

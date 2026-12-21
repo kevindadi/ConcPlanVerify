@@ -15,31 +15,52 @@ pub(crate) fn operand<'a>(op: &Operand<'a>) -> Option<Place<'a>> {
         _ => None,
     }
 }
+fn role(s: &str) -> String {
+    if let Some(worker) = s.strip_prefix("main::cf_")
+        && worker != "main"
+        && !worker.contains("::")
+    {
+        return name(worker);
+    }
+    name(s)
+}
 fn name(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect()
 }
-struct Safety(bool);
+struct Safety(Vec<rustc_span::Span>);
 impl<'v> rustc_hir::intravisit::Visitor<'v> for Safety {
     fn visit_block(&mut self, b: &'v rustc_hir::Block<'v>) {
-        self.0 |= matches!(
+        if matches!(
             b.rules,
             rustc_hir::BlockCheckMode::UnsafeBlock(rustc_hir::UnsafeSource::UserProvided)
-        );
+        ) {
+            self.0.push(b.span);
+        }
         rustc_hir::intravisit::walk_block(self, b);
     }
 }
 fn field_name<'tcx>(body: &Body<'tcx>, p: Place<'tcx>) -> Option<String> {
-    let base = body.local_decls[p.local].ty.peel_refs().ty_adt_def()?;
-    if !base.is_struct() {
-        return None;
+    let mut ty = body.local_decls[p.local].ty;
+    let mut path = vec![];
+    for elem in p.projection.iter() {
+        match elem {
+            ProjectionElem::Deref => ty = ty.builtin_deref(true)?,
+            ProjectionElem::Field(i, t) => {
+                if let Some(adt) = ty.ty_adt_def()
+                    && adt.is_struct()
+                {
+                    path.push(adt.non_enum_variant().fields.get(i)?.name.to_string())
+                } else if matches!(ty.kind(), ty::Tuple(_)) {
+                    path.push(i.as_usize().to_string())
+                }
+                ty = t;
+            }
+            _ => return None,
+        }
     }
-    let ProjectionElem::Field(i, _) = p.projection.last()? else {
-        return None;
-    };
-    let field = base.non_enum_variant().fields.get(*i)?;
-    Some(field.name.to_string())
+    (!path.is_empty()).then(|| path.join("_"))
 }
 
 fn constant(op: &Operand<'_>) -> Option<i64> {
@@ -55,10 +76,31 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
     let mut locations = Map::new();
     let mut resources = Set::new();
     let mut kinds = Map::<String, &str>::new();
-    let mut functions = vec![];
+    let mut functions: Vec<Value> = vec![];
     let mut calls = Map::<String, Vec<(String, SourceSpan)>>::new();
     let mut sync_sites = vec![];
+    let mut unsafe_sites = vec![];
     let mut constructors = 0;
+    let mut atomics = Map::<String, bool>::new();
+    let mut atomic_initial = Vec::new();
+    let mut bool_initial = Vec::new();
+    let mut numeric_initial = Vec::new();
+    let mut numeric_locks = Set::new();
+    let mut field_initial = Map::<String, Vec<i64>>::new();
+    let tracks_wait = tcx.mir_keys(()).iter().any(|id| {
+        let d = id.to_def_id();
+        matches!(
+            tcx.def_kind(d),
+            rustc_hir::def::DefKind::Fn
+                | rustc_hir::def::DefKind::Closure
+                | rustc_hir::def::DefKind::AssocFn
+        ) && tcx
+            .optimized_mir(d)
+            .local_decls
+            .iter()
+            .any(|decl| decl.ty.to_string().contains("Condvar"))
+    });
+    let mut bool_locks = Set::new();
     let mut channels = Vec::new();
     let mut channel_used = false;
     facts.soundness_boundary = SoundnessBoundary {
@@ -77,7 +119,7 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
         ) {
             continue;
         }
-        let n = name(&tcx.def_path_str(d));
+        let n = role(&tcx.def_path_str(d));
         let body = tcx.optimized_mir(d);
         if let Some(layout) = body
             .coroutine
@@ -108,9 +150,10 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
         let mut effects = Effects::default();
         if let Some(hir) = tcx.hir_maybe_body_owned_by(*id) {
             use rustc_hir::intravisit::Visitor;
-            let mut safety = Safety(false);
+            let mut safety = Safety(vec![]);
             safety.visit_body(hir);
-            if safety.0
+            unsafe_sites.extend(safety.0.iter().map(|s| (n.clone(), span(tcx, *s))));
+            if !safety.0.is_empty()
                 || (matches!(
                     tcx.def_kind(d),
                     rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn
@@ -129,12 +172,58 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
         let mut reads = Map::<String, (String, SourceSpan)>::new();
         let mut released = Map::<String, SourceSpan>::new();
         let mut handles = Map::new();
-        let mut emit = |mut op: Value, pos: &SourceSpan| {
-            let sid = format!("s{}", ops.len());
-            locations.insert(format!("main::{n}::{sid}"), pos.clone());
-            op["sid"] = sid.into();
-            ops.push(op);
-        };
+        let mut orderings = Map::new();
+        let mut locals = Vec::new();
+        let mut bool_reads = Map::<Local, String>::new();
+        let mut int_reads = Map::<Local, String>::new();
+        let mut lock_ids = Map::new();
+        let mut conditional = Map::new();
+        // LockResult patterns move the guard only on the Ok/Continue edge.
+        // The compiler subsequently tests the same discriminant for drop glue.
+        for bb in body.basic_blocks.iter().filter(|b| !b.is_cleanup) {
+            for stmt in &bb.statements {
+                if let StatementKind::Assign(pair) = &stmt.kind
+                    && let Rvalue::Use(op, _) = &pair.1
+                    && let Some(src) = operand(op)
+                    && src
+                        .projection
+                        .iter()
+                        .any(|p| matches!(p, ProjectionElem::Downcast(..)))
+                    && body.local_decls[pair.0.local]
+                        .ty
+                        .to_string()
+                        .starts_with("std::sync::MutexGuard<")
+                {
+                    conditional.insert(src.local, pair.0.local);
+                }
+            }
+        }
+        let mut deferred = Set::new();
+        for info in &body.var_debug_info {
+            if let VarDebugInfoContents::Place(p) = info.value
+                && p.projection.is_empty()
+            {
+                let ty = body.local_decls[p.local].ty.peel_refs().to_string();
+                if [
+                    "std::sync::Mutex<",
+                    "std::sync::RwLock<",
+                    "std::sync::Condvar",
+                ]
+                .iter()
+                .any(|k| ty.starts_with(k))
+                {
+                    aliases.insert(p.local, name(info.name.as_str()));
+                }
+            }
+        }
+        for arg in body.args_iter() {
+            let ty = body.local_decls[arg].ty.peel_refs().to_string();
+            if ty.starts_with("std::sync::Mutex<") || ty.starts_with("std::sync::RwLock<") {
+                aliases
+                    .entry(arg)
+                    .or_insert_with(|| format!("arg{}", arg.as_usize()));
+            }
+        }
         for decl in body.local_decls.iter() {
             let t = decl.ty.to_string();
             if (t.contains("dyn ") && !t.contains("Any +"))
@@ -152,17 +241,81 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
             .iter_enumerated()
             .filter(|(_, b)| !b.is_cleanup)
         {
+            let line = std::cell::Cell::new(0usize);
+            let mut emit = |mut op: Value, pos: &SourceSpan| {
+                let sid = if line.get() == 0 {
+                    format!("{bid:?}")
+                } else {
+                    format!("{bid:?}_{}", line.get())
+                };
+                line.set(line.get() + 1);
+                locations.insert(format!("main::{n}::{sid}"), pos.clone());
+                op["sid"] = sid.into();
+                ops.push(op);
+            };
             for s in &bb.statements {
                 let StatementKind::Assign(pair) = &s.kind else {
                     continue;
                 };
                 let (dst, rv) = &**pair;
                 let pos = span(tcx, s.source_info.span);
+                if let Rvalue::Aggregate(k, _) = rv
+                    && let AggregateKind::Adt(id, v, ..) = &**k
+                    && tcx.item_name(*id).as_str() == "Ordering"
+                {
+                    orderings.insert(dst.local, tcx.adt_def(*id).variant(*v).name.to_string());
+                }
+                if let Rvalue::Use(Operand::Constant(c), _) = rv
+                    && let Some(rustc_middle::mir::interpret::Scalar::Ptr(ptr, _)) =
+                        c.const_.try_to_scalar()
+                    && let rustc_middle::mir::interpret::GlobalAlloc::Static(id) =
+                        tcx.global_alloc(ptr.provenance.alloc_id())
+                {
+                    aliases.insert(dst.local, format!("static_{}", name(&tcx.def_path_str(id))));
+                }
                 let src = match rv {
                     Rvalue::Ref(_, _, p) => Some(*p),
                     Rvalue::Use(op, _) => operand(op),
                     _ => None,
                 };
+                if tracks_wait
+                    && let Rvalue::Aggregate(k, fields) = rv
+                    && let AggregateKind::Adt(id, _, ..) = &**k
+                    && tcx.adt_def(*id).is_struct()
+                {
+                    for (f, v) in tcx
+                        .adt_def(*id)
+                        .non_enum_variant()
+                        .fields
+                        .iter()
+                        .zip(fields.iter())
+                    {
+                        if let Some(init) = constant(v) {
+                            field_initial
+                                .entry(f.name.to_string())
+                                .or_default()
+                                .push(init);
+                        }
+                    }
+                }
+                if let Rvalue::BinaryOp(op, args) = rv
+                    && let Some(p) = operand(&args.0)
+                    && let Some(x) = int_reads.get(&p.local)
+                    && let Some(v) = constant(&args.1)
+                {
+                    let cmp = match op {
+                        BinOp::Eq => Some("=="),
+                        BinOp::Ne => Some("!="),
+                        BinOp::Le => Some("<="),
+                        BinOp::Lt => Some("<"),
+                        BinOp::Gt => Some(">"),
+                        BinOp::Ge => Some(">="),
+                        _ => None,
+                    };
+                    if let Some(cmp) = cmp {
+                        bool_reads.insert(dst.local, format!("{x} {cmp} {v}"));
+                    }
+                }
                 let mut carried = Set::new();
                 let mut inherit = |p: Place<'_>| {
                     if let Some(from) = dependencies.get(&p.local) {
@@ -183,10 +336,16 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                     if let Some(h) = handles.get(&p.local).copied() {
                         handles.insert(dst.local, h);
                     }
+                    if conditional.get(&p.local) == Some(&dst.local)
+                        && let Some(r) = aliases.get(&p.local)
+                    {
+                        emit(json!({"kind":"mutex_lock","resource":r}), &pos);
+                    }
                     let field = p.projection.iter().find_map(|e| {
                         if let ProjectionElem::Field(i, ty) = e
                             && (ty.to_string().contains("Mutex<")
                                 || ty.to_string().contains("RwLock<")
+                                || ty.to_string().contains("atomic::Atomic")
                                 || ty.to_string().ends_with("Condvar"))
                         {
                             Some(
@@ -202,8 +361,29 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                         aliases.insert(dst.local, r.clone());
                         if !p.projection.is_empty()
                             && held.contains_key(&r)
+                            && !conditional.contains_key(&p.local)
                             && matches!(rv, Rvalue::Use(..))
                         {
+                            let ty = body.local_decls[dst.local].ty;
+                            if tracks_wait && (ty.is_bool() || ty.is_integral()) {
+                                let key = format!("pred{}", dst.local.as_usize());
+                                let field = field_name(body, p);
+                                let id = (r.clone(), field.clone());
+                                let resource =
+                                    format!("ready_{}_{}", r, field.as_deref().unwrap_or("value"));
+                                if ty.is_bool() {
+                                    bool_locks.insert(id);
+                                    bool_reads.insert(dst.local, format!("{key} == true"));
+                                } else {
+                                    numeric_locks.insert(id);
+                                    int_reads.insert(dst.local, key.clone());
+                                }
+                                locals.push(json!({"name":key,"type":if ty.is_bool(){"Bool"}else{"Int"},"modeled":true,"init":if ty.is_bool(){json!(false)}else{json!(0)}}));
+                                emit(
+                                    json!({"kind":"read_shared","resource":resource,"dst":key}),
+                                    &pos,
+                                );
+                            }
                             carried.insert(r.clone());
                             reads.insert(r.clone(), (format!("{:?}", dst.local), pos.clone()));
                             effects.shared_reads.insert(r.clone());
@@ -224,6 +404,28 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                 if !dst.projection.is_empty()
                     && let Some(r) = aliases.get(&dst.local)
                 {
+                    let ty = dst.ty(body, tcx).ty;
+                    if tracks_wait && (ty.is_bool() || ty.is_integral()) {
+                        let field = field_name(body, *dst);
+                        let resource =
+                            format!("ready_{}_{}", r, field.as_deref().unwrap_or("value"));
+                        let id = (r.clone(), field);
+                        if ty.is_bool() {
+                            bool_locks.insert(id);
+                        } else {
+                            numeric_locks.insert(id);
+                        }
+                        if let Rvalue::Use(op, _) = rv
+                            && let Some(v) = constant(op)
+                        {
+                            emit(
+                                json!({"kind":"write_shared","resource":resource,"expr":if ty.is_bool(){(v!=0).to_string()}else{v.to_string()}}),
+                                &pos,
+                            );
+                        } else {
+                            unsupported(&mut facts, "dynamic_predicate_write", &pos);
+                        }
+                    }
                     effects.shared_writes.insert(r.clone());
                     sites.push((bid, facts.o3_data_guards.len()));
                     facts.o3_data_guards.push(Access {
@@ -264,12 +466,76 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                 } => {
                     let Some((callee, _)) = func.const_fn_def() else {
                         facts.soundness_boundary.alias_complete = false;
+                        emit(json!({"kind":"return"}), &pos);
                         continue;
                     };
                     let path = tcx.def_path_str(callee);
                     let arg = args.first().and_then(|a| operand(&a.node)).map(|p| p.local);
                     let binding = arg.and_then(|a| aliases.get(&a)).cloned();
-                    if path.contains("::mpsc::")
+                    if path.contains("::atomic::Atomic") || path.contains("::atomic::<impl Atomic")
+                    {
+                        let method = path.rsplit("::").next().unwrap();
+                        if method == "new" {
+                            if let Some(v) = args.first().and_then(|a| constant(&a.node)) {
+                                atomic_initial.push(v);
+                            } else {
+                                unsupported(&mut facts, "dynamic_atomic_initializer", &pos);
+                            }
+                        } else {
+                            sync_sites.push((n.clone(), path.clone(), pos.clone()));
+                            effects.sync_effects.insert(path.clone());
+                            let r = binding.unwrap_or_else(|| "atomic_value".into());
+                            let boolean = args[0].node.ty(body, tcx).to_string().contains("bool");
+                            atomics.insert(r.clone(), boolean);
+                            let ord = |index: usize| {
+                                args.get(index)
+                                    .and_then(|a| operand(&a.node))
+                                    .and_then(|p| orderings.get(&p.local))
+                            };
+                            let val = |index: usize| {
+                                args.get(index).and_then(|a| constant(&a.node)).map(|v| {
+                                    if boolean {
+                                        (v != 0).to_string()
+                                    } else {
+                                        v.to_string()
+                                    }
+                                })
+                            };
+                            let dst = format!("atomic_result_{}", destination.local.as_usize());
+                            let mut emit_atomic = |op: Value| {
+                                if method != "store" {
+                                    locals.push(json!({"name":dst,"type":if boolean{"Bool"}else{"Int"},"modeled":true,"init":if boolean{json!(false)}else{json!(0)}}));
+                                }
+                                emit(op, &pos)
+                            };
+                            match method {
+                                "load" if ord(1).is_some() => emit_atomic(
+                                    json!({"kind":"atomic_load","resource":r,"dst":dst,"ordering":ord(1)}),
+                                ),
+                                "store" if ord(2).is_some() && val(1).is_some() => emit_atomic(
+                                    json!({"kind":"atomic_store","resource":r,"value":val(1),"ordering":ord(2)}),
+                                ),
+                                "fetch_add" if ord(2).is_some() && val(1).is_some() => emit_atomic(
+                                    json!({"kind":"atomic_cas","resource":r,"expected":r,"desired":format!("{r} + {}",val(1).unwrap()),"dst":dst,"ordering":ord(2)}),
+                                ),
+                                "compare_exchange"
+                                    if ord(3).is_some()
+                                        && ord(4).is_some()
+                                        && val(1).is_some()
+                                        && val(2).is_some() =>
+                                {
+                                    effects.sync_effects.insert(format!(
+                                        "compare_exchange_failure_{r}_{}",
+                                        ord(4).unwrap()
+                                    ));
+                                    emit_atomic(
+                                        json!({"kind":"atomic_cas","resource":r,"expected":val(1),"desired":val(2),"dst":dst,"ordering":ord(3)}),
+                                    )
+                                }
+                                _ => unsupported(&mut facts, &path, &pos),
+                            }
+                        }
+                    } else if path.contains("::mpsc::")
                         && (path.ends_with("::sync_channel") || path.ends_with("::channel"))
                     {
                         channels.push(args.first().and_then(|a| constant(&a.node)));
@@ -298,7 +564,7 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                             );
                         }
                     } else if callee.is_local() {
-                        let target = name(&path);
+                        let target = role(&path);
                         calls
                             .entry(n.clone())
                             .or_default()
@@ -372,17 +638,38 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                         if held.contains_key(&r) {
                             unsupported(&mut facts, "nested_same_guard", &pos);
                         }
-                        sections.push(crate::section::extract(tcx, body, bid, &n, &r));
+                        lock_ids.insert(bid, r.clone());
                         resources.insert(r.clone());
                         changes.insert(bid, (r.clone(), true));
                         held.insert(r.clone(), pos.clone());
                         aliases.insert(destination.local, r.clone());
                         sync_sites.push((n.clone(), path.clone(), pos.clone()));
                         effects.sync_effects.insert(path.clone());
-                        emit(
-                            json!({"kind":if !rw{"mutex_lock"}else if path.ends_with("::read"){"rwlock_read"}else{"rwlock_write"},"resource":r}),
-                            &pos,
-                        );
+                        let by_try=t.successors().next().is_some_and(|i|matches!(body.basic_blocks[i].terminator().kind,TerminatorKind::Call{destination,..} if conditional.contains_key(&destination.local)));
+                        if !rw && (conditional.contains_key(&destination.local) || by_try) {
+                            deferred.insert(destination.local);
+                        } else {
+                            emit(
+                                json!({"kind":if !rw{"mutex_lock"}else if path.ends_with("::read"){"rwlock_read"}else{"rwlock_write"},"resource":r}),
+                                &pos,
+                            );
+                        }
+                    } else if path.ends_with("::branch") || path.ends_with("::from_residual") {
+                        if conditional.contains_key(&destination.local)
+                            && let Some(r) = binding
+                        {
+                            aliases.insert(destination.local, r);
+                        }
+                    } else if [
+                        "::checked_add",
+                        "::checked_sub",
+                        "::saturating_add",
+                        "::saturating_sub",
+                    ]
+                    .iter()
+                    .any(|k| path.ends_with(k))
+                    {
+                        // Arithmetic is tracked separately in the guarded section.
                     } else if path.ends_with("::drop") {
                         drop = binding;
                     } else if path.ends_with("::unwrap")
@@ -402,6 +689,19 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                             || path.contains("::RwLock::")
                             || path.contains("::Condvar::"))
                     {
+                        if body.local_decls[destination.local]
+                            .ty
+                            .to_string()
+                            .contains("Mutex<bool>")
+                        {
+                            if let Some(v) = args.first().and_then(|a| constant(&a.node)) {
+                                bool_initial.push(v);
+                            }
+                        } else if path.contains("::Mutex::")
+                            && let Some(v) = args.first().and_then(|a| constant(&a.node))
+                        {
+                            numeric_initial.push(v);
+                        }
                         constructors += 1;
                     } else if !(path.contains("::Arc::") && path.ends_with("::new")) {
                         if path.contains("::sync::") || path.contains("::thread::") {
@@ -412,7 +712,9 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                     }
                 }
                 TerminatorKind::Drop { place, .. } => {
-                    drop = aliases.get(&place.local).cloned();
+                    if !conditional.contains_key(&place.local) && !deferred.contains(&place.local) {
+                        drop = aliases.get(&place.local).cloned();
+                    }
                 }
                 TerminatorKind::SwitchInt { discr, .. } => {
                     if let Some(p) = operand(discr)
@@ -420,18 +722,11 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                     {
                         decisions.extend(from.iter().cloned());
                     }
-                    unsupported(&mut facts, "branch_requires_cfg", &pos)
                 }
-                TerminatorKind::Assert { .. } => {
-                    effects.may_panic = true;
-                    unsupported(&mut facts, "assertion", &pos);
-                }
-                TerminatorKind::Return => {}
-                TerminatorKind::Goto { target, .. } => {
-                    if target.as_usize() != bid.as_usize() + 1 {
-                        unsupported(&mut facts, "nonlinear_goto", &pos);
-                    }
-                }
+                TerminatorKind::Assert { .. } => effects.may_panic = true,
+                TerminatorKind::Return
+                | TerminatorKind::Unreachable
+                | TerminatorKind::Goto { .. } => {}
                 _ => unsupported(&mut facts, "unmodeled_terminator", &pos),
             }
             if let Some(r) = drop {
@@ -442,6 +737,59 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                     json!({"kind":if kinds.get(&r)==Some(&"RwLock"){"rwlock_unlock"}else{"mutex_unlock"},"resource":r}),
                     &pos,
                 );
+            }
+            // Each MIR block has one explicit transfer, including fallthrough.
+            let mut successors = t
+                .successors()
+                .filter(|j| {
+                    !body.basic_blocks[*j].is_cleanup
+                        && !matches!(
+                            body.basic_blocks[*j].terminator().kind,
+                            TerminatorKind::Unreachable
+                        )
+                })
+                .collect::<Vec<_>>();
+            successors.dedup();
+            if let TerminatorKind::SwitchInt { discr, targets } = &t.kind
+                && successors.len() > 1
+            {
+                let mut guard = operand(discr)
+                    .and_then(|p| bool_reads.get(&p.local))
+                    .cloned();
+                let mut yes = targets.target_for_value(1);
+                let mut no = targets.target_for_value(0);
+                if let Some(x) = operand(discr).and_then(|p| int_reads.get(&p.local))
+                    && targets.iter().count() == 1
+                    && let Some((v, dest)) = targets.iter().next()
+                {
+                    guard = Some(format!("{x} == {v}"));
+                    yes = dest;
+                    no = targets.otherwise();
+                }
+                let target = |i: BasicBlock| format!("{i:?}");
+                if let Some(key) = guard {
+                    emit(
+                        json!({"kind":"branch","cond":key,"then":target(yes),"else":target(no)}),
+                        &pos,
+                    );
+                } else {
+                    for (idx, successor) in successors.iter().enumerate().take(successors.len() - 1)
+                    {
+                        let next = if idx + 2 == successors.len() {
+                            target(successors[idx + 1])
+                        } else {
+                            format!("{bid:?}_{}", line.get() + 1)
+                        };
+                        emit(
+                            json!({"kind":"branch","nondeterministic":true,"cond":"0 == 0","then":target(*successor),"else":next}),
+                            &pos,
+                        );
+                    }
+                }
+            } else if let Some(j) = successors.first() {
+                emit(json!({"kind":"goto","target":format!("{j:?}")}), &pos)
+            } else {
+                emit(json!({"kind":"return"}), &pos)
             }
         }
         // Definite locksets meet by intersection. Revisit successors when a
@@ -478,13 +826,36 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
         if !held.is_empty() {
             unsupported(&mut facts, "unresolved_guard_drop", &span(tcx, body.span));
         }
-        emit(json!({"kind":"return"}), &span(tcx, body.span));
-        functions.push(json!({"name":n,"kind":"normal","body":ops}));
+        for (start, r) in &lock_ids {
+            if ins.get(start).is_some_and(Set::is_empty) {
+                sections.push(crate::section::extract(tcx, body, *start, &n, r, &lock_ids));
+            }
+        }
+        // Resolve block labels to stable statement IDs after expansion.
+        let ids = ops
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (o["sid"].as_str().unwrap().to_owned(), format!("s{i}")))
+            .collect::<Map<_, _>>();
+        for op in &mut ops {
+            let old = op["sid"].as_str().unwrap();
+            let new = &ids[old];
+            if let Some(v) = locations.remove(&format!("main::{n}::{old}")) {
+                locations.insert(format!("main::{n}::{new}"), v);
+            }
+            op["sid"] = json!(new);
+            for key in ["target", "then", "else"] {
+                if let Some(dest) = op[key].as_str()
+                    && let Some(id) = ids.get(dest)
+                {
+                    op[key] = json!(id);
+                }
+            }
+        }
+        functions.push(json!({"name":n,"kind":"normal","locals":locals,"body":ops}));
         facts.effects.insert(n, effects);
     }
-    if (resources.contains("mutex") && constructors > 1)
-        || (!resources.is_empty() && constructors > resources.len())
-    {
+    if resources.contains("mutex") && constructors > 1 {
         facts.soundness_boundary.alias_complete = false;
     }
 
@@ -508,7 +879,11 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                         && (line..=end_line).contains(&pos.line)
                 })
                 .count();
-            if observed == 0 {
+            if observed == 0
+                && steps
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|v| !v.contains("seq_hole(")))
+            {
                 unsupported(
                     &mut facts,
                     &format!("unresolved_anchor_protocol:{}", hole["id"]),
@@ -523,7 +898,7 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
             }
         }
 
-        for key in ["hole_ranges", "fn_hole_ranges"] {
+        for key in ["hole_ranges", "type_hole_ranges", "fn_hole_ranges"] {
             for (id, range) in map[key].as_object().into_iter().flatten() {
                 let inside = |p: &SourceSpan| {
                     let file = range["file"].as_str().unwrap_or("").replace('\\', "/");
@@ -532,7 +907,73 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                             ..=range["end_line"].as_u64().unwrap_or(0))
                             .contains(&(p.line as u64))
                 };
+                let protocol = key == "fn_hole_ranges";
+                let declared = range
+                    .get("protocol_steps")
+                    .or_else(|| {
+                        map["fn_holes"]
+                            .as_array()?
+                            .iter()
+                            .find(|hole| hole["id"] == id.as_str())?
+                            .get("protocol_steps")
+                    })
+                    .and_then(Value::as_array);
                 let mut queue = std::collections::VecDeque::new();
+                for (caller, site) in &unsafe_sites {
+                    if inside(site) {
+                        queue.push_back((vec![caller.clone()], site.clone()));
+                    }
+                }
+                // Match the actual lowered operation and resource, including the field
+                // binding emitted by Anchor. Ordering is checked by refinement.
+                if protocol && let Some(steps) = declared {
+                    for f in &functions {
+                        let caller = f["name"].as_str().unwrap();
+                        for op in f["body"].as_array().into_iter().flatten() {
+                            let Some(resource) = op
+                                .get("resource")
+                                .or(op.get("channel"))
+                                .or(op.get("condvar"))
+                                .and_then(Value::as_str)
+                            else {
+                                continue;
+                            };
+                            let kind = op["kind"].as_str().unwrap();
+                            if matches!(kind, "read_shared" | "write_shared") {
+                                continue;
+                            }
+                            let site = &locations
+                                [&format!("main::{caller}::{}", op["sid"].as_str().unwrap())];
+                            if !inside(site) {
+                                continue;
+                            }
+                            let field = resource.strip_prefix("lock_").unwrap_or(resource);
+                            let mapped = map["resources"]
+                                .as_array()
+                                .and_then(|rows| rows.iter().find(|r| r["field"] == field))
+                                .and_then(|r| r["fqn"].as_str())
+                                .unwrap_or(field);
+                            let allowed = steps.iter().filter_map(Value::as_str).any(|step| {
+                                let text = step.split_once(": ").map_or(step, |(_, v)| v);
+                                let Some((action, args)) = text.split_once('(') else {
+                                    return text == kind;
+                                };
+                                let arg = args.split([',', ')']).next().unwrap_or("");
+                                action == kind
+                                    && (arg == mapped || arg.rsplit("::").next() == Some(field))
+                            });
+                            if !allowed {
+                                facts.o1_purity.push(Purity {
+                                    hole_id: id.clone(),
+                                    pure: false,
+                                    span: site.clone(),
+                                    chain: vec![caller.to_string(), format!("{kind}({mapped})")],
+                                });
+                            }
+                        }
+                    }
+                }
+
                 for (caller, edges) in &calls {
                     for (callee, site) in edges {
                         if inside(site) {
@@ -552,7 +993,10 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
                         continue;
                     }
                     if let Some(e) = facts.effects.get(&last)
-                        && (e.has_unsafe || !e.sync_effects.is_empty())
+                        && ((e.has_unsafe
+                            && (chain.len() > 1
+                                || unsafe_sites.iter().any(|(f, p)| f == &last && inside(p))))
+                            || (!protocol && !e.sync_effects.is_empty()))
                     {
                         if let Some(op) = e.sync_effects.first() {
                             chain.push(op.clone());
@@ -617,7 +1061,64 @@ pub fn extract(tcx: TyCtxt<'_>, map: Option<&Value>) -> SyncIR {
             facts.soundness_boundary.alias_complete = false;
         }
     }
-    let program=serde_json::from_value(json!({"program":"mir","version":"3.5.0","entry":"main::main","modules":[{"name":"main","provides":{"resources":resources,"functions":facts.effects.keys().collect::<Vec<_>>()},"resources":defs,"protection":[],"functions":functions}]})).unwrap();
+    for (key, boolean) in &atomics {
+        if atomic_initial.len() > 1 {
+            facts.soundness_boundary.alias_complete = false;
+        }
+        let init = atomic_initial.first().copied().unwrap_or(0);
+        resources.insert(key.clone());
+        defs.push(json!({"name":key,"kind":"var","type":"Atomic","base":if *boolean{"Bool"}else{"Int"},"init":if *boolean{json!(init!=0)}else{json!(init)}}));
+    }
+    let mut protection = vec![];
+    for (boolean, locks, initial) in [
+        (true, &bool_locks, &bool_initial),
+        (false, &numeric_locks, &numeric_initial),
+    ] {
+        for (r, field) in locks {
+            let values = if let Some(f) = field {
+                field_initial.get(f)
+            } else {
+                Some(initial)
+            };
+            let v = match values.map(Vec::as_slice) {
+                Some([v]) => *v,
+                _ => {
+                    facts.soundness_boundary.alias_complete = false;
+                    0
+                }
+            };
+            let key = format!("ready_{}_{}", r, field.as_deref().unwrap_or("value"));
+            resources.insert(key.clone());
+            defs.push(json!({"name":key,"kind":"var","type":"Var","base":if boolean{"Bool"}else{"Int"},"init":if boolean{json!(v!=0)}else{json!(v)}}));
+            protection.push(json!({"var":key,"lock":r}));
+        }
+    }
+    // Erase a forwarding closure only when it has exactly one callee and
+    // no other action. Keep its body and call graph for source diagnostics.
+    let mut forwarding = Map::new();
+    for f in &functions {
+        let Some(role) = f["name"].as_str().filter(|k| k.contains("closure_")) else {
+            continue;
+        };
+        let ops = f["body"].as_array().unwrap();
+        if ops
+            .iter()
+            .all(|op| matches!(op["kind"].as_str(), Some("goto" | "return" | "call")))
+            && let Some([(callee, _)]) = calls.get(role).map(Vec::as_slice)
+        {
+            forwarding.insert(role.to_string(), callee.clone());
+        }
+    }
+    for f in &mut functions {
+        for op in f["body"].as_array_mut().unwrap() {
+            if op["kind"] == "spawn"
+                && let Some(role) = op["func"].as_str().and_then(|key| forwarding.get(key))
+            {
+                op["func"] = json!(role);
+            }
+        }
+    }
+    let program=serde_json::from_value(json!({"program":"mir","version":"3.5.0","entry":"main::main","modules":[{"name":"main","provides":{"resources":resources,"functions":facts.effects.keys().collect::<Vec<_>>()},"resources":defs,"protection":protection,"functions":functions}]})).unwrap();
     SyncIR {
         schema: Schema::V1,
         program,
