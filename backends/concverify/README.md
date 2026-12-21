@@ -17,7 +17,7 @@ The stable CLI launches the nightly wrapper through rustup. Keep both executable
 
 ## Crate analysis
 
-Only analyze trusted crates. Cargo can execute build scripts and procedural macros even with offline mode enabled. The wrapper requires a fresh output path and a single primary target. The CLI creates an isolated target directory for each run.
+Only analyze trusted crates. Cargo can execute build scripts and procedural macros even with offline mode enabled. The wrapper requires a fresh output path and a single primary target. The CLI creates an isolated target directory for each run. Omitted MIR output and solver query paths default to the system temporary directory.
 
 ```powershell
 $cv = ".\target\release\concverify.exe"
@@ -39,7 +39,7 @@ The versioned SyncIR envelope carries a program in the design AST format, a map 
 & $cv explore $design tests/fixtures/deadlock.json --no-por
 & $cv repair $design tests/fixtures/deadlock.json
 & $cv codegen $design --out target/anchor
-& $cv verify-refinement --spec $design --impl target/model.json --contract tests/fixtures/deadlock.json
+& $cv verify-refinement --spec $design --impl target/model.json --contract tests/fixtures/deadlock.json --codegen-map target/anchor/codegen.json
 ```
 
 Repair returns the replacement program separately. Revalidate the updated envelope and regenerate any section and source metadata affected by a patch. Anchor generation emits function holes and a codegen map. Supply the map when analyzing filled code. A successful compilation alone says nothing about implementing the intended protocol.
@@ -63,11 +63,13 @@ For a section with inputs active and cap, use a contract like this.
 }
 ```
 
+Each invariant accepts an optional `scope`, for example `"scope": {"structs": ["Pair"], "functions": ["transfer"]}`. Each populated list of functions, locks or structs must match at least one name. Without a scope, all referenced variables must exist among the section inputs. An invariant matching no sections yields UNKNOWN with `no_matching_section`.
+
 Var resolves against the current binding, Pre against the entry state. For example, the sum at entry is `{"Bin":["Add",{"Pre":"a"},{"Pre":"b"}]}`. The exit checks prove preservation assuming the invariant on entry. Initialization is a separate obligation. Predicate invariants default to checking error exits. Arithmetic uses mathematical integers with machine input bounds. MIR overflow assertions create unwind branches, so an unconstrained two-step transfer can violate conservation if the credit panics after the debit. The passing compiled example in tests/compiled.rs guards its arithmetic. The affine fast path handles unconditional simultaneous updates. Other queries require a solver.
 
 ## Coverage limits
 
 - The protocol compiler uses the colored HLN engine ported from ConcIR and UniPN. Model checks track open frontiers. Refinement uses weak simulation of labeled operations with local control hidden. Different naming, resource layouts or thread creation conventions can prevent alignment.
-- The MIR adapter handles a subset of Rust. It recognizes direct calls, common spawn and join patterns, mutex and reader/writer guard lifetimes, simple condition variables and some bounded channel operations. It reports incomplete coverage for unresolved dynamic aliases, unsupported calls, general branches and channel disconnects. Custom destructors, multiple instances of the same aggregate, library entry points, weak atomics and semaphore wrappers require further modeling. Static split and purity findings are diagnostics that require review.
-- The section extractor follows acyclic paths for a single guard with supported scalar fields, conditional updates, checked and saturating arithmetic, selected Result and Option flows and explicit drops. Nested locks, arbitrary helpers, general cleanup code and complex projections are outside this subset. Sections supplied in a design are trusted inputs. The symbolic predicate projection helper is not an automatic abstraction proof.
+- The MIR adapter handles a subset of Rust. It recognizes direct calls, common spawn and join patterns, mutex and reader/writer guard lifetimes, simple condition variables and some bounded channel operations. It reports incomplete coverage for unresolved dynamic aliases, unsupported calls and channel disconnects. Branches without a modeled predicate explore all alternatives, so check reported traces for infeasible data paths. Protocol exploration follows the normal edge of arithmetic assertions. Custom destructors, multiple instances of the same aggregate, library entry points, full weak memory semantics and semaphore wrappers require further modeling. Static split and purity findings are diagnostics that require review.
+- The section extractor follows acyclic paths across one or more guards with supported scalar fields, conditional updates, checked and saturating arithmetic, selected Result and Option flows and explicit drops. Arbitrary helpers, general cleanup code and complex projections are outside this subset. Sections supplied in a design are trusted inputs.
 - The legacy adapters remain available. Do not use this experimental backend alone to authorize a cutover or certify arbitrary Rust.

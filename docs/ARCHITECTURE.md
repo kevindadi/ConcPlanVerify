@@ -80,7 +80,7 @@ Slimmed support module retaining:
 - `pipeline/e2e.py` — Exports `build_approved_plan` (enforces `approved == True` and `plan_hash == plan.compute_hash()`, runs Stage 3 `anchor`/`mechanical` codegen, per-subtask stepwise synthesis when `taskwise=True` or default for `LlmCandidateProvider`, and global inter-task `O1` + full `O3` + `SpnMirRefinementPlugin` `O2` verification, returning `needs_plan_reapproval` on Loop C unless `auto_escalate_replan=True`) and `run_e2e_pipeline`.
 - `pipeline/examples.py` — Discovers 6 NL-only benchmarks under `examples/<name>/spec.md`.
 - `cli/` — Default `--provider deepseek` supporting `plan`, `revise`, `build [--monolithic-fill]`, `e2e [--monolithic-fill]`, `list-examples`, `mcp`, and backend pass-throughs.
-- `mcp/` — Zero-dependency stdio MCP server exposing 17 tools (`concplan_plan`, `concplan_revise_plan`, `concplan_build_plan`, plus contract, model, and code tools), 9 documentation/prompt resources, and 3 workflow prompts.
+- `mcp/` — Zero-dependency stdio MCP server exposing 19 tools (`concplan_plan`, `concplan_revise_plan`, `concplan_build_plan`, plus contract, model, and code tools), 9 documentation/prompt resources, and 3 workflow prompts.
 
 ---
 
@@ -92,3 +92,7 @@ Slimmed support module retaining:
 4. `plan_blueprint_md.md` — Pure GFM + Mermaid `plan.md` synthesis.
 5. `anchor_rust_synthesis.md` — Default `Anchor` Safe Rust (`@fn_begin`, `Guarded_<lock>`, `O3_data_guard`) & `TypeHole` synthesis.
 6. `hole_repair.md` — Hole-local Loop B repair and Loop C escalation protocol.
+
+## Unified verification
+
+The 19 MCP tools include `concplan_analyze_crate` and `concplan_verify_domain` from `backends/concverify/`. The stable CLI explores colored SyncIR graphs and checks critical section exits with SMT. The isolated nightly wrapper lowers MIR. Untracked branch conditions explore all successors.
