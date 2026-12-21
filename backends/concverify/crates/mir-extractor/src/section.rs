@@ -1,6 +1,18 @@
+//! Critical-section SMT IR extractor for `mir-extractor v3`.
+//!
+//! Supports:
+//! - Direct, `unwrap`/`expect`/`?`, `if let Ok`, `match Ok/Err`, AND dual-branch
+//!   poison-recovery `match m.lock() { Ok(g) => g, Err(p) => p.into_inner() }`.
+//! - Benign formatting/logging/hint skipping when no `&mut` guard ref escapes.
+//! - Compile-time `const` / promoted scalar reference evaluation and `assert!` /
+//!   `assert_eq!` tuple/deref tracking, mapping diverging panic calls to `UnwindExit`.
+//! - Bounded local pure helper and local closure (`Fn::call`) inlining.
+
 use super::*;
-use crate::lower::operand;
-use crate::primitives;
+use crate::const_eval::{self, operand};
+use crate::effects;
+use crate::primitives::{self, PrimitiveOp};
+use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
 use rustc_middle::ty;
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
@@ -18,14 +30,20 @@ enum RefTarget {
 #[derive(Clone, Default)]
 struct State {
     guards: Map<Local, String>,
-    /// LockResult / ControlFlow temporaries whose inner guard was already moved out
-    /// on the `Ok`/`Continue` edge; dropping the moved-out temporary is a compiler drop-flag no-op.
+    /// `PoisonError<Guard>` temporaries tracking the lock being recovered via `into_inner`.
+    poison_errors: Map<Local, String>,
+    /// `LockResult` / `ControlFlow` temporaries whose guard was moved out on `Ok`/`Continue`/`Err`.
     moved_lock_results: Set<Local>,
-    /// Statically known enum discriminant values on the active control-flow edge
-    /// (e.g., drop-elaboration `switchInt(discriminant(lock_result))` inside the `Ok` arm).
+    /// Statically known enum discriminant values on the active control-flow edge.
     known_discriminants: Map<Local, u128>,
     known_disc_locals: Map<Local, u128>,
     refs: Map<Local, RefTarget>,
+    /// Pure immutable references to scalar values (e.g. `assert_eq!` `&left`, `&right`).
+    scalar_refs: Map<Local, Expr>,
+    /// Pure 2+-tuple elements carrying scalar expressions (e.g. `(&a, &b)` in `assert_eq!`).
+    tuples: Map<Local, Map<usize, Expr>>,
+    /// Closure upvar bindings for local closure inlining.
+    closure_defs: Map<Local, DefId>,
     values: Map<Local, Expr>,
     fields: Map<String, Expr>,
     visited: Set<BasicBlock>,
@@ -66,13 +84,12 @@ struct Builder<'a, 'tcx> {
     locks: Map<BasicBlock, String>,
     root_param_names: Set<String>,
     section: CriticalSectionIr,
-    /// Discriminant locals tracked with lifetimes erased only for ADT lookup via DefId.
     disc_adts: Map<(u32, u32, usize), (Local, DefId)>,
 }
 
 fn scalar(t: rustc_middle::ty::Ty<'_>) -> Option<ScalarTy> {
     use ScalarTy::*;
-    Some(match t.to_string().as_str() {
+    Some(match t.peel_refs().to_string().as_str() {
         "i8" => I8,
         "u8" => U8,
         "i16" => I16,
@@ -93,11 +110,13 @@ fn scalar(t: rustc_middle::ty::Ty<'_>) -> Option<ScalarTy> {
 fn callee_is_pure_safe<'tcx>(tcx: TyCtxt<'tcx>, d: DefId, body: &Body<'tcx>) -> bool {
     if !matches!(
         tcx.def_kind(d),
-        rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn
+        DefKind::Fn | DefKind::AssocFn | DefKind::Closure
     ) {
         return false;
     }
-    if tcx.fn_sig(d).skip_binder().safety().is_unsafe() {
+    if matches!(tcx.def_kind(d), DefKind::Fn | DefKind::AssocFn)
+        && tcx.fn_sig(d).skip_binder().safety().is_unsafe()
+    {
         return false;
     }
     if let Some(lid) = d.as_local()
@@ -120,6 +139,28 @@ fn callee_is_pure_safe<'tcx>(tcx: TyCtxt<'tcx>, d: DefId, body: &Body<'tcx>) -> 
 }
 
 impl<'a, 'tcx> Builder<'a, 'tcx> {
+    fn seed_guard_struct_fields(&mut self, ty: rustc_middle::ty::Ty<'tcx>) {
+        if let ty::Adt(_, args) = ty.kind()
+            && let Some(payload) = args.types().next()
+            && let ty::Adt(def, payload_args) = payload.kind()
+        {
+            let key = self.tcx.item_name(def.did()).to_string();
+            if !self.section.struct_names.contains(&key) {
+                self.section.struct_names.push(key);
+            }
+            if def.is_struct() {
+                for field in &def.non_enum_variant().fields {
+                    let fname = field.name.to_string();
+                    if !self.root_param_names.contains(&fname)
+                        && let Some(st) = scalar(field.ty(self.tcx, *payload_args).skip_normalization())
+                    {
+                        self.section.inputs.entry(fname).or_insert(st);
+                    }
+                }
+            }
+        }
+    }
+
     fn field(&mut self, body: &Body<'tcx>, p: Place<'tcx>, s: &State) -> Option<String> {
         let target = s.refs.get(&p.local)?;
         if p.projection.is_empty() {
@@ -163,10 +204,9 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         s: &State,
     ) -> Option<RefTarget> {
         if let Some(base) = s.refs.get(&p.local) {
-            if p.projection.is_empty() {
-                return Some(base.clone());
-            }
-            if p.projection.len() == 1 && matches!(p.projection[0], ProjectionElem::Deref) {
+            if p.projection.is_empty()
+                || (p.projection.len() == 1 && matches!(p.projection[0], ProjectionElem::Deref))
+            {
                 return Some(base.clone());
             }
             if let RefTarget::Whole(_) = base
@@ -188,26 +228,24 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         None
     }
 
-    fn expr(&mut self, body: &Body<'tcx>, op: &Operand<'tcx>, s: &State) -> Option<Expr> {
-        if let Operand::Constant(c) = op {
-            let v = c.const_.try_to_scalar_int()?;
-            let ty = op.ty(body, self.tcx);
-            if ty.is_bool() {
-                return Some(Expr::Bool(v.to_bits(v.size()) != 0));
-            }
-            if !ty.is_integral() {
-                return None;
-            }
-            let raw = v.to_bits(v.size());
-            let value = if ty.is_signed() {
-                let shift = 128 - v.size().bits();
-                ((raw << shift) as i128) >> shift
-            } else {
-                raw.try_into().ok()?
-            };
-            return Some(Expr::Int(value));
+    fn expr(&mut self, cur_def: DefId, body: &Body<'tcx>, op: &Operand<'tcx>, s: &State) -> Option<Expr> {
+        if let Some(e) = const_eval::eval_operand_expr(self.tcx, cur_def, body, op) {
+            return Some(e);
         }
         let p = operand(op)?;
+        if p.projection.len() == 1
+            && matches!(p.projection[0], ProjectionElem::Deref)
+            && let Some(e) = s.scalar_refs.get(&p.local)
+        {
+            return Some(e.clone());
+        }
+        if p.projection.len() == 1
+            && let ProjectionElem::Field(fi, _) = p.projection[0]
+            && let Some(tmap) = s.tuples.get(&p.local)
+            && let Some(e) = tmap.get(&fi.as_usize())
+        {
+            return Some(e.clone());
+        }
         if let Some(key) = self.field(body, p, s) {
             return Some(s.fields.get(&key).cloned().unwrap_or(Expr::Pre(key)));
         }
@@ -229,7 +267,14 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         })
     }
 
-    fn acquire(&mut self, body: &Body<'tcx>, i: BasicBlock, state: &mut State) -> Option<BasicBlock> {
+    /// Acquire a lock at `i`, returning either a single continuation block or
+    /// `(ok_bb, err_bb, poison_local)` when `match m.lock()` recovers poison in `Err`.
+    fn acquire_arms(
+        &mut self,
+        body: &Body<'tcx>,
+        i: BasicBlock,
+        state: &mut State,
+    ) -> Option<(BasicBlock, Option<(BasicBlock, Local)>)> {
         let lock = self.locks.get(&i)?.clone();
         if !self.section.locks.contains(&lock) {
             self.section.locks.push(lock.clone());
@@ -243,28 +288,26 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             return None;
         };
 
-        // Direct guard return (`parking_lot::Mutex::lock()`).
         let call_dest_ty = body.local_decls[call_dest.local].ty.to_string();
-        let mut guard = if primitives::classify_guard_type(&call_dest_ty).is_some() {
-            Some(call_dest.local)
-        } else {
-            None
-        };
-        let mut entry = next;
+        if primitives::classify_guard_type(&call_dest_ty).is_some() {
+            self.seed_guard_struct_fields(body.local_decls[call_dest.local].ty);
+            state.guards.insert(call_dest.local, lock);
+            return Some((next, None));
+        }
 
-        if guard.is_none()
-            && let TerminatorKind::Call {
-                ref func,
-                ref args,
-                destination,
-                target: Some(after),
-                ..
-            } = body.basic_blocks[next].terminator().kind
+        let mut entry = next;
+        if let TerminatorKind::Call {
+            ref func,
+            ref args,
+            destination,
+            target: Some(after),
+            ..
+        } = body.basic_blocks[next].terminator().kind
         {
             let path = self.tcx.def_path_str(func.const_fn_def()?.0);
             if path.ends_with("::expect")
                 || path.ends_with("::unwrap")
-                || crate::lower::is_poison_recover_call(
+                || crate::effects::is_poison_recover_call(
                     self.tcx,
                     &path,
                     args,
@@ -272,116 +315,108 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     destination.local,
                 )
             {
-                guard = Some(destination.local);
+                self.seed_guard_struct_fields(body.local_decls[destination.local].ty);
+                state.guards.insert(destination.local, lock);
+                return Some((after, None));
             } else if path.ends_with("::branch") {
                 state.moved_lock_results.insert(call_dest.local);
                 state.moved_lock_results.insert(destination.local);
+                entry = after;
             } else {
                 return None;
             }
-            entry = after;
         }
 
-        if guard.is_none() {
-            let TerminatorKind::SwitchInt { ref targets, .. } =
-                body.basic_blocks[entry].terminator().kind
-            else {
-                return None;
-            };
-            state.moved_lock_results.insert(call_dest.local);
-            // Locate the discriminant source local in `entry` so drop elaboration's
-            // redundant `switchInt(discriminant(lock_result))` resolves deterministically.
-            let disc_src = body.basic_blocks[entry]
-                .statements
-                .iter()
-                .rev()
-                .find_map(|st| {
-                    if let StatementKind::Assign(pair) = &st.kind
-                        && let Rvalue::Discriminant(p) = &pair.1
-                        && p.projection.is_empty()
-                    {
-                        Some(p.local)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(call_dest.local);
-            // Scan all switch arms to locate the arm assigning the guard local
-            // (works for `Ok`, `Some`, and `Continue` regardless of discriminant).
-            let mut found = None;
-            for (disc_val, arm_bb) in targets.iter() {
-                if body.basic_blocks[arm_bb].is_cleanup {
-                    continue;
+        let TerminatorKind::SwitchInt { ref targets, .. } =
+            body.basic_blocks[entry].terminator().kind
+        else {
+            return None;
+        };
+        state.moved_lock_results.insert(call_dest.local);
+        let disc_src = body.basic_blocks[entry]
+            .statements
+            .iter()
+            .rev()
+            .find_map(|st| {
+                if let StatementKind::Assign(pair) = &st.kind
+                    && let Rvalue::Discriminant(p) = &pair.1
+                    && p.projection.is_empty()
+                {
+                    Some(p.local)
+                } else {
+                    None
                 }
-                for stmt in &body.basic_blocks[arm_bb].statements {
-                    if let StatementKind::Assign(pair) = &stmt.kind
-                        && primitives::classify_guard_type(
-                            &body.local_decls[pair.0.local].ty.to_string(),
-                        )
-                        .is_some()
+            })
+            .unwrap_or(call_dest.local);
+
+        let mut ok_found = None;
+        let mut err_poison = None;
+        for (disc_val, arm_bb) in targets.iter() {
+            if body.basic_blocks[arm_bb].is_cleanup {
+                continue;
+            }
+            for stmt in &body.basic_blocks[arm_bb].statements {
+                if let StatementKind::Assign(pair) = &stmt.kind {
+                    let dst_ty = body.local_decls[pair.0.local].ty.to_string();
+                    if ok_found.is_none() && primitives::classify_guard_type(&dst_ty).is_some() {
+                        ok_found = Some((Some(disc_val), arm_bb, pair.0.local));
+                    } else if err_poison.is_none()
+                        && dst_ty.contains("PoisonError")
+                        && pair.0.projection.is_empty()
                     {
-                        found = Some((Some(disc_val), arm_bb, pair.0.local));
-                        break;
+                        err_poison = Some((arm_bb, pair.0.local));
                     }
-                }
-                if found.is_some() {
-                    break;
                 }
             }
-            if found.is_none() {
-                let arm_bb = targets.otherwise();
-                if !body.basic_blocks[arm_bb].is_cleanup {
-                    for stmt in &body.basic_blocks[arm_bb].statements {
-                        if let StatementKind::Assign(pair) = &stmt.kind
-                            && primitives::classify_guard_type(
-                                &body.local_decls[pair.0.local].ty.to_string(),
-                            )
-                            .is_some()
-                        {
-                            found = Some((None, arm_bb, pair.0.local));
+        }
+        if ok_found.is_none() {
+            let arm_bb = targets.otherwise();
+            if !body.basic_blocks[arm_bb].is_cleanup {
+                for stmt in &body.basic_blocks[arm_bb].statements {
+                    if let StatementKind::Assign(pair) = &stmt.kind {
+                        let dst_ty = body.local_decls[pair.0.local].ty.to_string();
+                        if primitives::classify_guard_type(&dst_ty).is_some() {
+                            ok_found = Some((None, arm_bb, pair.0.local));
                             break;
                         }
                     }
                 }
             }
-            let (disc_val, arm_bb, g_local) = found?;
-            if let Some(dv) = disc_val {
-                state.known_discriminants.insert(disc_src, dv);
-                state.known_discriminants.insert(call_dest.local, dv);
-            }
-            entry = arm_bb;
-            guard = Some(g_local);
         }
+        let (disc_val, ok_bb, g_local) = ok_found?;
+        if let Some(dv) = disc_val {
+            state.known_discriminants.insert(disc_src, dv);
+            state.known_discriminants.insert(call_dest.local, dv);
+        }
+        self.seed_guard_struct_fields(body.local_decls[g_local].ty);
+        state.guards.insert(g_local, lock.clone());
 
-        let local = guard?;
-        let ty = body.local_decls[local].ty;
-        if let rustc_middle::ty::Adt(_, args) = ty.kind()
-            && let Some(payload) = args.types().next()
-            && let rustc_middle::ty::Adt(def, payload_args) = payload.kind()
-        {
-            let key = self.tcx.item_name(def.did()).to_string();
-            if !self.section.struct_names.contains(&key) {
-                self.section.struct_names.push(key);
-            }
-            // Seed all scalar struct fields into `section.inputs` so read-only fields
-            // referenced by domain invariants (e.g. `limit` / `capacity`) stay bound to `Pre(field)`.
-            if def.is_struct() {
-                for field in &def.non_enum_variant().fields {
-                    let fname = field.name.to_string();
-                    if !self.root_param_names.contains(&fname)
-                        && let Some(st) = scalar(
-                            field
-                                .ty(self.tcx, *payload_args)
-                                .skip_normalization(),
-                        )
-                    {
-                        self.section.inputs.entry(fname).or_insert(st);
-                    }
+        // Enable dual-branch poison checking only when the `Err` arm actually extracts a `PoisonError`.
+        let poison_branch = err_poison.filter(|(ebb, _)| {
+            // Confirm `Err` arm invokes `PoisonError::into_inner` before merging back.
+            let mut cur = *ebb;
+            for _ in 0..4 {
+                if let TerminatorKind::Call { func, .. } = &body.basic_blocks[cur].terminator().kind
+                    && let Some((c, _)) = func.const_fn_def()
+                    && matches!(
+                        primitives::classify_path(&self.tcx.def_path_str(c)),
+                        Some(PrimitiveOp::PoisonIntoInner)
+                    )
+                {
+                    return true;
+                }
+                if let TerminatorKind::Goto { target, .. } = body.basic_blocks[cur].terminator().kind {
+                    cur = target;
+                } else {
+                    break;
                 }
             }
+            false
+        });
+        if let Some((_, p_local)) = poison_branch {
+            state.poison_errors.insert(p_local, lock);
         }
-        state.guards.insert(local, lock);
-        Some(entry)
+        Some((ok_bb, poison_branch))
     }
 
     fn push_exit(&mut self, kind: ExitKind, pos: SourceSpan, post: Map<String, Expr>) -> u32 {
@@ -395,6 +430,24 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             }),
         });
         id
+    }
+
+    fn has_mut_guard_or_field_arg(
+        &self,
+        body: &Body<'tcx>,
+        args: &[rustc_span::Spanned<Operand<'tcx>>],
+        s: &State,
+    ) -> bool {
+        args.iter().any(|a| {
+            let aty = a.node.ty(body, self.tcx);
+            if matches!(aty.kind(), ty::Ref(_, _, rustc_ast::Mutability::Mut))
+                && let Some(p) = operand(&a.node)
+            {
+                s.guards.contains_key(&p.local) || s.refs.contains_key(&p.local)
+            } else {
+                false
+            }
+        })
     }
 
     fn walk(
@@ -432,6 +485,16 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                             s.guards.insert(dst.local, s.guards[&p.local].clone());
                         } else if let Some(rt) = self.resolve_ref_target(body, *p, &s) {
                             s.refs.insert(dst.local, rt);
+                        } else if let Some(key) = self.field(body, *p, &s) {
+                            let e = s.fields.get(&key).cloned().unwrap_or(Expr::Pre(key));
+                            s.scalar_refs.insert(dst.local, e);
+                        } else if let Some(e) = s.values.get(&p.local).cloned() {
+                            s.scalar_refs.insert(dst.local, e);
+                        } else if let Some(sr) = s.scalar_refs.get(&p.local).cloned()
+                            && p.projection.len() == 1
+                            && matches!(p.projection[0], ProjectionElem::Deref)
+                        {
+                            s.scalar_refs.insert(dst.local, sr);
                         }
                         None
                     }
@@ -439,11 +502,23 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                         if let Some(p) = operand(op)
                             && p.projection.is_empty()
                         {
-                            if s.guards.contains_key(&p.local) {
-                                s.guards.insert(dst.local, s.guards[&p.local].clone());
+                            if let Some(lk) = s.guards.get(&p.local).cloned() {
+                                s.guards.insert(dst.local, lk);
+                            }
+                            if let Some(lk) = s.poison_errors.get(&p.local).cloned() {
+                                s.poison_errors.insert(dst.local, lk);
                             }
                             if let Some(rt) = s.refs.get(&p.local).cloned() {
                                 s.refs.insert(dst.local, rt);
+                            }
+                            if let Some(sr) = s.scalar_refs.get(&p.local).cloned() {
+                                s.scalar_refs.insert(dst.local, sr);
+                            }
+                            if let Some(tm) = s.tuples.get(&p.local).cloned() {
+                                s.tuples.insert(dst.local, tm);
+                            }
+                            if let Some(cd) = s.closure_defs.get(&p.local).copied() {
+                                s.closure_defs.insert(dst.local, cd);
                             }
                             if let Some(c) = s.checked.get(&p.local).cloned() {
                                 s.checked.insert(dst.local, c);
@@ -454,7 +529,16 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                                 s.callee_err_spans.insert(dst.local, es);
                             }
                         }
-                        self.expr(body, op, &s)
+                        if let Some(p) = operand(op)
+                            && p.projection.len() == 1
+                            && let ProjectionElem::Field(fi, _) = p.projection[0]
+                            && let Some(e) = s.tuples.get(&p.local).and_then(|m| m.get(&fi.as_usize())).cloned()
+                        {
+                            s.scalar_refs.insert(dst.local, e.clone());
+                            Some(e)
+                        } else {
+                            self.expr(cur_def, body, op, &s)
+                        }
                     }
                     Rvalue::Discriminant(p) => {
                         if p.projection.is_empty() {
@@ -474,28 +558,28 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     }
                     Rvalue::UnaryOp(uop, op) => match uop {
                         UnOp::Not if op.ty(body, self.tcx).is_bool() => {
-                            Some(Expr::Not(Box::new(self.expr(body, op, &s)?)))
+                            Some(Expr::Not(Box::new(self.expr(cur_def, body, op, &s)?)))
                         }
                         UnOp::Neg if op.ty(body, self.tcx).is_signed() => Some(Expr::Bin(
                             Binary::Sub,
                             Box::new(Expr::Int(0)),
-                            Box::new(self.expr(body, op, &s)?),
+                            Box::new(self.expr(cur_def, body, op, &s)?),
                         )),
                         _ => return None,
                     },
                     Rvalue::BinaryOp(op, pair) => {
                         let both_bool = pair.0.ty(body, self.tcx).is_bool()
                             && pair.1.ty(body, self.tcx).is_bool();
-                        let a = self.expr(body, &pair.0, &s)?;
-                        let b = self.expr(body, &pair.1, &s)?;
+                        let a = self.expr(cur_def, body, &pair.0, &s)?;
+                        let b = self.expr(cur_def, body, &pair.1, &s)?;
                         match op {
-                            BinOp::AddWithOverflow => {
+                            BinOp::AddWithOverflow | BinOp::Add => {
                                 Some(Expr::Bin(Binary::Add, Box::new(a), Box::new(b)))
                             }
-                            BinOp::SubWithOverflow => {
+                            BinOp::SubWithOverflow | BinOp::Sub => {
                                 Some(Expr::Bin(Binary::Sub, Box::new(a), Box::new(b)))
                             }
-                            BinOp::MulWithOverflow => {
+                            BinOp::MulWithOverflow | BinOp::Mul => {
                                 Some(Expr::Bin(Binary::Mul, Box::new(a), Box::new(b)))
                             }
                             BinOp::Lt => Some(Expr::Bin(Binary::Lt, Box::new(a), Box::new(b))),
@@ -517,8 +601,26 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                             _ => return None,
                         }
                     }
-                    Rvalue::Aggregate(k, agg_fields) => {
-                        if let AggregateKind::Adt(d, v, ..) = &**k {
+                    Rvalue::Aggregate(k, agg_fields) => match &**k {
+                        AggregateKind::Closure(cid, _) => {
+                            s.closure_defs.insert(dst.local, *cid);
+                            None
+                        }
+                        AggregateKind::Tuple => {
+                            let mut tmap = Map::new();
+                            for (idx, fv) in agg_fields.iter().enumerate() {
+                                if let Some(e) = self.expr(cur_def, body, fv, &s).or_else(|| {
+                                    operand(fv).and_then(|p| s.scalar_refs.get(&p.local).cloned())
+                                }) {
+                                    tmap.insert(idx, e);
+                                }
+                            }
+                            if !tmap.is_empty() {
+                                s.tuples.insert(dst.local, tmap);
+                            }
+                            None
+                        }
+                        AggregateKind::Adt(d, v, ..) => {
                             let vname = self.tcx.adt_def(*d).variant(*v).name.as_str();
                             match vname {
                                 "Some" | "Ok" => {
@@ -527,7 +629,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                                     if agg_fields.len() == 1
                                         && let Some(first) = agg_fields.iter().next()
                                     {
-                                        self.expr(body, first, &s)
+                                        self.expr(cur_def, body, first, &s)
                                     } else {
                                         None
                                     }
@@ -550,10 +652,9 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                                 }
                                 _ => None,
                             }
-                        } else {
-                            None
                         }
-                    }
+                        _ => None,
+                    },
                     _ => None,
                 };
                 if !dst.projection.is_empty() {
@@ -595,7 +696,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                         let hi = Expr::Bin(Binary::Le, Box::new(result), Box::new(Expr::Int(max)));
                         Expr::Bin(Binary::And, Box::new(lo), Box::new(hi))
                     } else if p.projection.is_empty() && body.local_decls[p.local].ty.is_bool() {
-                        let c = self.expr(body, cond, &s)?;
+                        let c = self.expr(cur_def, body, cond, &s)?;
                         if *expected {
                             c
                         } else {
@@ -618,182 +719,257 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     target,
                     ..
                 } => {
-                    if frames.is_empty() && self.locks.contains_key(&i) {
-                        let next = self.acquire(body, i, &mut s)?;
-                        // A poisoned nested lock can leave prior updates visible.
+                    // Diverging panic call (e.g. `assert_failed`, `panic`, `begin_panic`) -> UnwindExit!
+                    if target.is_none() {
+                        ir::Terminator::Exit(ir::Exit {
+                            kind: ExitKind::UnwindExit,
+                            span: Some(pos),
+                            post: s.fields,
+                        })
+                    } else if frames.is_empty() && self.locks.contains_key(&i) {
+                        let (ok_bb, poison_arm) = self.acquire_arms(body, i, &mut s)?;
                         let fail = self.push_exit(ExitKind::UnwindExit, pos, s.fields.clone());
                         let key = format!("acquired_{}", i.as_usize());
                         self.section.inputs.insert(key.clone(), ScalarTy::Bool);
-                        let normal = self.walk(cur_def, body, next, s, frames)?;
+                        let normal = if let Some((err_bb, _)) = poison_arm {
+                            let pkey = format!("poison_ok_{}", i.as_usize());
+                            self.section.inputs.insert(pkey.clone(), ScalarTy::Bool);
+                            let ok_id = self.walk(cur_def, body, ok_bb, s.clone(), frames)?;
+                            let err_id = self.walk(cur_def, body, err_bb, s, frames)?;
+                            let merge_id = self.section.blocks.len() as u32;
+                            self.section.blocks.push(ir::Block {
+                                bindings: vec![],
+                                next: ir::Terminator::Branch(Expr::Pre(pkey), ok_id, err_id),
+                            });
+                            merge_id
+                        } else {
+                            self.walk(cur_def, body, ok_bb, s, frames)?
+                        };
                         self.section.blocks[index as usize].next =
                             ir::Terminator::Branch(Expr::Pre(key), normal, fail);
                         return Some(index);
-                    }
-                    let (d, _) = func.const_fn_def()?;
-                    let path = self.tcx.def_path_str(d);
-                    let arg = args.first().and_then(|a| operand(&a.node));
-                    if path == "std::mem::drop" && s.guards.contains_key(&arg?.local) {
-                        let lock = s.guards[&arg?.local].clone();
-                        s.guards.retain(|_, r| *r != lock);
-                        if !s.guards.is_empty() {
-                            i = (*target)?;
-                            continue;
-                        }
-                        self.section.blocks[index as usize].next = ir::Terminator::Exit(ir::Exit {
-                            kind: ExitKind::DropExit,
-                            span: Some(pos),
-                            post: s.fields,
-                        });
-                        return Some(index);
-                    } else if path.ends_with("::deref_mut") || path.ends_with("::deref") {
-                        if !s.guards.contains_key(&arg?.local) {
-                            return None;
-                        }
-                        s.refs.insert(
-                            destination.local,
-                            RefTarget::Whole(s.guards[&arg?.local].clone()),
-                        );
-                    } else if [
-                        "::checked_add",
-                        "::checked_sub",
-                        "::checked_mul",
-                        "::saturating_add",
-                        "::saturating_sub",
-                        "::saturating_mul",
-                    ]
-                    .iter()
-                    .any(|suffix| path.ends_with(suffix))
-                        && !d.is_local()
-                    {
-                        let ty = args.first()?.node.ty(body, self.tcx);
-                        let (min, max) = self.limits(ty)?;
-                        let a = self.expr(body, &args[0].node, &s)?;
-                        let b = self.expr(body, &args.get(1)?.node, &s)?;
-                        let bin = if path.ends_with("_add") {
-                            Binary::Add
-                        } else if path.ends_with("_sub") {
-                            Binary::Sub
-                        } else {
-                            Binary::Mul
-                        };
-                        let result = Expr::Bin(bin, Box::new(a), Box::new(b));
-                        let lo = Expr::Bin(
-                            Binary::Ge,
-                            Box::new(result.clone()),
-                            Box::new(Expr::Int(min)),
-                        );
-                        let hi = Expr::Bin(
-                            Binary::Le,
-                            Box::new(result.clone()),
-                            Box::new(Expr::Int(max)),
-                        );
-                        if path.contains("::checked_") {
-                            s.checked.insert(
-                                destination.local,
-                                Expr::Bin(Binary::And, Box::new(lo), Box::new(hi)),
-                            );
-                            s.values.insert(destination.local, result);
-                            s.callee_err_spans.insert(destination.local, pos.clone());
-                        } else {
-                            s.values.insert(
-                                destination.local,
-                                Expr::If(
-                                    Box::new(lo),
-                                    Box::new(Expr::If(
-                                        Box::new(hi),
-                                        Box::new(result),
-                                        Box::new(Expr::Int(max)),
-                                    )),
-                                    Box::new(Expr::Int(min)),
-                                ),
-                            );
-                        }
-                    } else if path.ends_with("::ok_or") && !d.is_local() {
-                        if let Some(p) = arg {
-                            if let Some(c) = s.checked.get(&p.local).cloned() {
-                                s.checked.insert(destination.local, c);
-                            }
-                            if let Some(v) = s.values.get(&p.local).cloned() {
-                                s.values.insert(destination.local, v);
-                            }
-                            if let Some(es) = s.callee_err_spans.get(&p.local).cloned() {
-                                s.callee_err_spans.insert(destination.local, es);
-                            }
-                        }
-                    } else if path.ends_with("::branch") {
-                        if let Some(p) = arg {
-                            if let Some(c) = s.checked.get(&p.local) {
-                                s.condition = Some(c.clone());
-                                if let Some(val) = s.values.get(&p.local).cloned() {
-                                    s.values.insert(destination.local, val);
-                                }
-                            }
-                            if let Some(es) = s.callee_err_spans.get(&p.local).cloned() {
-                                s.callee_err_spans.insert(destination.local, es);
-                            }
-                        }
-                        s.question = true;
-                    } else if path.ends_with("::from_residual") {
-                        if let Some(p) = arg
-                            && let Some(es) = s.callee_err_spans.get(&p.local).cloned()
-                        {
-                            s.err_span.get_or_insert(es);
-                        } else {
-                            s.err_span.get_or_insert_with(|| pos.clone());
-                        }
-                        if frames.is_empty() {
-                            s.err = true;
-                        }
-                    } else if d.is_local() {
-                        // Bounded pure local-callee inlining.
-                        if frames.len() >= MAX_INLINE_DEPTH {
-                            return None;
-                        }
-                        if d == cur_def || frames.iter().any(|f| f.def_id == d) {
-                            return None;
-                        }
-                        let callee_body = self.tcx.optimized_mir(d);
-                        if !callee_is_pure_safe(self.tcx, d, callee_body) {
-                            return None;
-                        }
-                        let resume_bb = (*target)?;
-                        let mut callee_state = State::default();
-                        callee_state.fields = s.fields.clone();
+                    } else {
+                        let (d, _) = func.const_fn_def()?;
+                        let path = self.tcx.def_path_str(d);
+                        let prim = primitives::classify_path(&path);
+                        let arg = args.first().and_then(|a| operand(&a.node));
 
-                        for (idx, a) in args.iter().enumerate() {
-                            let param_local = Local::from_usize(idx + 1);
-                            let param_ty = callee_body.local_decls[param_local].ty;
-                            if param_ty.is_unit() {
+                        if matches!(prim, Some(PrimitiveOp::Drop))
+                            && s.guards.contains_key(&arg?.local)
+                        {
+                            let lock = s.guards[&arg?.local].clone();
+                            s.guards.retain(|_, r| *r != lock);
+                            if !s.guards.is_empty() {
+                                i = (*target)?;
                                 continue;
-                            } else if scalar(param_ty).is_some() {
-                                let e = self.expr(body, &a.node, &s)?;
-                                callee_state.values.insert(param_local, e);
-                            } else if param_ty.is_ref() {
-                                let p = operand(&a.node)?;
-                                let rt = self.resolve_ref_target(body, p, &s)?;
-                                callee_state.refs.insert(param_local, rt);
-                            } else {
+                            }
+                            self.section.blocks[index as usize].next =
+                                ir::Terminator::Exit(ir::Exit {
+                                    kind: ExitKind::DropExit,
+                                    span: Some(pos),
+                                    post: s.fields,
+                                });
+                            return Some(index);
+                        } else if matches!(prim, Some(PrimitiveOp::PoisonIntoInner))
+                            && let Some(p) = arg
+                            && let Some(lock) = s.poison_errors.get(&p.local).cloned()
+                        {
+                            self.seed_guard_struct_fields(body.local_decls[destination.local].ty);
+                            s.guards.insert(destination.local, lock);
+                        } else if matches!(prim, Some(PrimitiveOp::Deref)) {
+                            if !s.guards.contains_key(&arg?.local) {
                                 return None;
                             }
-                        }
+                            s.refs.insert(
+                                destination.local,
+                                RefTarget::Whole(s.guards[&arg?.local].clone()),
+                            );
+                        } else if matches!(prim, Some(PrimitiveOp::CheckedArith)) && !d.is_local() {
+                            let ty = args.first()?.node.ty(body, self.tcx);
+                            let (min, max) = self.limits(ty)?;
+                            let a = self.expr(cur_def, body, &args[0].node, &s)?;
+                            let b = self.expr(cur_def, body, &args.get(1)?.node, &s)?;
+                            let bin = if path.ends_with("_add") {
+                                Binary::Add
+                            } else if path.ends_with("_sub") {
+                                Binary::Sub
+                            } else {
+                                Binary::Mul
+                            };
+                            let result = Expr::Bin(bin, Box::new(a), Box::new(b));
+                            let lo = Expr::Bin(
+                                Binary::Ge,
+                                Box::new(result.clone()),
+                                Box::new(Expr::Int(min)),
+                            );
+                            let hi = Expr::Bin(
+                                Binary::Le,
+                                Box::new(result.clone()),
+                                Box::new(Expr::Int(max)),
+                            );
+                            if path.contains("::checked_") {
+                                s.checked.insert(
+                                    destination.local,
+                                    Expr::Bin(Binary::And, Box::new(lo), Box::new(hi)),
+                                );
+                                s.values.insert(destination.local, result);
+                                s.callee_err_spans.insert(destination.local, pos.clone());
+                            } else {
+                                s.values.insert(
+                                    destination.local,
+                                    Expr::If(
+                                        Box::new(lo),
+                                        Box::new(Expr::If(
+                                            Box::new(hi),
+                                            Box::new(result),
+                                            Box::new(Expr::Int(max)),
+                                        )),
+                                        Box::new(Expr::Int(min)),
+                                    ),
+                                );
+                            }
+                        } else if path.ends_with("::ok_or") && !d.is_local() {
+                            if let Some(p) = arg {
+                                if let Some(c) = s.checked.get(&p.local).cloned() {
+                                    s.checked.insert(destination.local, c);
+                                }
+                                if let Some(v) = s.values.get(&p.local).cloned() {
+                                    s.values.insert(destination.local, v);
+                                }
+                                if let Some(es) = s.callee_err_spans.get(&p.local).cloned() {
+                                    s.callee_err_spans.insert(destination.local, es);
+                                }
+                            }
+                        } else if matches!(prim, Some(PrimitiveOp::TryBranch)) {
+                            if let Some(p) = arg {
+                                if let Some(c) = s.checked.get(&p.local) {
+                                    s.condition = Some(c.clone());
+                                    if let Some(val) = s.values.get(&p.local).cloned() {
+                                        s.values.insert(destination.local, val);
+                                    }
+                                }
+                                if let Some(es) = s.callee_err_spans.get(&p.local).cloned() {
+                                    s.callee_err_spans.insert(destination.local, es);
+                                }
+                            }
+                            s.question = true;
+                        } else if matches!(prim, Some(PrimitiveOp::TryFromResidual)) {
+                            if let Some(p) = arg
+                                && let Some(es) = s.callee_err_spans.get(&p.local).cloned()
+                            {
+                                s.err_span.get_or_insert(es);
+                            } else {
+                                s.err_span.get_or_insert_with(|| pos.clone());
+                            }
+                            if frames.is_empty() {
+                                s.err = true;
+                            }
+                        } else if matches!(prim, Some(PrimitiveOp::ClosureCall(_))) {
+                            if frames.len() >= MAX_INLINE_DEPTH {
+                                return None;
+                            }
+                            let op0 = &args.first()?.node;
+                            let cid = match op0.ty(body, self.tcx).peel_refs().kind() {
+                                ty::Closure(id, _) | ty::FnDef(id, _) => *id,
+                                _ => s.closure_defs.get(&operand(op0)?.local).copied()?,
+                            };
+                            if !cid.is_local() || cid == cur_def || frames.iter().any(|f| f.def_id == cid) {
+                                return None;
+                            }
+                            let callee_body = self.tcx.optimized_mir(cid);
+                            if !callee_is_pure_safe(self.tcx, cid, callee_body) {
+                                return None;
+                            }
+                            let resume_bb = (*target)?;
+                            let mut callee_state = State::default();
+                            callee_state.fields = s.fields.clone();
+                            let param_base = if matches!(tcx_kind(self.tcx, cid), DefKind::Closure) {
+                                2usize
+                            } else {
+                                1usize
+                            };
+                            if let Some(p1) = args.get(1).and_then(|a| operand(&a.node))
+                                && let Some(tmap) = s.tuples.get(&p1.local)
+                            {
+                                for (idx, e) in tmap {
+                                    callee_state
+                                        .values
+                                        .insert(Local::from_usize(param_base + idx), e.clone());
+                                }
+                            }
+                            let mut next_frames = frames.to_vec();
+                            next_frames.push(CallerFrame {
+                                def_id: cur_def,
+                                body,
+                                resume_bb,
+                                destination: destination.local,
+                                caller_state: s,
+                            });
+                            let inlined =
+                                self.walk(cid, callee_body, START_BLOCK, callee_state, &next_frames)?;
+                            self.section.blocks[index as usize].next = ir::Terminator::Goto(inlined);
+                            return Some(index);
+                        } else if d.is_local() {
+                            if frames.len() >= MAX_INLINE_DEPTH {
+                                return None;
+                            }
+                            if d == cur_def || frames.iter().any(|f| f.def_id == d) {
+                                return None;
+                            }
+                            let callee_body = self.tcx.optimized_mir(d);
+                            if !callee_is_pure_safe(self.tcx, d, callee_body) {
+                                return None;
+                            }
+                            let resume_bb = (*target)?;
+                            let mut callee_state = State::default();
+                            callee_state.fields = s.fields.clone();
 
-                        let mut next_frames = frames.to_vec();
-                        next_frames.push(CallerFrame {
-                            def_id: cur_def,
-                            body,
-                            resume_bb,
-                            destination: destination.local,
-                            caller_state: s,
-                        });
-                        let inlined =
-                            self.walk(d, callee_body, START_BLOCK, callee_state, &next_frames)?;
-                        self.section.blocks[index as usize].next = ir::Terminator::Goto(inlined);
-                        return Some(index);
-                    } else {
-                        return None;
+                            for (idx, a) in args.iter().enumerate() {
+                                let param_local = Local::from_usize(idx + 1);
+                                let param_ty = callee_body.local_decls[param_local].ty;
+                                if param_ty.is_unit() {
+                                    continue;
+                                } else if scalar(param_ty).is_some() {
+                                    let e = self.expr(cur_def, body, &a.node, &s)?;
+                                    callee_state.values.insert(param_local, e);
+                                } else if param_ty.is_ref() {
+                                    let p = operand(&a.node)?;
+                                    let rt = self.resolve_ref_target(body, p, &s)?;
+                                    callee_state.refs.insert(param_local, rt);
+                                } else {
+                                    return None;
+                                }
+                            }
+
+                            let mut next_frames = frames.to_vec();
+                            next_frames.push(CallerFrame {
+                                def_id: cur_def,
+                                body,
+                                resume_bb,
+                                destination: destination.local,
+                                caller_state: s,
+                            });
+                            let inlined =
+                                self.walk(d, callee_body, START_BLOCK, callee_state, &next_frames)?;
+                            self.section.blocks[index as usize].next = ir::Terminator::Goto(inlined);
+                            return Some(index);
+                        } else if !self.has_mut_guard_or_field_arg(body, args, &s)
+                            && effects::is_section_benign_call(
+                                self.tcx,
+                                d,
+                                &path,
+                                body,
+                                args,
+                                *destination,
+                            )
+                        {
+                            // Pure formatting/logging/hint call with no mutable guard/field borrow.
+                        } else {
+                            return None;
+                        }
+                        i = (*target)?;
+                        continue;
                     }
-                    i = (*target)?;
-                    continue;
                 }
                 TerminatorKind::Return if !frames.is_empty() => {
                     let frame = frames.last().unwrap();
@@ -841,13 +1017,11 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                                 i = b;
                                 continue;
                             }
-                            cond => {
-                                ir::Terminator::Branch(
-                                    cond,
-                                    self.walk(cur_def, body, a, s.clone(), frames)?,
-                                    self.walk(cur_def, body, b, s, frames)?,
-                                )
-                            }
+                            cond => ir::Terminator::Branch(
+                                cond,
+                                self.walk(cur_def, body, a, s.clone(), frames)?,
+                                self.walk(cur_def, body, b, s, frames)?,
+                            ),
                         }
                     } else if let Some(p) = operand(discr)
                         && p.projection.is_empty()
@@ -856,8 +1030,10 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                         i = targets.target_for_value(dv);
                         continue;
                     } else if let Some(p) = operand(discr)
-                        && let Some((src_local, adt_did)) =
-                            self.disc_adts.get(&(dk.0, dk.1, p.local.as_usize())).copied()
+                        && let Some((src_local, adt_did)) = self
+                            .disc_adts
+                            .get(&(dk.0, dk.1, p.local.as_usize()))
+                            .copied()
                         && let Some(cond) = s.checked.get(&src_local).cloned()
                     {
                         let adt = self.tcx.adt_def(adt_did);
@@ -882,16 +1058,18 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                                 i = b;
                                 continue;
                             }
-                            c => {
-                                ir::Terminator::Branch(
-                                    c,
-                                    self.walk(cur_def, body, a, s.clone(), frames)?,
-                                    self.walk(cur_def, body, b, s, frames)?,
-                                )
-                            }
+                            c => ir::Terminator::Branch(
+                                c,
+                                self.walk(cur_def, body, a, s.clone(), frames)?,
+                                self.walk(cur_def, body, b, s, frames)?,
+                            ),
                         }
                     } else if discr.ty(body, self.tcx).is_bool() {
-                        let cond = self.expr(body, discr, &s)?;
+                        let cond = self.expr(cur_def, body, discr, &s).unwrap_or_else(|| {
+                            let key = format!("cond_bb{}", i.as_usize());
+                            self.section.inputs.insert(key.clone(), ScalarTy::Bool);
+                            Expr::Pre(key)
+                        });
                         let (a, b) = (targets.target_for_value(1), targets.target_for_value(0));
                         match cond {
                             Expr::Bool(true) => {
@@ -902,13 +1080,11 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                                 i = b;
                                 continue;
                             }
-                            c => {
-                                ir::Terminator::Branch(
-                                    c,
-                                    self.walk(cur_def, body, a, s.clone(), frames)?,
-                                    self.walk(cur_def, body, b, s, frames)?,
-                                )
-                            }
+                            c => ir::Terminator::Branch(
+                                c,
+                                self.walk(cur_def, body, a, s.clone(), frames)?,
+                                self.walk(cur_def, body, b, s, frames)?,
+                            ),
                         }
                     } else {
                         return None;
@@ -941,11 +1117,10 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     {
                         i = *target;
                         continue;
-                    } else if !place
-                        .ty(body, self.tcx)
-                        .ty
-                        .needs_drop(self.tcx, ty::TypingEnv::non_body_analysis(self.tcx, cur_def))
-                    {
+                    } else if !place.ty(body, self.tcx).ty.needs_drop(
+                        self.tcx,
+                        ty::TypingEnv::non_body_analysis(self.tcx, cur_def),
+                    ) {
                         i = *target;
                         continue;
                     } else {
@@ -958,6 +1133,10 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             return Some(index);
         }
     }
+}
+
+fn tcx_kind<'tcx>(tcx: TyCtxt<'tcx>, d: DefId) -> DefKind {
+    tcx.def_kind(d)
 }
 
 pub fn extract<'tcx>(
@@ -999,8 +1178,42 @@ pub fn extract<'tcx>(
         },
     };
     let _ = b.root_body;
-    if let Some(entry) = b.acquire(body, start, &mut state) {
-        b.section.complete = b.walk(root_def, body, entry, state, &[]).is_some();
+    if let Some((ok_bb, poison_arm)) = b.acquire_arms(body, start, &mut state) {
+        b.section.complete = if let Some((err_bb, _)) = poison_arm {
+            let pkey = format!("poison_ok_{}", start.as_usize());
+            b.section.inputs.insert(pkey.clone(), ScalarTy::Bool);
+            match (
+                b.walk(root_def, body, ok_bb, state.clone(), &[]),
+                b.walk(root_def, body, err_bb, state, &[]),
+            ) {
+                (Some(ok_id), Some(err_id)) => {
+                    let root = b.section.blocks.len() as u32;
+                    // Move root branch to index 0 so domain-smt starts at block 0.
+                    b.section.blocks.insert(
+                        0,
+                        ir::Block {
+                            bindings: vec![],
+                            next: ir::Terminator::Branch(Expr::Pre(pkey), ok_id + 1, err_id + 1),
+                        },
+                    );
+                    for blk in b.section.blocks.iter_mut().skip(1) {
+                        match &mut blk.next {
+                            ir::Terminator::Goto(t) => *t += 1,
+                            ir::Terminator::Branch(_, a, c) => {
+                                *a += 1;
+                                *c += 1;
+                            }
+                            ir::Terminator::Exit(_) => {}
+                        }
+                    }
+                    let _ = root;
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            b.walk(root_def, body, ok_bb, state, &[]).is_some()
+        };
     }
     if !b.section.complete {
         b.section.blocks.clear();

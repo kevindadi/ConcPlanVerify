@@ -1726,3 +1726,755 @@ fn main() {
         ir.facts.soundness_boundary
     );
 }
+
+// ──────────────────── mir-extractor v3 Bottleneck 1..8 Test Suite ────────────────────
+
+fn extract_lib_cli(label: &str, files: &[(&str, &str)], extra_args: &[&str]) -> serde_json::Value {
+    let cli = ensure_release_cli();
+    let root = std::env::temp_dir().join(format!(
+        "concverify-v3-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\n[package]\nname='svc_probe'\nversion='0.1.0'\nedition='2024'\n[lib]\npath='src/lib.rs'\n",
+    )
+    .unwrap();
+    for (rel, contents) in files {
+        let p = root.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(p, contents).unwrap();
+    }
+    let mut cmd = Command::new(&cli);
+    cmd.env("CONCVERIFY_MIR", env!("CARGO_BIN_EXE_concverify-mir"))
+        .args(["analyze-crate", root.to_str().unwrap()])
+        .args(extra_args);
+    let out = cmd.output().unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "CLI did not return valid JSON ({e}): stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    let _ = fs::remove_dir_all(&root);
+    parsed
+}
+
+// Bottleneck 1: Type-directed stdlib sync-relevance slicing + fail-closed adversarial checks
+#[test]
+fn v3_b1_benign_stdlib_logging_collections_and_yield_pass() {
+    let src = r#"#![forbid(unsafe_code)]
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+fn main() {
+    let m = Arc::new(Mutex::new(0u64));
+    let mut v = Vec::<u64>::new();
+    v.push(1);
+    v.push(2);
+    let mut total = 0u64;
+    for x in v {
+        total += x;
+    }
+    let mut map = HashMap::<u64, String>::new();
+    map.insert(total, String::from("ok"));
+    let mut q = VecDeque::<u64>::new();
+    q.push_back(total);
+    let popped = q.pop_front();
+    let is_empty = popped.is_none();
+    assert_eq!(is_empty, false);
+    let msg = format!("total={total}");
+    println!("{msg}");
+    std::thread::yield_now();
+    let m1 = m.clone();
+    let h1 = std::thread::spawn(move || {
+        *m1.lock().unwrap() += 1;
+    });
+    let h2 = std::thread::spawn(move || {
+        *m.lock().unwrap() += 2;
+    });
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+"#;
+    let ir = extract("v3_b1_benign", src);
+    assert!(
+        ir.facts.soundness_boundary.complete(),
+        "benign stdlib ops must stay complete: {:?}",
+        ir.facts.soundness_boundary
+    );
+    assert!(
+        ir.facts.soundness_boundary.unmodeled_ops.is_empty(),
+        "{:?}",
+        ir.facts.soundness_boundary.unmodeled_ops
+    );
+    assert_eq!(check(&ir), Outcome::Pass, "{:?}", ir.program);
+}
+
+#[test]
+fn v3_b1_adversarial_sync_display_park_and_fs_fail_closed() {
+    let display_src = r#"#![forbid(unsafe_code)]
+use std::fmt;
+use std::sync::Mutex;
+struct HiddenLock(Mutex<u64>);
+impl fmt::Display for HiddenLock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let g = self.0.lock().unwrap();
+        write!(f, "{}", *g)
+    }
+}
+fn main() {
+    let w = HiddenLock(Mutex::new(1));
+    let _s = format!("{w}");
+}
+"#;
+    let ir_disp = extract("v3_b1_adv_display", display_src);
+    assert!(
+        !ir_disp.facts.soundness_boundary.complete(),
+        "custom Display carrying a Mutex must NOT be silently skipped: {:?}",
+        ir_disp.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_disp), Outcome::Unknown);
+
+    let park_src = r#"#![forbid(unsafe_code)]
+fn main() {
+    std::thread::park();
+}
+"#;
+    let ir_park = extract("v3_b1_adv_park", park_src);
+    assert!(!ir_park.facts.soundness_boundary.complete());
+    assert_eq!(check(&ir_park), Outcome::Unknown);
+
+    let fs_src = r#"#![forbid(unsafe_code)]
+fn main() {
+    let _ = std::fs::read("nonexistent.txt");
+}
+"#;
+    let ir_fs = extract("v3_b1_adv_fs", fs_src);
+    assert!(!ir_fs.facts.soundness_boundary.complete());
+    assert_eq!(check(&ir_fs), Outcome::Unknown);
+}
+
+// Bottleneck 2: Vec<JoinHandle<T>> + bounded spawn loop + .map().collect()
+#[test]
+fn v3_b2_vec_joinhandle_bounded_loop_and_map_collect() {
+    let make_loop = |bar_n: usize| {
+        format!(
+            r#"#![forbid(unsafe_code)]
+use std::sync::{{Arc, Barrier}};
+const N: usize = 3;
+fn main() {{
+    let bar = Arc::new(Barrier::new({bar_n}));
+    let mut handles = Vec::new();
+    for _ in 0..N {{
+        let b = bar.clone();
+        handles.push(std::thread::spawn(move || {{
+            b.wait();
+        }}));
+    }}
+    for h in handles {{
+        h.join().unwrap();
+    }}
+}}
+"#
+        )
+    };
+    let ir_pass = extract("v3_b2_loop_pass", &make_loop(3));
+    assert!(
+        ir_pass.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_pass.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_pass), Outcome::Pass, "{:?}", ir_pass.program);
+
+    let ir_dl = extract("v3_b2_loop_dl", &make_loop(4));
+    assert!(
+        ir_dl.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_dl.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_dl), Outcome::Fail, "{:?}", ir_dl.program);
+
+    let map_collect_src = r#"#![forbid(unsafe_code)]
+use std::sync::{Arc, Barrier};
+const N: usize = 2;
+fn main() {
+    let bar = Arc::new(Barrier::new(N));
+    let handles: Vec<_> = (0..N)
+        .map(|_| {
+            let b = bar.clone();
+            std::thread::spawn(move || {
+                b.wait();
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+}
+"#;
+    let ir_mc = extract("v3_b2_map_collect", map_collect_src);
+    assert!(
+        ir_mc.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_mc.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_mc), Outcome::Pass, "{:?}", ir_mc.program);
+
+    let dyn_src = r#"#![forbid(unsafe_code)]
+fn run(n: usize) {
+    let mut hs = Vec::new();
+    for _ in 0..n {
+        hs.push(std::thread::spawn(|| {}));
+    }
+    for h in hs {
+        h.join().unwrap();
+    }
+}
+fn main() {
+    run(2);
+}
+"#;
+    let ir_dyn = extract("v3_b2_dyn_bound", dyn_src);
+    assert!(
+        !ir_dyn.facts.soundness_boundary.color_complete,
+        "dynamic loop bound must set color_complete=false: {:?}",
+        ir_dyn.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_dyn), Outcome::Unknown);
+}
+
+// Bottleneck 3: Sharded lock collections + canonical ordering & adversarial violations
+#[test]
+fn v3_b3_sharded_locks_positive_and_adversarial() {
+    let ordered_arr = r#"#![forbid(unsafe_code)]
+use std::sync::{Arc, Mutex};
+fn transfer(shards: &[Mutex<u64>; 4], i: usize, j: usize) {
+    if i < j {
+        let mut a = shards[i].lock().unwrap();
+        let mut b = shards[j].lock().unwrap();
+        *a = a.saturating_sub(1);
+        *b = b.saturating_add(1);
+    } else if j < i {
+        let mut a = shards[j].lock().unwrap();
+        let mut b = shards[i].lock().unwrap();
+        *a = a.saturating_sub(1);
+        *b = b.saturating_add(1);
+    }
+}
+fn main() {
+    let shards = Arc::new(std::array::from_fn::<Mutex<u64>, 4, _>(|_| Mutex::new(10)));
+    let s1 = shards.clone();
+    let h1 = std::thread::spawn(move || transfer(&s1, 0, 2));
+    let h2 = std::thread::spawn(move || transfer(&shards, 2, 0));
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+"#;
+    let ir_arr = extract("v3_b3_arr_ok", ordered_arr);
+    assert!(
+        ir_arr.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_arr.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_arr), Outcome::Pass, "{:?}", ir_arr.program);
+
+    let ordered_vec = r#"#![forbid(unsafe_code)]
+use std::sync::{Arc, Mutex};
+fn transfer(shards: &Vec<Mutex<u64>>, i: usize, j: usize) {
+    if i < j {
+        let _a = shards[i].lock().unwrap();
+        let _b = shards[j].lock().unwrap();
+    } else if j < i {
+        let _a = shards[j].lock().unwrap();
+        let _b = shards[i].lock().unwrap();
+    }
+}
+fn main() {
+    let shards: Arc<Vec<Mutex<u64>>> = Arc::new((0..4).map(|_| Mutex::new(10)).collect());
+    let s1 = shards.clone();
+    let h1 = std::thread::spawn(move || transfer(&s1, 0, 3));
+    let h2 = std::thread::spawn(move || transfer(&shards, 3, 0));
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+"#;
+    let ir_vec = extract("v3_b3_vec_ok", ordered_vec);
+    assert!(
+        ir_vec.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_vec.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_vec), Outcome::Pass, "{:?}", ir_vec.program);
+
+    let self_dl_src = r#"#![forbid(unsafe_code)]
+use std::sync::Mutex;
+fn bad_self(shards: &Vec<Mutex<u64>>, i: usize, j: usize) {
+    let _a = shards[i].lock().unwrap();
+    let _b = shards[j].lock().unwrap();
+}
+fn main() {
+    let shards: Vec<Mutex<u64>> = (0..4).map(|_| Mutex::new(0)).collect();
+    bad_self(&shards, 1, 1);
+}
+"#;
+    let ir_self = extract("v3_b3_self_dl", self_dl_src);
+    assert_eq!(check(&ir_self), Outcome::Fail, "{:?}", ir_self.program);
+
+    let ne_abba_src = r#"#![forbid(unsafe_code)]
+use std::sync::{Arc, Mutex};
+fn bad_ne(shards: &Vec<Mutex<u64>>, i: usize, j: usize) {
+    if i != j {
+        let _a = shards[i].lock().unwrap();
+        let _b = shards[j].lock().unwrap();
+    }
+}
+fn main() {
+    let shards: Arc<Vec<Mutex<u64>>> = Arc::new((0..4).map(|_| Mutex::new(0)).collect());
+    let s1 = shards.clone();
+    let h1 = std::thread::spawn(move || bad_ne(&s1, 0, 1));
+    let h2 = std::thread::spawn(move || bad_ne(&shards, 1, 0));
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+"#;
+    let ir_ne = extract("v3_b3_ne_abba", ne_abba_src);
+    assert_eq!(check(&ir_ne), Outcome::Fail, "{:?}", ir_ne.program);
+
+    let mod_src = r#"#![forbid(unsafe_code)]
+use std::sync::{Arc, Mutex};
+fn bad_mod(shards: &Vec<Mutex<u64>>, k1: usize, k2: usize) {
+    if k1 < k2 {
+        let a = k1 % 4;
+        let b = k2 % 4;
+        let _g1 = shards[a].lock().unwrap();
+        let _g2 = shards[b].lock().unwrap();
+    }
+}
+fn main() {
+    let shards: Arc<Vec<Mutex<u64>>> = Arc::new((0..4).map(|_| Mutex::new(0)).collect());
+    let s1 = shards.clone();
+    let h1 = std::thread::spawn(move || bad_mod(&s1, 1, 4));
+    let h2 = std::thread::spawn(move || bad_mod(&shards, 3, 4));
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+"#;
+    let ir_mod = extract("v3_b3_mod", mod_src);
+    assert_eq!(check(&ir_mod), Outcome::Fail, "{:?}", ir_mod.program);
+
+    let cross_alias_src = r#"#![forbid(unsafe_code)]
+use std::sync::{Arc, Mutex};
+fn main() {
+    let m = Arc::new(Mutex::new(0u64));
+    let m2 = m.clone();
+    let mut v = Vec::new();
+    v.push(m);
+    let _a = m2.lock().unwrap();
+    let _b = v[0].lock().unwrap();
+}
+"#;
+    let ir_alias = extract("v3_b3_cross_alias", cross_alias_src);
+    assert!(
+        !ir_alias.facts.soundness_boundary.alias_complete,
+        "cross-aliased Arc<Mutex> in Vec must fail closed: {:?}",
+        ir_alias.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_alias), Outcome::Unknown);
+}
+
+// Bottleneck 4: Poison-lock match `Ok(g) => g, Err(p) => p.into_inner()` + assert_eq! unwind
+#[test]
+fn v3_b4_poison_match_dual_branch_and_assert_unwind() {
+    let ok_src = r#"#![forbid(unsafe_code)]
+use std::sync::Mutex;
+struct Pair { a: u64, b: u64 }
+fn transfer(m: &Mutex<Pair>, amt: u64) {
+    let mut g = match m.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    if g.a >= amt && g.b <= 100 && amt <= 100 {
+        g.a -= amt;
+        g.b += amt;
+    }
+}
+fn main() {
+    let m = Mutex::new(Pair { a: 50, b: 50 });
+    transfer(&m, 10);
+}
+"#;
+    let ir_ok = extract("v3_b4_ok", ok_src);
+    assert!(
+        ir_ok.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_ok.facts.soundness_boundary
+    );
+    assert!(
+        ir_ok.facts.o3_data_guards.iter().all(|g| {
+            g.required_lock
+                .as_ref()
+                .is_some_and(|req| g.definitely_held_locks.contains(req))
+        }),
+        "must-held lockset must include lock across poison match merge: {:?}",
+        ir_ok.facts.o3_data_guards
+    );
+    assert_eq!(check(&ir_ok), Outcome::Pass);
+    let rows_ok = domain("v3_b4_ok_dom", ok_src, conservation());
+    assert!(
+        !rows_ok.is_empty() && rows_ok.iter().all(|r| r.verdict == "PASS"),
+        "{rows_ok:?}"
+    );
+
+    let buggy_after = ok_src.replace("g.b += amt;", "g.b += 0;");
+    let rows_after = domain("v3_b4_bug_after", &buggy_after, conservation());
+    assert!(rows_after.iter().any(|r| r.verdict == "FAIL"), "{rows_after:?}");
+
+    let buggy_err_arm = ok_src.replace(
+        "Err(p) => p.into_inner(),",
+        "Err(p) => { let mut g = p.into_inner(); if g.a >= 1 { g.a -= 1; } g },",
+    );
+    let rows_err = domain("v3_b4_bug_err", &buggy_err_arm, conservation());
+    assert!(rows_err.iter().any(|r| r.verdict == "FAIL"), "{rows_err:?}");
+
+    let assert_unwind_src = r#"#![forbid(unsafe_code)]
+use std::sync::Mutex;
+struct Pair { a: u64, b: u64 }
+fn transfer(m: &Mutex<Pair>, amt: u64) {
+    let mut g = m.lock().unwrap();
+    if g.a >= amt && g.b <= 100 && amt <= 100 {
+        g.a -= amt;
+        assert_eq!(amt, 0);
+        g.b += amt;
+    }
+}
+fn main() {}
+"#;
+    let rows_unwind = domain("v3_b4_assert_unwind", assert_unwind_src, conservation());
+    assert!(
+        rows_unwind
+            .iter()
+            .any(|r| r.verdict == "FAIL" && matches!(r.exit, Some(ExitKind::UnwindExit))),
+        "assert_eq! after partial mutation must fail on UnwindExit: {rows_unwind:?}"
+    );
+}
+
+// Bottleneck 5: Local closures (`Fn::call`, `FnMut::call_mut`, `FnOnce::call_once`)
+#[test]
+fn v3_b5_local_closures_pass_and_abba_fail() {
+    let pass_src = r#"#![forbid(unsafe_code)]
+use std::sync::{Arc, Mutex};
+fn main() {
+    let acc1 = Arc::new(Mutex::new(0u64));
+    let m1 = Arc::new(Mutex::new(0u64));
+    let m2 = Arc::new(Mutex::new(0u64));
+    let add = |acc: &Arc<Mutex<u64>>, n: u64| {
+        *acc.lock().unwrap() += n;
+    };
+    add(&acc1, 10);
+    let a1 = m1.clone();
+    let b1 = m2.clone();
+    let step = move || {
+        let _ga = a1.lock().unwrap();
+        let _gb = b1.lock().unwrap();
+    };
+    step();
+    let _ga = m1.lock().unwrap();
+    let _gb = m2.lock().unwrap();
+}
+"#;
+    let ir_pass = extract("v3_b5_ok", pass_src);
+    assert!(
+        ir_pass.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_pass.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_pass), Outcome::Pass, "{:?}", ir_pass.program);
+
+    let abba_src = r#"#![forbid(unsafe_code)]
+use std::sync::{Arc, Mutex};
+fn main() {
+    let m1 = Arc::new(Mutex::new(0u64));
+    let m2 = Arc::new(Mutex::new(0u64));
+    let lock_pair = |first: &Arc<Mutex<u64>>, second: &Arc<Mutex<u64>>| {
+        let _a = first.lock().unwrap();
+        let _b = second.lock().unwrap();
+    };
+    let a1 = m1.clone();
+    let b1 = m2.clone();
+    let h1 = std::thread::spawn(move || lock_pair(&a1, &b1));
+    let h2 = std::thread::spawn(move || lock_pair(&m2, &m1));
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+"#;
+    let ir_abba = extract("v3_b5_abba", abba_src);
+    assert!(
+        ir_abba.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_abba.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_abba), Outcome::Fail, "{:?}", ir_abba.program);
+}
+
+// Bottleneck 6: Compile-time const evaluation for Barrier / sync_channel
+#[test]
+fn v3_b6_const_folding_barrier_and_channel() {
+    let make_src = |threads: usize| {
+        let spawns = (0..threads)
+            .map(|i| {
+                format!(
+                    "let b{i} = bar.clone(); let h{i} = std::thread::spawn(move || {{ b{i}.wait(); }});"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n    ");
+        let joins = (0..threads)
+            .map(|i| format!("h{i}.join().unwrap();"))
+            .collect::<Vec<_>>()
+            .join("\n    ");
+        format!(
+            r#"#![forbid(unsafe_code)]
+use std::sync::{{Arc, Barrier, mpsc}};
+const WORKERS: usize = 3;
+struct Cfg;
+impl Cfg {{
+    const CAP: usize = 2;
+}}
+fn main() {{
+    let bar = Arc::new(Barrier::new(WORKERS));
+    let (tx, rx) = mpsc::sync_channel::<i32>(Cfg::CAP);
+    tx.send(1).unwrap();
+    let _ = rx.recv().unwrap();
+    {spawns}
+    {joins}
+}}
+"#
+        )
+    };
+    let ir_pass = extract("v3_b6_const_ok", &make_src(3));
+    assert!(
+        !ir_pass
+            .facts
+            .soundness_boundary
+            .unmodeled_ops
+            .iter()
+            .any(|u| u.reason == "dynamic_barrier_count" || u.reason == "unbounded_or_dynamic_channel"),
+        "{:?}",
+        ir_pass.facts.soundness_boundary
+    );
+    assert!(
+        ir_pass.program.modules[0]
+            .resources
+            .iter()
+            .any(|r| r.res_type == "Barrier" && r.count == Some(3)),
+        "{:?}",
+        ir_pass.program.modules[0].resources
+    );
+    assert!(
+        ir_pass.program.modules[0]
+            .resources
+            .iter()
+            .any(|r| r.res_type == "Channel" && r.capacity == Some(2)),
+        "{:?}",
+        ir_pass.program.modules[0].resources
+    );
+    // std::sync::mpsc intentionally keeps `channel_disconnect_semantics` fail-closed.
+    assert_eq!(check(&ir_pass), Outcome::Unknown, "{:?}", ir_pass.program);
+
+    let bar_only = r#"#![forbid(unsafe_code)]
+use std::sync::{Arc, Barrier};
+const WORKERS: usize = 3;
+fn main() {
+    let bar = Arc::new(Barrier::new(WORKERS));
+    let b0 = bar.clone();
+    let h0 = std::thread::spawn(move || { b0.wait(); });
+    let b1 = bar.clone();
+    let h1 = std::thread::spawn(move || { b1.wait(); });
+    let b2 = bar.clone();
+    let h2 = std::thread::spawn(move || { b2.wait(); });
+    h0.join().unwrap();
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+"#;
+    let ir_bar = extract("v3_b6_const_bar_only", bar_only);
+    assert!(ir_bar.facts.soundness_boundary.complete(), "{:?}", ir_bar.facts.soundness_boundary);
+    assert_eq!(check(&ir_bar), Outcome::Pass, "{:?}", ir_bar.program);
+
+    let bar_dl = r#"#![forbid(unsafe_code)]
+use std::sync::{Arc, Barrier};
+const WORKERS: usize = 3;
+fn main() {
+    let bar = Arc::new(Barrier::new(WORKERS));
+    let b0 = bar.clone();
+    let h0 = std::thread::spawn(move || { b0.wait(); });
+    let b1 = bar.clone();
+    let h1 = std::thread::spawn(move || { b1.wait(); });
+    h0.join().unwrap();
+    h1.join().unwrap();
+}
+"#;
+    let ir_fail = extract("v3_b6_const_dl", bar_dl);
+    assert_eq!(check(&ir_fail), Outcome::Fail, "{:?}", ir_fail.program);
+}
+
+// Bottleneck 7: Rust 1.102 generic Atomic::<T> + weak ordering + AtomicPtr fail-closed
+#[test]
+fn v3_b7_generic_atomic_pass_weak_fail_and_ptr_unknown() {
+    let ok_src = r#"#![forbid(unsafe_code)]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+static FLAG: AtomicBool = AtomicBool::new(false);
+static CNT: AtomicU64 = AtomicU64::new(0);
+fn main() {
+    let h1 = std::thread::spawn(|| {
+        let _ = CNT.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
+        FLAG.store(true, Ordering::Release);
+    });
+    let h2 = std::thread::spawn(|| {
+        let _ = FLAG.load(Ordering::Acquire);
+    });
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+"#;
+    let ir_ok = extract("v3_b7_atomic_ok", ok_src);
+    assert!(
+        ir_ok.facts.soundness_boundary.complete(),
+        "{:?}",
+        ir_ok.facts.soundness_boundary
+    );
+    assert!(
+        ir_ok.facts.soundness_boundary.unmodeled_ops.is_empty(),
+        "{:?}",
+        ir_ok.facts.soundness_boundary.unmodeled_ops
+    );
+    assert_eq!(check(&ir_ok), Outcome::Pass, "{:?}", ir_ok.program);
+
+    let weak_src = r#"#![forbid(unsafe_code)]
+use std::sync::atomic::{AtomicU64, Ordering};
+static CNT: AtomicU64 = AtomicU64::new(0);
+fn main() {
+    let h1 = std::thread::spawn(|| {
+        let _ = CNT.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);
+    });
+    let h2 = std::thread::spawn(|| {
+        let _ = CNT.load(Ordering::Relaxed);
+    });
+    h1.join().unwrap();
+    h2.join().unwrap();
+}
+"#;
+    let ir_weak = extract("v3_b7_atomic_weak", weak_src);
+    let weak_contract = serde_json::from_str(
+        r#"{"name":"atom_weak","properties":[{"kind":"health","id":"weak","checks":["weak_ordering_hazard"]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_sync(&ir_weak, &weak_contract, false).outcome,
+        Outcome::Fail,
+        "{:?}",
+        ir_weak.program
+    );
+
+    let ptr_src = r#"#![forbid(unsafe_code)]
+use std::sync::atomic::{AtomicPtr, Ordering};
+fn main() {
+    let p = AtomicPtr::new(std::ptr::null_mut::<u64>());
+    let _ = p.load(Ordering::Acquire);
+}
+"#;
+    let ir_ptr = extract("v3_b7_atomic_ptr", ptr_src);
+    assert!(
+        !ir_ptr.facts.soundness_boundary.complete(),
+        "AtomicPtr must stay fail-closed: {:?}",
+        ir_ptr.facts.soundness_boundary
+    );
+    assert_eq!(check(&ir_ptr), Outcome::Unknown);
+}
+
+// Bottleneck 8: Multi-module `src/lib.rs` + submodule `pub struct OrderService` / `QueueService`
+#[test]
+fn v3_b8_multi_module_lib_service_pass_condvar_and_abba() {
+    let lib_rs = "pub mod service;\npub use service::OrderService;\n";
+    let ok_service = r#"#![forbid(unsafe_code)]
+use std::sync::Mutex;
+pub struct OrderService {
+    orders: Mutex<u64>,
+    inventory: Mutex<u64>,
+}
+impl OrderService {
+    pub fn new() -> Self {
+        Self { orders: Mutex::new(0), inventory: Mutex::new(100) }
+    }
+    pub fn place_order(&self) {
+        let mut o = self.orders.lock().unwrap();
+        let mut inv = self.inventory.lock().unwrap();
+        *o += 1;
+        *inv = inv.saturating_sub(1);
+    }
+    pub fn restock(&self) {
+        let _o = self.orders.lock().unwrap();
+        let mut inv = self.inventory.lock().unwrap();
+        *inv += 10;
+    }
+}
+"#;
+    let rep_ok = extract_lib_cli(
+        "b8_order_ok",
+        &[("src/lib.rs", lib_rs), ("src/service.rs", ok_service)],
+        &["--lib-service", "OrderService"],
+    );
+    assert_eq!(rep_ok["verdict"], "PASS", "{rep_ok}");
+    assert_eq!(rep_ok["complete"], true, "{rep_ok}");
+
+    let abba_service = ok_service.replace(
+        "let _o = self.orders.lock().unwrap();\n        let mut inv = self.inventory.lock().unwrap();",
+        "let mut inv = self.inventory.lock().unwrap();\n        let _o = self.orders.lock().unwrap();",
+    );
+    let rep_abba = extract_lib_cli(
+        "b8_order_abba",
+        &[("src/lib.rs", lib_rs), ("src/service.rs", &abba_service)],
+        &[],
+    );
+    assert_eq!(rep_abba["verdict"], "FAIL", "{rep_abba}");
+
+    let queue_lib = "pub mod queue;\npub use queue::QueueService;\n";
+    let queue_service = r#"#![forbid(unsafe_code)]
+use std::sync::{Condvar, Mutex};
+pub struct QueueService {
+    ready: Mutex<bool>,
+    cv: Condvar,
+}
+impl QueueService {
+    pub fn new() -> Self {
+        Self { ready: Mutex::new(false), cv: Condvar::new() }
+    }
+    pub fn push(&self) {
+        let mut g = self.ready.lock().unwrap();
+        *g = true;
+        self.cv.notify_one();
+    }
+    pub fn pop(&self) {
+        let mut g = self.ready.lock().unwrap();
+        while !*g {
+            g = self.cv.wait(g).unwrap();
+        }
+        *g = false;
+    }
+}
+"#;
+    let rep_q = extract_lib_cli(
+        "b8_queue_cv",
+        &[("src/lib.rs", queue_lib), ("src/queue.rs", queue_service)],
+        &["--lib-service", "QueueService"],
+    );
+    assert_eq!(rep_q["verdict"], "PASS", "{rep_q}");
+}
