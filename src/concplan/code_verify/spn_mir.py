@@ -238,6 +238,8 @@ class SpnMirRefinementPlugin:
         spn_toolchain: str | None = None,
         modular: bool = False,
         focus_modules: list[str] | None = None,
+        solver: str = "auto",
+        require_init: bool = False,
     ) -> None:
         self.client = client
         self.concir_binary = concir_binary
@@ -247,6 +249,8 @@ class SpnMirRefinementPlugin:
         self.spn_toolchain = spn_toolchain
         self.modular = bool(modular)
         self.focus_modules = list(focus_modules) if focus_modules else None
+        self.solver = str(solver or "auto")
+        self.require_init = bool(require_init)
 
     def _run_spn_and_refinement(
         self,
@@ -528,10 +532,15 @@ class SpnMirRefinementPlugin:
             ref_kwargs["module"] = focus_module
         try:
             sig = inspect.signature(client.verify_refinement)
-            if "project_dir" in sig.parameters or any(
+            has_varkw = any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            ):
+            )
+            if "project_dir" in sig.parameters or has_varkw:
                 ref_kwargs["project_dir"] = filled
+            if "solver" in sig.parameters or has_varkw:
+                ref_kwargs["solver"] = self.solver
+            if "require_init" in sig.parameters or has_varkw:
+                ref_kwargs["require_init"] = self.require_init
         except (TypeError, ValueError):
             pass
         ref_res = client.verify_refinement(spec, impl_net_path, **ref_kwargs)
@@ -571,6 +580,11 @@ class SpnMirRefinementPlugin:
             "impl_states": payload.get("impl_states"),
             "relation": payload.get("relation"),
             "outcome": payload.get("outcome"),
+            "domain": payload.get("domain") or [],
+            "init_status": payload.get("init_status"),
+            "facts": payload.get("facts"),
+            "simulation": payload.get("simulation"),
+            "protocol": payload.get("protocol"),
             "check_statuses": check_statuses,
             "extraction_warnings": extraction_warnings,
             "impl_net_valid": impl_net_valid,

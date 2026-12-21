@@ -170,6 +170,7 @@ class SanityCheckReport:
     issues: list[SanityIssue] = field(default_factory=list)
     checked_properties: int = 0
     checked_preserved: int = 0
+    checked_domain_invariants: int = 0
 
     @property
     def errors(self) -> list[SanityIssue]:
@@ -184,6 +185,7 @@ class SanityCheckReport:
             "ok": self.ok,
             "checked_properties": self.checked_properties,
             "checked_preserved": self.checked_preserved,
+            "checked_domain_invariants": self.checked_domain_invariants,
             "error_count": len(self.errors),
             "warning_count": len(self.warnings),
             "issues": [i.as_dict() for i in self.issues],
@@ -197,6 +199,7 @@ class ContractExplanation:
     name: str
     properties: list[dict[str, Any]] = field(default_factory=list)
     preserved: list[dict[str, Any]] = field(default_factory=list)
+    domain_invariants: list[dict[str, Any]] = field(default_factory=list)
     schema: str = "concir-contract-explanation/1"
     source: str = "concir-backend"
 
@@ -207,6 +210,7 @@ class ContractExplanation:
             "source": self.source,
             "properties": list(self.properties),
             "preserved": list(self.preserved),
+            "domain_invariants": list(self.domain_invariants),
         }
 
     def render_markdown(self) -> str:
@@ -220,6 +224,13 @@ class ContractExplanation:
             lines.append(
                 f"- **`{p.get('id')}`** (`{p.get('kind')}`{nv_tag}){req_tag}: {p.get('explanation')}"
             )
+        if self.domain_invariants:
+            lines.append("")
+            lines.append("## Domain Invariants")
+            for d in self.domain_invariants:
+                lines.append(
+                    f"- **`{d.get('id')}`** (`{d.get('kind')}`): {d.get('explanation')}"
+                )
         lines.append("")
         lines.append("## Preserved Behaviors")
         if not self.preserved:

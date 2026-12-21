@@ -56,45 +56,6 @@ class ConcirClient:
     def _is_concverify(self) -> bool:
         return self.binary.stem.lower().startswith("concverify")
 
-    def _retired_placeholder(
-        self,
-        command: str,
-        *,
-        call_dir: Path,
-        input_path: Path | None = None,
-        contract_path: Path | None = None,
-    ) -> ConcirResult:
-        """Explicit placeholder for legacy backend subcommands retired in unified concverify."""
-        reason = (
-            f"command '{command}' is retired in the unified concverify backend "
-            "(placeholder retained pending Python workflow orchestration refactor)"
-        )
-        identity = ConcirIdentity(
-            binary=str(self.binary),
-            binary_sha256=self.binary_sha256 if self.binary.is_file() else "",
-            argv=[str(self.binary), command],
-            cwd=str(call_dir),
-        )
-        return ConcirResult(
-            command=command,
-            argv=identity.argv,
-            exit_code=5,
-            status="unsupported",
-            kind="semantic",
-            payload={
-                "outcome": "UNSUPPORTED",
-                "status": "unsupported",
-                "retired": True,
-                "command": command,
-                "reason": reason,
-            },
-            identity=identity,
-            error=reason,
-            call_dir=str(call_dir),
-            input_path=str(input_path) if input_path else None,
-            contract_path=str(contract_path) if contract_path else None,
-        )
-
     def _invoke(
         self,
         command: str,
@@ -207,68 +168,6 @@ class ConcirClient:
         result.artifact_path = str(artifact_path) if artifact_path.exists() else None
         return result
 
-    def repair_context(self, program: Path | str, contract: Path | str) -> ConcirResult:
-        call_dir = self._call_dir("repair-context")
-        program_path = self._materialize(program, call_dir / "program.json")
-        contract_path = self._materialize(contract, call_dir / "contract.json")
-        if self._is_concverify():
-            return self._retired_placeholder(
-                "repair-context",
-                call_dir=call_dir,
-                input_path=program_path,
-                contract_path=contract_path,
-            )
-        return self._invoke(
-            "repair-context",
-            [
-                "repair-context", str(program_path), str(contract_path),
-                "--artifact", str(call_dir / "context.json"),
-            ],
-            call_dir=call_dir,
-            input_path=program_path,
-            contract_path=contract_path,
-        )
-
-    def evaluate_patch(self, context: Path | str, candidate: Path | str) -> ConcirResult:
-        call_dir = self._call_dir("evaluate-patch")
-        context_path = self._materialize(context, call_dir / "context.json")
-        candidate_path = self._materialize(candidate, call_dir / "candidate.json")
-        if self._is_concverify():
-            return self._retired_placeholder(
-                "evaluate-patch",
-                call_dir=call_dir,
-                input_path=candidate_path,
-            )
-        result = self._invoke(
-            "evaluate-patch",
-            [
-                "evaluate-patch", str(context_path), str(candidate_path),
-                "--artifact", str(call_dir / "external_artifact.json"),
-            ],
-            call_dir=call_dir,
-            input_path=candidate_path,
-            contract_path=None,
-        )
-        artifact = call_dir / "external_artifact.json"
-        result.artifact_path = str(artifact) if artifact.exists() else None
-        return result
-
-    def replay(self, artifact: Path | str) -> ConcirResult:
-        call_dir = self._call_dir("replay")
-        if isinstance(artifact, Path):
-            artifact_path = Path(artifact).resolve()
-        elif os.path.exists(str(artifact)) and "\n" not in str(artifact):
-            artifact_path = Path(artifact).resolve()
-        else:
-            artifact_path = call_dir / "artifact.json"
-            artifact_path.write_text(str(artifact), encoding="utf-8")
-        if self._is_concverify():
-            return self._retired_placeholder("replay", call_dir=call_dir, input_path=artifact_path)
-        return self._invoke(
-            "replay", ["replay", str(artifact_path)],
-            call_dir=call_dir, input_path=artifact_path, contract_path=None,
-        )
-
     def lower(
         self,
         program_path: Path | str,
@@ -327,6 +226,9 @@ class ConcirClient:
         codegen_map_path: Path | str | None = None,
         module: str | None = None,
         project_dir: Path | str | None = None,
+        solver: str = "auto",
+        query_dir: Path | str | None = None,
+        require_init: bool = False,
         out_path: Path | str | None = None,
     ) -> ConcirResult:
         call_dir = self._call_dir("verify-refinement")
@@ -349,78 +251,21 @@ class ConcirClient:
             proj = Path(project_dir).expanduser().resolve()
             argv += ["--project-dir", str(proj)]
             config["project_dir"] = str(proj)
+        if self._is_concverify():
+            if solver and solver != "auto":
+                argv += ["--solver", str(solver)]
+                config["solver"] = str(solver)
+            if query_dir is not None:
+                argv += ["--query-dir", str(Path(query_dir).expanduser().resolve())]
+            if require_init:
+                argv.append("--require-init")
+                config["require_init"] = True
         resolved_out = self._prepare_out_path(out_path)
         if resolved_out is not None:
             argv += ["--out", str(resolved_out)]
         result = self._invoke(
             "verify-refinement", argv, call_dir=call_dir,
             input_path=spec, contract_path=contract_mat, config=config,
-        )
-        if resolved_out is not None and resolved_out.exists():
-            result.artifact_path = str(resolved_out)
-        return result
-
-    def check_req(
-        self,
-        req_ir: Path | str | dict[str, Any],
-        *,
-        contract: Path | str | dict[str, Any] | None = None,
-        out_path: Path | str | None = None,
-    ) -> ConcirResult:
-        call_dir = self._call_dir("check-req")
-        req_mat = self._materialize(req_ir, call_dir / "req_ir.json")
-        contract_mat: Path | None = None
-        if contract is not None:
-            contract_mat = self._materialize(contract, call_dir / "contract.json")
-        if self._is_concverify():
-            return self._retired_placeholder(
-                "check-req",
-                call_dir=call_dir,
-                input_path=req_mat,
-                contract_path=contract_mat,
-            )
-        argv = ["check-req", str(req_mat)]
-        if contract_mat is not None:
-            argv += ["--contract", str(contract_mat)]
-        resolved_out = self._prepare_out_path(out_path)
-        if resolved_out is not None:
-            argv += ["--out", str(resolved_out)]
-        result = self._invoke(
-            "check-req", argv, call_dir=call_dir, input_path=req_mat, contract_path=contract_mat,
-        )
-        if resolved_out is not None and resolved_out.exists():
-            result.artifact_path = str(resolved_out)
-        return result
-
-    def verify_design(
-        self,
-        req_ir: Path | str | dict[str, Any],
-        design: Path | str | dict[str, Any],
-        *,
-        contract: Path | str | dict[str, Any] | None = None,
-        out_path: Path | str | None = None,
-    ) -> ConcirResult:
-        call_dir = self._call_dir("verify-design")
-        req_mat = self._materialize(req_ir, call_dir / "req_ir.json")
-        design_mat = self._materialize(design, call_dir / "design.json")
-        contract_mat: Path | None = None
-        if contract is not None:
-            contract_mat = self._materialize(contract, call_dir / "contract.json")
-        if self._is_concverify():
-            return self._retired_placeholder(
-                "verify-design",
-                call_dir=call_dir,
-                input_path=design_mat,
-                contract_path=contract_mat,
-            )
-        argv = ["verify-design", "--req", str(req_mat), "--design", str(design_mat)]
-        if contract_mat is not None:
-            argv += ["--contract", str(contract_mat)]
-        resolved_out = self._prepare_out_path(out_path)
-        if resolved_out is not None:
-            argv += ["--out", str(resolved_out)]
-        result = self._invoke(
-            "verify-design", argv, call_dir=call_dir, input_path=design_mat, contract_path=contract_mat,
         )
         if resolved_out is not None and resolved_out.exists():
             result.artifact_path = str(resolved_out)
@@ -481,27 +326,6 @@ class ConcirClient:
                 "require_non_vacuous": require_non_vacuous,
                 "normalize": normalize,
             },
-        )
-        if resolved_out is not None and resolved_out.exists():
-            result.artifact_path = str(resolved_out)
-        return result
-
-    def export_cvn(
-        self,
-        program_path: Path | str,
-        *,
-        out_path: Path | str | None = None,
-    ) -> ConcirResult:
-        call_dir = self._call_dir("export-cvn")
-        prog = self._materialize(program_path, call_dir / "program.json")
-        if self._is_concverify():
-            return self._retired_placeholder("export-cvn", call_dir=call_dir, input_path=prog)
-        argv = ["export-cvn", str(prog)]
-        resolved_out = self._prepare_out_path(out_path)
-        if resolved_out is not None:
-            argv += ["--output", str(resolved_out)]
-        result = self._invoke(
-            "export-cvn", argv, call_dir=call_dir, input_path=prog, contract_path=None,
         )
         if resolved_out is not None and resolved_out.exists():
             result.artifact_path = str(resolved_out)

@@ -9,7 +9,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..core.engine import ConcVerifyEngine
 from ..core.json_utils import extract_json
+
+
+def codegen(
+    program: Path | str | dict[str, Any],
+    out_dir: Path | str,
+    *,
+    mode: str = "anchor",
+    binary: Path | str | None = None,
+) -> dict[str, Any]:
+    """Generate an Anchor Safe Rust skeleton crate via ``concverify codegen``."""
+    if mode != "anchor":
+        raise ValueError(f"only 'anchor' codegen mode is supported, got {mode!r}")
+    out = Path(out_dir).expanduser().resolve()
+    engine = ConcVerifyEngine(binary=binary, workdir=out.parent / ".concverify-codegen", timeout=120.0)
+    res = engine.codegen(program, out, mode="anchor")
+    if res.exit_code != 0 or res.verdict.value != "PASS":
+        detail = res.error or res.stderr or json.dumps(res.payload, ensure_ascii=False)
+        raise RuntimeError(f"codegen failed: {detail}")
+    cg_map = res.payload.get("codegen_map")
+    return dict(cg_map) if isinstance(cg_map, dict) else dict(res.payload)
 
 PLACEHOLDER_RE = re.compile(
     r"/\* HOLE\((?P<id>[A-Za-z0-9_]+)\) expected: (?P<expected>.*?) \*/ Default::default\(\)"

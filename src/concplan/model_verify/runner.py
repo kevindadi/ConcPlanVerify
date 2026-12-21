@@ -202,7 +202,28 @@ def verify_model_candidate(
             feedback={"stage": "explore_skipped", "reason": "skip_explore=True"},
         )
 
-    explore_res = client.explore(active_cir_path, contract_path, engine, no_por=no_por)
+    explore_contract_path = contract_path
+    is_sync_ir_with_sections = (
+        isinstance(active_program, dict)
+        and active_program.get("schema") == "concverify-sync-ir/1"
+        and bool(active_program.get("sections"))
+    )
+    if not is_sync_ir_with_sections and contract_path.is_file():
+        try:
+            c_raw = json.loads(contract_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            c_raw = None
+        if isinstance(c_raw, dict) and c_raw.get("domain_invariants"):
+            # Stage 2 protocol exploration runs on abstract SCIR/CIR without MIR critical sections;
+            # domain_invariants remain intact in the PlanBundle contract and are checked in Stage 4.
+            proto_contract = {k: v for k, v in c_raw.items() if k != "domain_invariants"}
+            explore_contract_path = attempt_dir / "protocol_contract.json"
+            explore_contract_path.write_text(
+                json.dumps(proto_contract, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+    explore_res = client.explore(active_cir_path, explore_contract_path, engine, no_por=no_por)
     wall_ms += explore_res.wall_ms
     if explore_res.kind != "semantic":
         return ModelVerificationOutcome(
