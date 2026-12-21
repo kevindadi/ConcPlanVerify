@@ -1,0 +1,111 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "03_sched_v4_class_exclusive_gpu_gate",
+  "base_system_id": "03_tenant_job_scheduler",
+  "variant_index": 4,
+  "title": "Class-Exclusive Accelerator Slot Scheduler",
+  "difficulty": "expert",
+  "target_modules": ["admission", "worker_pool", "quota"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-362",
+    "secondary_cwes": ["CWE-821", "CWE-667"],
+    "failure_family": "Concurrent admission race allowing incompatible workload classes to overlap",
+    "protocol_inspiration": "ISSTA/CONCUR class-exclusive unisex/category-mutex scheduling gate",
+    "conceptual_risk": "Weak admission checks or missing handoff wake-ups can let TrainingA and InferenceB jobs share accelerator slots simultaneously, exceed slot limits, or starve waiting opposite-class batches."
+  },
+  "natural_language_spec": "Product Requirement: Enforce class-exclusive scheduling on shared GPU accelerator slots across the admission, worker_pool, and quota modules. Workloads belong to one of two incompatible classes: TrainingA or InferenceB. Up to max_parallel_slots jobs of the SAME class may execute concurrently, but a TrainingA job and an InferenceB job must never occupy accelerator slots at the same time. When jobs of one class are waiting while the opposite class runs, switching must happen cleanly once the active group drains so neither class is indefinitely stranded. Entering or exiting a slot must preserve exact active counts and never allow either class counter to drop below zero or exceed max_parallel_slots.",
+  "interface_extensions": {
+    "modules": ["admission", "worker_pool", "quota"],
+    "structs": [],
+    "enums": [
+      {
+        "name": "WorkloadClass",
+        "variants": ["TrainingA", "InferenceB"],
+        "role": "Identifies the two mutually exclusive accelerator workload categories."
+      }
+    ],
+    "methods": [
+      {
+        "module": "admission",
+        "receiver": "&self",
+        "name": "enter_slot",
+        "params": [{ "name": "class", "type": "WorkloadClass" }],
+        "returns": "Result<(), SchedulerError>",
+        "role": "Waits until no opposite-class job is active and slot headroom exists, then claims one slot for class."
+      },
+      {
+        "module": "admission",
+        "receiver": "&self",
+        "name": "leave_slot",
+        "params": [{ "name": "class", "type": "WorkloadClass" }],
+        "returns": "Result<(), SchedulerError>",
+        "role": "Releases one occupied slot for class and wakes waiting jobs when capacity opens or the class drains."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_class_exclusive_gate_scenario",
+      "returns": "AcceleratorGateState",
+      "role": "Spawns interleaved TrainingA and InferenceB workers competing for shared accelerator slots and returns the final idle state."
+    },
+    "main_obligation": "Invoke run_class_exclusive_gate_scenario() and print the final AcceleratorGateState."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "class_mutual_exclusion", "starvation_free_class_switch", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "sched_v4_class_exclusive_gate_invariants",
+      "domain_invariants": [
+        {
+          "kind": "predicate",
+          "id": "classes_never_overlap",
+          "scope": { "structs": ["AcceleratorGateState"] },
+          "pre": null,
+          "post": {
+            "Bin": [
+              "Or",
+              { "Bin": ["Eq", { "Var": "active_class_a" }, { "Int": 0 }] },
+              { "Bin": ["Eq", { "Var": "active_class_b" }, { "Int": 0 }] }
+            ]
+          }
+        },
+        {
+          "kind": "bounds",
+          "id": "class_a_within_slots",
+          "scope": { "structs": ["AcceleratorGateState"] },
+          "expr": { "Var": "active_class_a" },
+          "min": { "Int": 0 },
+          "max": { "Var": "max_parallel_slots" }
+        },
+        {
+          "kind": "bounds",
+          "id": "class_b_within_slots",
+          "scope": { "structs": ["AcceleratorGateState"] },
+          "expr": { "Var": "active_class_b" },
+          "min": { "Int": 0 },
+          "max": { "Var": "max_parallel_slots" }
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "class_exclusive_accelerator_gate",
+    "concurrency_profile": {
+      "min_concurrent_workers": 4,
+      "workload_summary": "Interleaved TrainingA and InferenceB workers compete for bounded slots and verify exclusive class execution."
+    },
+    "acceptance_criteria": [
+      "TrainingA and InferenceB active counts are never both non-zero at any instant.",
+      "Neither active_class_a nor active_class_b ever exceeds max_parallel_slots.",
+      "All workers of both classes complete cleanly leaving active_class_a == 0 and active_class_b == 0."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module scheduler layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 3, "rationale": "Must exercise concurrent mixed-class job workers." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

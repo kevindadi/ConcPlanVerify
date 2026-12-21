@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sys-ConcBench Base System Specification Schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "business_domain",
+    "estimated_loc_range",
+    "crate_constraints",
+    "system_overview",
+    "modules",
+    "core_invariants",
+    "overlay_key"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "sys-concbench-base/1" },
+    "id": { "type": "string", "pattern": "^[0-9]{2}_[a-z0-9_]+$" },
+    "name": { "type": "string", "minLength": 3 },
+    "business_domain": { "type": "string", "minLength": 5 },
+    "estimated_loc_range": {
+      "type": "object",
+      "required": ["min", "max"],
+      "additionalProperties": false,
+      "properties": {
+        "min": { "type": "integer", "minimum": 250 },
+        "max": { "type": "integer", "maximum": 650 }
+      }
+    },
+    "crate_constraints": {
+      "type": "object",
+      "required": [
+        "edition",
+        "forbid_unsafe",
+        "external_dependencies",
+        "crate_layout",
+        "required_modules",
+        "entrypoint"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "edition": { "const": "2024" },
+        "forbid_unsafe": { "const": true },
+        "external_dependencies": { "type": "array", "maxItems": 0 },
+        "crate_layout": { "const": "multi_module_binary_crate" },
+        "required_modules": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 5,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+        },
+        "entrypoint": { "const": "src/main.rs" }
+      }
+    },
+    "system_overview": { "type": "string", "minLength": 100 },
+    "modules": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "required": ["name", "path", "responsibility", "structs", "enums", "methods"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "path": { "type": "string", "pattern": "^src/[a-z][a-z0-9_]*\\.rs$" },
+          "responsibility": { "type": "string", "minLength": 20 },
+          "structs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "kind", "fields", "role"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" },
+                "kind": { "type": "string", "enum": ["state", "service", "dto"] },
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["name", "type"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+                      "type": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                },
+                "role": { "type": "string", "minLength": 10 }
+              }
+            }
+          },
+          "enums": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "variants", "role"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" },
+                "variants": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 }
+                },
+                "role": { "type": "string", "minLength": 10 }
+              }
+            }
+          },
+          "methods": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["receiver", "name", "params", "returns", "role"],
+              "additionalProperties": false,
+              "properties": {
+                "receiver": { "type": ["string", "null"] },
+                "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+                "params": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["name", "type"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+                      "type": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                },
+                "returns": { "type": "string", "minLength": 1 },
+                "role": { "type": "string", "minLength": 10 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "core_invariants": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 15 }
+    },
+    "overlay_key": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+  }
+}

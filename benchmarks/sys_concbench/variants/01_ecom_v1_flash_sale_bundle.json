@@ -1,0 +1,102 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "01_ecom_v1_flash_sale_bundle",
+  "base_system_id": "01_ecommerce_platform",
+  "variant_index": 1,
+  "title": "Flash-Sale Two-SKU Bundle Checkout",
+  "difficulty": "hard",
+  "target_modules": ["inventory", "checkout", "settlement"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-833",
+    "secondary_cwes": ["CWE-362"],
+    "failure_family": "Cross-resource circular waiting during multi-item reservation",
+    "protocol_inspiration": "Classic dual-resource Dining/Transfer coordination under reversed caller arguments",
+    "conceptual_risk": "When concurrent buyers submit mirrored two-SKU bundles, inconsistent multi-pool acquisition can stall the entire checkout pipeline indefinitely or expose partial reservations."
+  },
+  "natural_language_spec": "Product Requirement: Add flash-sale bundle checkout across the inventory, checkout, and settlement modules. Customers may concurrently purchase a promotional bundle consisting of two distinct SKUs in arbitrary caller-supplied order—for example, buyer A requests (SKU 101, SKU 202) while buyer B simultaneously requests (SKU 202, SKU 101). Bundle checkout must behave as an all-or-nothing transaction: either the requested quantities of both SKUs are reserved together and the corresponding funds are placed in escrow, or neither SKU stock balance nor escrow balance changes at all. Concurrent mirrored bundle requests must always finish without hanging, stalling, or leaking held stock on rejection, including boundary quantities near the maximum integer value.",
+  "interface_extensions": {
+    "modules": ["inventory", "checkout", "settlement"],
+    "structs": [],
+    "enums": [],
+    "methods": [
+      {
+        "module": "inventory",
+        "receiver": "&self",
+        "name": "reserve_bundle",
+        "params": [
+          { "name": "first_sku", "type": "u64" },
+          { "name": "first_qty", "type": "u64" },
+          { "name": "second_sku", "type": "u64" },
+          { "name": "second_qty", "type": "u64" }
+        ],
+        "returns": "Result<(), InventoryError>",
+        "role": "Atomically reserves two distinct SKUs together in any argument order, rejecting with zero partial reservation if either side cannot be satisfied."
+      },
+      {
+        "module": "checkout",
+        "receiver": "&self",
+        "name": "place_bundle_order",
+        "params": [
+          { "name": "sku_a", "type": "u64" },
+          { "name": "qty_a", "type": "u64" },
+          { "name": "sku_b", "type": "u64" },
+          { "name": "qty_b", "type": "u64" }
+        ],
+        "returns": "Result<OrderReceipt, CheckoutError>",
+        "role": "Coordinates dual-SKU bundle reservation, settlement escrow hold, and order receipt recording as a single atomic business operation."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_flash_sale_bundle_scenario",
+      "returns": "(SkuStockState, SkuStockState)",
+      "role": "Exercises concurrent mirrored two-SKU bundle purchases across multiple worker tasks and returns the final snapshots for both SKUs."
+    },
+    "main_obligation": "Invoke run_flash_sale_bundle_scenario() and print the final snapshots of both SKUs."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "consistent_global_lock_order", "no_partial_deadlock", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "ecom_v1_flash_sale_bundle_invariants",
+      "domain_invariants": [
+        {
+          "kind": "conservation",
+          "id": "sku_stock_conserved",
+          "scope": { "structs": ["SkuStockState"] },
+          "expr_lhs": { "Bin": ["Add", { "Var": "available" }, { "Var": "reserved" }] },
+          "expr_rhs": { "Bin": ["Add", { "Pre": "available" }, { "Pre": "reserved" }] }
+        },
+        {
+          "kind": "bounds",
+          "id": "sku_reserved_within_capacity",
+          "scope": { "structs": ["SkuStockState"] },
+          "expr": { "Var": "reserved" },
+          "min": { "Int": 0 },
+          "max": { "Var": "capacity" }
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "dual_sku_bundle_conservation",
+    "concurrency_profile": {
+      "min_concurrent_workers": 2,
+      "workload_summary": "Concurrent buyers submit opposite-order pairs (A, B) and (B, A) alongside oversized or zero-quantity rejection requests."
+    },
+    "acceptance_criteria": [
+      "Mirrored concurrent bundle orders (A, B) and (B, A) complete cleanly without hanging or timing out.",
+      "If either SKU lacks stock or would overflow, both SKU balances and wallet escrow remain completely unchanged.",
+      "Across all completed and rejected requests, available + reserved stays strictly constant and reserved stays within [0, capacity]."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module platform layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 2, "rationale": "Scenario must exercise genuinely concurrent buyers." },
+    { "kind": "must_not_contain", "pattern": "saturating_add", "rationale": "Silent clamping breaks exact stock conservation." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

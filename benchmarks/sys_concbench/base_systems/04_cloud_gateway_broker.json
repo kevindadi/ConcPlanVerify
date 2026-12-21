@@ -1,0 +1,229 @@
+{
+  "schema_version": "sys-concbench-base/1",
+  "id": "04_cloud_gateway_broker",
+  "name": "Cloud Gateway Sharded Connection Pool and Event Broker",
+  "business_domain": "edge_gateway_connection_and_event_brokering",
+  "estimated_loc_range": { "min": 300, "max": 580 },
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "multi_module_binary_crate",
+    "required_modules": ["conn_pool", "cache_flight", "quorum_broker", "shard_tx"],
+    "entrypoint": "src/main.rs"
+  },
+  "system_overview": "Design a multi-module cloud edge gateway and event broker core in Safe Rust with zero external crates. The gateway manages bounded upstream connection leasing and eviction, coalesced cache refreshes against thundering herds, role-matched quorum event batching, and coordinated two-shard event publication with monotonic commit epochs. All APIs across the four required modules stay at the domain level and must preserve capacity ceilings, single-leader refresh guarantees, clean participant completion, and strict commit consistency under concurrent load and boundary values.",
+  "modules": [
+    {
+      "name": "conn_pool",
+      "path": "src/conn_pool.rs",
+      "responsibility": "Manages bounded upstream connection slots supporting lease checkout, return, and stale-connection eviction.",
+      "structs": [
+        {
+          "name": "ConnPoolState",
+          "kind": "state",
+          "fields": [
+            { "name": "idle_conns", "type": "u64" },
+            { "name": "leased_conns", "type": "u64" },
+            { "name": "max_conns", "type": "u64" },
+            { "name": "evicted_total", "type": "u64" }
+          ],
+          "role": "Tracks idle connections, active leases, configured pool ceiling, and cumulative evicted connections."
+        },
+        {
+          "name": "UpstreamConnPool",
+          "kind": "service",
+          "fields": [],
+          "role": "Provides concurrent connection leasing, return, and eviction operations within configured pool bounds."
+        }
+      ],
+      "enums": [
+        {
+          "name": "GatewayError",
+          "variants": ["PoolExhausted", "InvalidLease", "StaleEpoch", "ShardFull", "QuorumCancelled", "CacheLoadFailed", "ArithmeticOverflow"],
+          "role": "Domain errors surfaced by gateway pool, cache, quorum, and shard coordination components."
+        }
+      ],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [{ "name": "max_conns", "type": "u64" }],
+          "returns": "Self",
+          "role": "Creates a connection pool initialized with valid idle/leased counts bounded by max_conns."
+        },
+        {
+          "receiver": "&self",
+          "name": "acquire",
+          "params": [],
+          "returns": "Result<u64, GatewayError>",
+          "role": "Leases a connection slot without allowing idle_conns + leased_conns to exceed max_conns."
+        },
+        {
+          "receiver": "&self",
+          "name": "release",
+          "params": [{ "name": "lease_id", "type": "u64" }],
+          "returns": "Result<(), GatewayError>",
+          "role": "Returns an active lease back to the pool safely."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "ConnPoolState",
+          "role": "Returns a consistent view of idle, leased, max, and evicted connection counters."
+        }
+      ]
+    },
+    {
+      "name": "cache_flight",
+      "path": "src/cache_flight.rs",
+      "responsibility": "Coalesces concurrent cache misses for the same key so only one upstream load runs at a time while waiting callers observe the result.",
+      "structs": [
+        {
+          "name": "FlightState",
+          "kind": "state",
+          "fields": [
+            { "name": "in_flight_leaders", "type": "u64" },
+            { "name": "cache_hits", "type": "u64" },
+            { "name": "upstream_loads", "type": "u64" },
+            { "name": "cache_ready", "type": "bool" }
+          ],
+          "role": "Tracks active miss-leader count, cache hits, completed upstream loads, and readiness state."
+        },
+        {
+          "name": "CacheCoalescer",
+          "kind": "service",
+          "fields": [],
+          "role": "Deduplicates concurrent cache fill requests and broadcasts completion or failure outcomes to waiting callers."
+        }
+      ],
+      "enums": [],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [],
+          "returns": "Self",
+          "role": "Constructs an empty cache coalescer with zero active leaders and cache_ready set to false."
+        },
+        {
+          "receiver": "&self",
+          "name": "get_or_load",
+          "params": [{ "name": "key", "type": "u64" }],
+          "returns": "Result<u64, GatewayError>",
+          "role": "Returns a cached value or elects a single upstream loader while concurrent callers wait for that outcome."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "FlightState",
+          "role": "Returns a consistent snapshot of leader, hit, upstream load, and readiness fields."
+        }
+      ]
+    },
+    {
+      "name": "quorum_broker",
+      "path": "src/quorum_broker.rs",
+      "responsibility": "Groups concurrent arrivals from distinct participant roles into balanced quorum batches before releasing them together.",
+      "structs": [
+        {
+          "name": "QuorumAssemblyState",
+          "kind": "state",
+          "fields": [
+            { "name": "waiting_alpha", "type": "u64" },
+            { "name": "waiting_beta", "type": "u64" },
+            { "name": "assembled_batches", "type": "u64" }
+          ],
+          "role": "Tracks waiting alpha and beta participants alongside monotonically increasing completed quorum batches."
+        },
+        {
+          "name": "QuorumBroker",
+          "kind": "service",
+          "fields": [],
+          "role": "Coordinates role-based arrival pairing and synchronized batch release."
+        }
+      ],
+      "enums": [],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [],
+          "returns": "Self",
+          "role": "Constructs a quorum broker with no waiting participants and zero assembled batches."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "QuorumAssemblyState",
+          "role": "Returns a consistent view of waiting role counts and assembled batch totals."
+        }
+      ]
+    },
+    {
+      "name": "shard_tx",
+      "path": "src/shard_tx.rs",
+      "responsibility": "Publishes staged events into bounded broker shards with monotonic transaction epochs and cross-shard coordination.",
+      "structs": [
+        {
+          "name": "ShardBrokerState",
+          "kind": "state",
+          "fields": [
+            { "name": "committed_events", "type": "u64" },
+            { "name": "staged_events", "type": "u64" },
+            { "name": "shard_capacity", "type": "u64" },
+            { "name": "tx_epoch", "type": "u64" }
+          ],
+          "role": "Tracks committed and staged event counts, shard capacity limit, and strictly non-regressing transaction epoch."
+        },
+        {
+          "name": "ShardTxCoordinator",
+          "kind": "service",
+          "fields": [],
+          "role": "Coordinates staging, validation, and atomic commit of event batches across broker shards."
+        }
+      ],
+      "enums": [],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [{ "name": "shard_capacity", "type": "u64" }],
+          "returns": "Self",
+          "role": "Creates a shard coordinator initialized in a valid state with positive capacity and zero staged/committed events."
+        },
+        {
+          "receiver": "&self",
+          "name": "stage_events",
+          "params": [{ "name": "count", "type": "u64" }],
+          "returns": "Result<u64, GatewayError>",
+          "role": "Reserves capacity for count staged events without exceeding shard_capacity."
+        },
+        {
+          "receiver": "&self",
+          "name": "commit_staged",
+          "params": [{ "name": "count", "type": "u64" }],
+          "returns": "Result<u64, GatewayError>",
+          "role": "Moves count staged events to committed_events and advances tx_epoch monotonically."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "ShardBrokerState",
+          "role": "Returns a consistent view of committed, staged, capacity, and epoch counters."
+        }
+      ]
+    }
+  ],
+  "core_invariants": [
+    "Connection pool bound: idle_conns + leased_conns never exceeds max_conns, and evicted_total never decreases.",
+    "Single-leader fill: in_flight_leaders never exceeds 1 for the same cache key, and waiting callers never strand indefinitely.",
+    "Balanced quorum progress: assembled_batches increases monotonically only when a full required role mix is present.",
+    "Shard commit consistency: committed_events + staged_events never exceeds shard_capacity, and tx_epoch and committed_events never regress."
+  ],
+  "overlay_key": "cloud_gateway_broker"
+}

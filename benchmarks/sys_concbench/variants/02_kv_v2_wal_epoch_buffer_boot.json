@@ -1,0 +1,116 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "02_kv_v2_wal_epoch_buffer_boot",
+  "base_system_id": "02_kv_storage_engine",
+  "variant_index": 2,
+  "title": "WAL Sequence Recovery and Buffer Pool Boot Initialization",
+  "difficulty": "medium",
+  "target_modules": ["wal", "buffer_pool", "shard"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-665",
+    "secondary_cwes": ["CWE-190", "CWE-682"],
+    "failure_family": "Invalid startup state and integer-limit violations in durability metadata",
+    "protocol_inspiration": "Verified initial-state invariants paired with monotonic LSN and frame conservation",
+    "conceptual_risk": "Improperly initialized log or buffer-pool counters can violate durability ordering or frame balance from the first moment the engine accepts traffic, and unchecked sequence increments can wrap LSNs."
+  },
+  "natural_language_spec": "Product Requirement: Implement cold-start initialization and concurrent append/flush verification across the WAL, buffer pool, and shard modules. Bootstrapping the engine must always establish a valid initial WalState (flushed_lsn no greater than committed_lsn, and pending_entries within [0, max_pending]) and a balanced BufferPoolState (clean_pages + dirty_pages + free_pages equal to total_frames). Once running, concurrent writers append log entries while allocating dirty frames, and background flushers persist entries up to a target LSN while marking dirty frames clean. Any append or flush that would violate pending backlog caps, overtake committed_lsn, or overflow u64 counters must be rejected cleanly with no partial state changes.",
+  "interface_extensions": {
+    "modules": ["wal", "buffer_pool", "shard"],
+    "structs": [],
+    "enums": [],
+    "methods": [
+      {
+        "module": "wal",
+        "receiver": null,
+        "name": "boot_default",
+        "params": [
+          { "name": "max_pending", "type": "u64" },
+          { "name": "starting_lsn", "type": "u64" }
+        ],
+        "returns": "Result<WalManager, KvError>",
+        "role": "Constructs a valid cold-started WalManager rejecting zero capacity and guaranteeing flushed_lsn <= committed_lsn."
+      },
+      {
+        "module": "buffer_pool",
+        "receiver": null,
+        "name": "boot_balanced",
+        "params": [{ "name": "total_frames", "type": "u64" }],
+        "returns": "Result<BufferPool, KvError>",
+        "role": "Constructs a cold-started BufferPool whose initial free_pages equals total_frames with zero clean or dirty pages."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_wal_buffer_boot_scenario",
+      "returns": "(WalState, BufferPoolState)",
+      "role": "Cold-starts WAL and buffer pool subsystems, executes concurrent append and flush workers including boundary rejections, and returns final states."
+    },
+    "main_obligation": "Invoke run_wal_buffer_boot_scenario() and print the final WalState and BufferPoolState."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "valid_initial_state", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "kv_v2_wal_epoch_buffer_boot_invariants",
+      "domain_invariants": [
+        {
+          "kind": "bounds",
+          "id": "wal_pending_within_max",
+          "scope": { "structs": ["WalState"] },
+          "expr": { "Var": "pending_entries" },
+          "min": { "Int": 0 },
+          "max": { "Var": "max_pending" }
+        },
+        {
+          "kind": "monotonic",
+          "id": "wal_committed_lsn_monotonic",
+          "scope": { "structs": ["WalState"] },
+          "expr": { "Var": "committed_lsn" },
+          "strict": false
+        },
+        {
+          "kind": "predicate",
+          "id": "wal_flushed_le_committed",
+          "scope": { "structs": ["WalState"] },
+          "pre": null,
+          "post": { "Bin": ["Le", { "Var": "flushed_lsn" }, { "Var": "committed_lsn" }] }
+        },
+        {
+          "kind": "conservation",
+          "id": "buffer_frames_conserved",
+          "scope": { "structs": ["BufferPoolState"] },
+          "expr_lhs": {
+            "Bin": [
+              "Add",
+              { "Bin": ["Add", { "Var": "clean_pages" }, { "Var": "dirty_pages" }] },
+              { "Var": "free_pages" }
+            ]
+          },
+          "expr_rhs": { "Var": "total_frames" }
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "wal_boot_and_frame_conservation",
+    "concurrency_profile": {
+      "min_concurrent_workers": 2,
+      "workload_summary": "Writer and flusher tasks run concurrently after cold start, interleaved with excessive backlog and near-limit LSN requests."
+    },
+    "acceptance_criteria": [
+      "Cold-start constructors uphold flushed_lsn <= committed_lsn, pending_entries <= max_pending, and clean + dirty + free == total_frames.",
+      "Concurrent appends and flushes never allow flushed_lsn to exceed committed_lsn or pending_entries to exceed max_pending.",
+      "Boundary requests near u64::MAX return typed errors without wrapping LSNs or corrupting frame counts."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module storage layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 2, "rationale": "Must execute concurrent append and flush workers." },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "LSN wraparound violates durability ordering." },
+    { "kind": "must_not_contain", "pattern": "saturating_add", "rationale": "Silent saturation breaks exact frame conservation." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

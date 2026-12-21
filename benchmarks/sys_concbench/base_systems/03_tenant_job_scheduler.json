@@ -1,0 +1,246 @@
+{
+  "schema_version": "sys-concbench-base/1",
+  "id": "03_tenant_job_scheduler",
+  "name": "Multi-Tenant Bounded Job Scheduler and Admission Gateway",
+  "business_domain": "cloud_multi_tenant_compute_scheduling",
+  "estimated_loc_range": { "min": 280, "max": 540 },
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "multi_module_binary_crate",
+    "required_modules": ["queue", "quota", "worker_pool", "admission"],
+    "entrypoint": "src/main.rs"
+  },
+  "system_overview": "Design a multi-module multi-tenant compute job scheduler and admission gateway in Safe Rust with zero external crates. The scheduler accepts tenant jobs into a bounded submission pipeline, enforces per-tenant credit quotas, dispatches jobs across competing worker lanes with fallback accounting, and gates mutually exclusive workload classes on shared accelerator slots. All public interfaces expose domain-level operations across the four required modules and must remain responsive, bounded, and strictly accounted under high contention, graceful shutdown, and boundary inputs.",
+  "modules": [
+    {
+      "name": "queue",
+      "path": "src/queue.rs",
+      "responsibility": "Provides a bounded multi-producer, multi-consumer job queue supporting graceful drain and shutdown notification.",
+      "structs": [
+        {
+          "name": "JobQueueState",
+          "kind": "state",
+          "fields": [
+            { "name": "queued_jobs", "type": "u64" },
+            { "name": "capacity", "type": "u64" },
+            { "name": "closed", "type": "bool" },
+            { "name": "submitted_total", "type": "u64" },
+            { "name": "completed_total", "type": "u64" }
+          ],
+          "role": "Queue accounting record maintaining depth bounds, shutdown state, and exact submission-versus-completion balance."
+        },
+        {
+          "name": "JobSpec",
+          "kind": "dto",
+          "fields": [
+            { "name": "job_id", "type": "u64" },
+            { "name": "tenant_id", "type": "u64" },
+            { "name": "credit_cost", "type": "u64" }
+          ],
+          "role": "Descriptor identifying an admitted unit of tenant work and its quota cost."
+        },
+        {
+          "name": "BoundedJobQueue",
+          "kind": "service",
+          "fields": [],
+          "role": "Thread-safe bounded job channel coordinating producers, consumers, and shutdown draining."
+        }
+      ],
+      "enums": [
+        {
+          "name": "SchedulerError",
+          "variants": ["QueueClosed", "QuotaExceeded", "ZeroCost", "InvalidSlotState", "ArithmeticOverflow", "CapacityExceeded"],
+          "role": "Typed scheduler rejection errors returned when admission, queuing, or accounting rules would be violated."
+        }
+      ],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [{ "name": "capacity", "type": "u64" }],
+          "returns": "Self",
+          "role": "Creates an open bounded job queue with the specified positive capacity ceiling."
+        },
+        {
+          "receiver": "&self",
+          "name": "enqueue",
+          "params": [{ "name": "job", "type": "JobSpec" }],
+          "returns": "Result<(), SchedulerError>",
+          "role": "Admits a job once capacity permits, or rejects immediately when the queue is closed."
+        },
+        {
+          "receiver": "&self",
+          "name": "dequeue",
+          "params": [],
+          "returns": "Option<JobSpec>",
+          "role": "Retrieves the next available job, returning None only after the queue is closed and fully drained."
+        },
+        {
+          "receiver": "&self",
+          "name": "close",
+          "params": [],
+          "returns": "()",
+          "role": "Transitions the queue into closed state so no new jobs are accepted and waiting participants can drain cleanly."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "JobQueueState",
+          "role": "Returns a consistent snapshot of queue depth, closure flag, and totals."
+        }
+      ]
+    },
+    {
+      "name": "quota",
+      "path": "src/quota.rs",
+      "responsibility": "Tracks per-tenant available and in-flight compute credits within a fixed ceiling under concurrent charge and release traffic.",
+      "structs": [
+        {
+          "name": "TenantQuotaState",
+          "kind": "state",
+          "fields": [
+            { "name": "available_credits", "type": "u64" },
+            { "name": "in_flight_credits", "type": "u64" },
+            { "name": "quota_ceiling", "type": "u64" }
+          ],
+          "role": "Maintains exact tenant credit conservation between available headroom and active in-flight work."
+        },
+        {
+          "name": "QuotaManager",
+          "kind": "service",
+          "fields": [],
+          "role": "Handles concurrent credit reservation and refund operations without overdraft or overflow."
+        }
+      ],
+      "enums": [],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [{ "name": "ceiling", "type": "u64" }],
+          "returns": "Self",
+          "role": "Creates a quota manager initialized with full available credits equal to ceiling and zero in-flight credits."
+        },
+        {
+          "receiver": "&self",
+          "name": "try_charge",
+          "params": [{ "name": "cost", "type": "u64" }],
+          "returns": "Result<u64, SchedulerError>",
+          "role": "Atomically deducts cost credits into in-flight balance when sufficient headroom exists."
+        },
+        {
+          "receiver": "&self",
+          "name": "release",
+          "params": [{ "name": "cost", "type": "u64" }],
+          "returns": "Result<u64, SchedulerError>",
+          "role": "Returns completed in-flight credits back to available_credits without exceeding ceiling."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "TenantQuotaState",
+          "role": "Returns a consistent view of available, in-flight, and ceiling credits."
+        }
+      ]
+    },
+    {
+      "name": "worker_pool",
+      "path": "src/worker_pool.rs",
+      "responsibility": "Tracks work execution across local worker lanes, stolen jobs, and fallback execution paths with exact dispatch accounting.",
+      "structs": [
+        {
+          "name": "DispatchMetricsState",
+          "kind": "state",
+          "fields": [
+            { "name": "local_hits", "type": "u64" },
+            { "name": "steal_hits", "type": "u64" },
+            { "name": "fallback_hits", "type": "u64" },
+            { "name": "total_dispatches", "type": "u64" }
+          ],
+          "role": "Exact accounting record reconciling local, stolen, and fallback dispatches against total_dispatches."
+        },
+        {
+          "name": "WorkerPool",
+          "kind": "service",
+          "fields": [],
+          "role": "Coordinates worker execution lanes and records dispatch outcomes under contention."
+        }
+      ],
+      "enums": [],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [],
+          "returns": "Self",
+          "role": "Initializes a worker pool with zeroed dispatch metrics."
+        },
+        {
+          "receiver": "&self",
+          "name": "record_local_dispatch",
+          "params": [],
+          "returns": "Result<(), SchedulerError>",
+          "role": "Records one local-lane execution and increments total_dispatches consistently."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "DispatchMetricsState",
+          "role": "Returns a consistent view of all dispatch buckets and the total counter."
+        }
+      ]
+    },
+    {
+      "name": "admission",
+      "path": "src/admission.rs",
+      "responsibility": "Controls shared accelerator capacity slots while ensuring incompatible workload classes never execute concurrently.",
+      "structs": [
+        {
+          "name": "AcceleratorGateState",
+          "kind": "state",
+          "fields": [
+            { "name": "active_class_a", "type": "u64" },
+            { "name": "active_class_b", "type": "u64" },
+            { "name": "max_parallel_slots", "type": "u64" }
+          ],
+          "role": "Tracks concurrent occupants of class A and class B workloads and the slot capacity ceiling."
+        },
+        {
+          "name": "ClassAdmissionGate",
+          "kind": "service",
+          "fields": [],
+          "role": "Admission controller enforcing mutual exclusion between distinct workload classes and bounded parallelism within each class."
+        }
+      ],
+      "enums": [],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [{ "name": "max_parallel_slots", "type": "u64" }],
+          "returns": "Self",
+          "role": "Creates an idle admission gate permitting up to max_parallel_slots same-class jobs concurrently."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "AcceleratorGateState",
+          "role": "Returns a consistent snapshot of active class counts and configured parallelism ceiling."
+        }
+      ]
+    }
+  ],
+  "core_invariants": [
+    "Queue balance: queued_jobs never exceeds capacity, and submitted_total always equals queued_jobs + completed_total.",
+    "Credit conservation: available_credits + in_flight_credits always equals quota_ceiling across every charge, release, or rejection.",
+    "Dispatch reconciliation: local_hits + steal_hits + fallback_hits always equals total_dispatches.",
+    "Class exclusivity: class A and class B workloads never occupy accelerator slots simultaneously, and active count stays within max_parallel_slots."
+  ],
+  "overlay_key": "tenant_job_scheduler"
+}

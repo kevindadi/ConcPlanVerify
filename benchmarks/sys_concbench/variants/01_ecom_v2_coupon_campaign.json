@@ -1,0 +1,128 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "01_ecom_v2_coupon_campaign",
+  "base_system_id": "01_ecommerce_platform",
+  "variant_index": 2,
+  "title": "High-Contention Promotional Coupon Campaign",
+  "difficulty": "medium",
+  "target_modules": ["catalog", "checkout", "settlement"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-367",
+    "secondary_cwes": ["CWE-190"],
+    "failure_family": "Split eligibility check and redemption update under concurrent promotions",
+    "protocol_inspiration": "High-contention single-shot budget admission with integer ceiling enforcement",
+    "conceptual_risk": "Checking remaining promotional budget separately from deducting it allows concurrent redemptions to overspend campaign funds or exceed redemption caps, and unchecked totals can overflow."
+  },
+  "natural_language_spec": "Product Requirement: Launch a limited-budget promotional coupon campaign integrated across catalog pricing, checkout validation, and settlement accounting. Each campaign starts with a fixed monetary budget cap and a maximum number of redemptions. Under heavy concurrent checkout traffic, each redemption request specifies a discount amount in cents. The platform must verify that the campaign still has enough remaining budget and redemption slots and apply the deduction as one indivisible decision so concurrent callers can never overspend the budget, exceed max_redemptions, or leave partial updates after a rejection or arithmetic boundary condition. Rejected requests must leave redeemed totals and issued counts untouched.",
+  "interface_extensions": {
+    "modules": ["catalog", "checkout", "settlement"],
+    "structs": [
+      {
+        "name": "CouponCampaignState",
+        "kind": "state",
+        "fields": [
+          { "name": "remaining_cents", "type": "u64" },
+          { "name": "redeemed_cents", "type": "u64" },
+          { "name": "budget_cap_cents", "type": "u64" },
+          { "name": "issued_count", "type": "u64" },
+          { "name": "max_redemptions", "type": "u64" }
+        ],
+        "role": "Tracks campaign remaining budget, redeemed total, fixed budget ceiling, issued coupon count, and maximum redemption limit."
+      },
+      {
+        "name": "CouponCampaignService",
+        "kind": "service",
+        "fields": [],
+        "role": "Service coordinating concurrent coupon eligibility checks and redemptions."
+      }
+    ],
+    "enums": [
+      {
+        "name": "CouponError",
+        "variants": ["ZeroDiscount", "BudgetExhausted", "RedemptionLimitReached", "ArithmeticOverflow"],
+        "role": "Typed business rejections emitted when a coupon redemption cannot be granted."
+      }
+    ],
+    "methods": [
+      {
+        "module": "catalog",
+        "receiver": null,
+        "name": "new_campaign",
+        "params": [
+          { "name": "budget_cap_cents", "type": "u64" },
+          { "name": "max_redemptions", "type": "u64" }
+        ],
+        "returns": "CouponCampaignService",
+        "role": "Constructs an initialized coupon campaign with remaining_cents equal to budget_cap_cents and zero redemptions issued."
+      },
+      {
+        "module": "checkout",
+        "receiver": "&self",
+        "name": "redeem_coupon",
+        "params": [{ "name": "discount_cents", "type": "u64" }],
+        "returns": "Result<u64, CouponError>",
+        "role": "Atomically validates eligibility and redeems discount_cents from the campaign, returning the updated redeemed_cents total."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_coupon_campaign_scenario",
+      "returns": "CouponCampaignState",
+      "role": "Launches concurrent shoppers competing for a finite coupon budget and returns the final campaign state."
+    },
+    "main_obligation": "Invoke run_coupon_campaign_scenario() and print the final CouponCampaignState."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "no_toctou_split", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "ecom_v2_coupon_campaign_invariants",
+      "domain_invariants": [
+        {
+          "kind": "conservation",
+          "id": "coupon_budget_conserved",
+          "scope": { "structs": ["CouponCampaignState"] },
+          "expr_lhs": { "Bin": ["Add", { "Var": "remaining_cents" }, { "Var": "redeemed_cents" }] },
+          "expr_rhs": { "Var": "budget_cap_cents" }
+        },
+        {
+          "kind": "bounds",
+          "id": "coupon_redemptions_bounded",
+          "scope": { "structs": ["CouponCampaignState"] },
+          "expr": { "Var": "issued_count" },
+          "min": { "Int": 0 },
+          "max": { "Var": "max_redemptions" }
+        },
+        {
+          "kind": "monotonic",
+          "id": "coupon_redeemed_non_decreasing",
+          "scope": { "structs": ["CouponCampaignState"] },
+          "expr": { "Var": "redeemed_cents" },
+          "strict": false
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "coupon_budget_admission",
+    "concurrency_profile": {
+      "min_concurrent_workers": 4,
+      "workload_summary": "Four concurrent shopper workers repeatedly submit discount claims that collectively exceed the campaign budget and cap."
+    },
+    "acceptance_criteria": [
+      "Final remaining_cents + redeemed_cents equals budget_cap_cents with zero overspend.",
+      "Final issued_count never exceeds max_redemptions even when all workers contend simultaneously.",
+      "Zero-amount and extreme u64 discount requests return typed errors without mutating campaign state."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module platform layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 3, "rationale": "Scenario must run contended concurrent redemption workers." },
+    { "kind": "must_not_contain", "pattern": "saturating_add", "rationale": "Silent saturation violates exact coupon budget accounting." },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "Wraparound breaks monotonic redeemed totals." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

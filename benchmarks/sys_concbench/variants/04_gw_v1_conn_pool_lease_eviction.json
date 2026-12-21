@@ -1,0 +1,84 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "04_gw_v1_conn_pool_lease_eviction",
+  "base_system_id": "04_cloud_gateway_broker",
+  "variant_index": 1,
+  "title": "Concurrent Connection Pool Leasing and Idle Eviction",
+  "difficulty": "medium",
+  "target_modules": ["conn_pool", "shard_tx"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-367",
+    "secondary_cwes": ["CWE-667", "CWE-682"],
+    "failure_family": "Check-then-lease race against concurrent idle connection eviction",
+    "protocol_inspiration": "Bounded resource lease pool with background sweeper consistency",
+    "conceptual_risk": "Checking idle connection availability separately from taking a lease allows a background evictor to retire the connection in between, leaking pool slots or exceeding max_conns."
+  },
+  "natural_language_spec": "Product Requirement: Extend the gateway upstream connection pool to support concurrent background eviction of idle connections alongside active request leasing from shard_tx. Request workers acquire and release connection leases while a maintenance task periodically evicts idle connections. Checking whether an idle slot exists and taking or evicting it must happen indivisibly so a connection can never be simultaneously leased and evicted. At every point, idle_conns + leased_conns must stay within [0, max_conns], double-release or invalid-release attempts must be rejected without skewing counters, and evicted_total must increase monotonically without wrapping.",
+  "interface_extensions": {
+    "modules": ["conn_pool", "shard_tx"],
+    "structs": [],
+    "enums": [],
+    "methods": [
+      {
+        "module": "conn_pool",
+        "receiver": "&self",
+        "name": "evict_idle",
+        "params": [{ "name": "count", "type": "u64" }],
+        "returns": "Result<u64, GatewayError>",
+        "role": "Atomically evicts up to count idle connections and advances evicted_total monotonically without touching active leases."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_conn_pool_eviction_scenario",
+      "returns": "ConnPoolState",
+      "role": "Runs concurrent connection acquirers, releasers, and idle evictors against a bounded pool and returns the final ConnPoolState."
+    },
+    "main_obligation": "Invoke run_conn_pool_eviction_scenario() and print the final ConnPoolState."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "no_toctou_split", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "gw_v1_conn_pool_eviction_invariants",
+      "domain_invariants": [
+        {
+          "kind": "bounds",
+          "id": "pool_total_conns_within_max",
+          "scope": { "structs": ["ConnPoolState"] },
+          "expr": { "Bin": ["Add", { "Var": "idle_conns" }, { "Var": "leased_conns" }] },
+          "min": { "Int": 0 },
+          "max": { "Var": "max_conns" }
+        },
+        {
+          "kind": "monotonic",
+          "id": "evicted_total_monotonic",
+          "scope": { "structs": ["ConnPoolState"] },
+          "expr": { "Var": "evicted_total" },
+          "strict": false
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "conn_pool_lease_and_eviction",
+    "concurrency_profile": {
+      "min_concurrent_workers": 3,
+      "workload_summary": "Concurrent request workers lease and release connections while an eviction worker retires idle entries simultaneously."
+    },
+    "acceptance_criteria": [
+      "idle_conns + leased_conns never exceeds max_conns across any interleaved lease, release, or eviction.",
+      "An idle connection cannot be both leased by a request and evicted by maintenance.",
+      "evicted_total never decreases or wraps around, and invalid releases return typed errors with no counter drift."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module gateway layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 3, "rationale": "Must run lease and eviction workers concurrently." },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "Eviction counter wraparound violates monotonicity." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

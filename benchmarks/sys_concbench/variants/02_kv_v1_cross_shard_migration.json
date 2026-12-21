@@ -1,0 +1,88 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "02_kv_v1_cross_shard_migration",
+  "base_system_id": "02_kv_storage_engine",
+  "variant_index": 1,
+  "title": "Bi-Directional Cross-Shard Key Range Migration",
+  "difficulty": "hard",
+  "target_modules": ["shard", "wal", "buffer_pool"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-833",
+    "secondary_cwes": ["CWE-362"],
+    "failure_family": "Opposing cross-shard administrative transfer stall and epoch inconsistency",
+    "protocol_inspiration": "Paired shard coordination with monotonic epoch advancement",
+    "conceptual_risk": "Simultaneous migrations in opposite directions between two shards can stall both shards and corrupt key-count ceilings or epoch ordering if transfers are not coordinated consistently."
+  },
+  "natural_language_spec": "Product Requirement: Add live cross-shard key migration coordinated across shard metadata, WAL logging, and buffer pool tracking. Operators may initiate migrations concurrently in opposite directions (for example, moving a batch of keys from shard 0 to shard 1 while another operator moves keys from shard 1 to shard 0). Each migration must transfer live keys atomically without allowing either shard to drop below zero or exceed max_keys, record progress with the WAL manager, and advance shard_epoch monotonically without wrapping. Opposing migrations must complete reliably without stalling or leaving half-applied counts.",
+  "interface_extensions": {
+    "modules": ["shard", "wal", "buffer_pool"],
+    "structs": [],
+    "enums": [],
+    "methods": [
+      {
+        "module": "shard",
+        "receiver": "&self",
+        "name": "migrate_keys",
+        "params": [
+          { "name": "from_shard", "type": "u64" },
+          { "name": "to_shard", "type": "u64" },
+          { "name": "count", "type": "u64" }
+        ],
+        "returns": "Result<u64, KvError>",
+        "role": "Atomically migrates count live keys between two shards within capacity bounds and returns the updated destination epoch."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_cross_shard_migration_scenario",
+      "returns": "(ShardMetaState, ShardMetaState)",
+      "role": "Spawns opposing migration tasks between two shards and returns both final shard metadata snapshots."
+    },
+    "main_obligation": "Invoke run_cross_shard_migration_scenario() and print the final shard metadata snapshots."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "consistent_global_lock_order", "no_partial_deadlock", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "kv_v1_cross_shard_migration_invariants",
+      "domain_invariants": [
+        {
+          "kind": "bounds",
+          "id": "shard_live_keys_bounded",
+          "scope": { "structs": ["ShardMetaState"] },
+          "expr": { "Var": "live_keys" },
+          "min": { "Int": 0 },
+          "max": { "Var": "max_keys" }
+        },
+        {
+          "kind": "monotonic",
+          "id": "shard_epoch_monotonic",
+          "scope": { "structs": ["ShardMetaState"] },
+          "expr": { "Var": "shard_epoch" },
+          "strict": false
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "bidirectional_shard_migration",
+    "concurrency_profile": {
+      "min_concurrent_workers": 2,
+      "workload_summary": "Concurrent migration tasks execute shard 0 -> shard 1 and shard 1 -> shard 0 transfers alongside oversized rejection requests."
+    },
+    "acceptance_criteria": [
+      "Opposing shard migrations always complete without hanging or leaving partial key moves.",
+      "Every shard maintains live_keys within [0, max_keys] and total live keys across both shards stays conserved.",
+      "shard_epoch advances monotonically and rejects epoch exhaustion without wrapping or mutating key counts."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module storage layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 2, "rationale": "Must run opposing migration workers concurrently." },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "Epoch wraparound violates monotonicity." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

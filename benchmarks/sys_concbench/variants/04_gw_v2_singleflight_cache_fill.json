@@ -1,0 +1,87 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "04_gw_v2_singleflight_cache_fill",
+  "base_system_id": "04_cloud_gateway_broker",
+  "variant_index": 2,
+  "title": "Coalesced Single-Leader Cache Fill with Failure Propagation",
+  "difficulty": "hard",
+  "target_modules": ["cache_flight", "conn_pool"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-821",
+    "secondary_cwes": ["CWE-362", "CWE-665"],
+    "failure_family": "Lost completion notification and duplicate loader election on cache miss",
+    "protocol_inspiration": "Singleflight coalescing gate with error-safe leader cleanup",
+    "conceptual_risk": "If concurrent miss callers elect multiple leaders, upstream connections are flooded; if a failing leader skips resetting flight state or waking followers, waiting callers hang forever."
+  },
+  "natural_language_spec": "Product Requirement: Implement coalesced cache fill handling across cache_flight and conn_pool to protect upstream servers during cold-cache request spikes. When multiple callers request the same uncached key concurrently, at most one caller may become the active upstream loader (in_flight_leaders <= 1). All other concurrent callers wait for that single load to finish and receive the shared outcome—whether success or upstream error. If the leader fails or exits early while loading, the active-leader state must be cleanly reset and all waiting callers must be notified so nobody hangs forever and a later request can retry. upstream_loads must increase monotonically without wrapping.",
+  "interface_extensions": {
+    "modules": ["cache_flight", "conn_pool"],
+    "structs": [],
+    "enums": [],
+    "methods": [
+      {
+        "module": "cache_flight",
+        "receiver": "&self",
+        "name": "get_or_load_with_fail",
+        "params": [
+          { "name": "key", "type": "u64" },
+          { "name": "simulate_failure", "type": "bool" }
+        ],
+        "returns": "Result<u64, GatewayError>",
+        "role": "Elects a single upstream loader on miss, propagates success or failure to waiting followers, and always resets leader state cleanly."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_singleflight_cache_fill_scenario",
+      "returns": "FlightState",
+      "role": "Sends a burst of concurrent callers against a cold key, exercises failure recovery and retry, and returns the quiescent FlightState."
+    },
+    "main_obligation": "Invoke run_singleflight_cache_fill_scenario() and print the final FlightState."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "no_lost_wakeup", "spurious_wakeup_safe", "error_path_leader_cleanup", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "gw_v2_singleflight_cache_fill_invariants",
+      "domain_invariants": [
+        {
+          "kind": "bounds",
+          "id": "at_most_one_flight_leader",
+          "scope": { "structs": ["FlightState"] },
+          "expr": { "Var": "in_flight_leaders" },
+          "min": { "Int": 0 },
+          "max": { "Int": 1 }
+        },
+        {
+          "kind": "monotonic",
+          "id": "upstream_loads_monotonic",
+          "scope": { "structs": ["FlightState"] },
+          "expr": { "Var": "upstream_loads" },
+          "strict": false
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "singleflight_cache_coalescing",
+    "concurrency_profile": {
+      "min_concurrent_workers": 4,
+      "workload_summary": "Four concurrent callers miss the same cold cache key simultaneously, including a simulated leader failure followed by a clean retry."
+    },
+    "acceptance_criteria": [
+      "At most one caller runs the upstream load per coalesced flight (in_flight_leaders <= 1 at all times).",
+      "When the leader fails, all waiting followers wake promptly with an error and subsequent retries succeed cleanly.",
+      "Once the burst settles, in_flight_leaders == 0, cache_ready reflects the successful fill, and upstream_loads never decreases."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module gateway layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 3, "rationale": "Must spawn concurrent cache miss callers." },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "Load counter wraparound breaks monotonicity." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

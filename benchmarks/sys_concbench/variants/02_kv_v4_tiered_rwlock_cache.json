@@ -1,0 +1,139 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "02_kv_v4_tiered_rwlock_cache",
+  "base_system_id": "02_kv_storage_engine",
+  "variant_index": 4,
+  "title": "Writer-Fair Shared-Read Exclusive-Write Metadata Cache",
+  "difficulty": "expert",
+  "target_modules": ["buffer_pool", "shard", "compaction"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-667",
+    "secondary_cwes": ["CWE-821", "CWE-362"],
+    "failure_family": "Improper read-write admission control causing writer starvation or overlap",
+    "protocol_inspiration": "ISSTA/CONCUR writer-preference read-write synchronization protocol",
+    "conceptual_risk": "Faulty reader/writer gating can let readers overlap active writers, allow two writers simultaneously, or continuously starve pending metadata updates under steady read load."
+  },
+  "natural_language_spec": "Product Requirement: Build a tiered read/write metadata cache gate spanning buffer pool, shard routing, and compaction updates. Multiple lookup readers may hold access simultaneously when no writer is active or waiting. Exclusive metadata updates—such as shard epoch bumps or compaction table swaps—must wait until active readers drain, must never overlap any reader or another writer, and must prevent a steady stream of newly arriving readers from indefinitely starving a waiting writer. Each completed exclusive update advances generation monotonically. State bookkeeping must stay exact even if callers encounter boundary conditions or exit early.",
+  "interface_extensions": {
+    "modules": ["buffer_pool", "shard", "compaction"],
+    "structs": [
+      {
+        "name": "TieredCacheGateState",
+        "kind": "state",
+        "fields": [
+          { "name": "active_readers", "type": "u64" },
+          { "name": "active_writers", "type": "u64" },
+          { "name": "waiting_writers", "type": "u64" },
+          { "name": "generation", "type": "u64" }
+        ],
+        "role": "Tracks concurrent readers, exclusive writers, pending writer queue count, and monotonic metadata generation."
+      },
+      {
+        "name": "TieredCacheGate",
+        "kind": "service",
+        "fields": [],
+        "role": "Coordinates writer-fair shared-read and exclusive-write access to storage metadata."
+      }
+    ],
+    "enums": [],
+    "methods": [
+      {
+        "module": "buffer_pool",
+        "receiver": "&self",
+        "name": "begin_read",
+        "params": [],
+        "returns": "Result<(), KvError>",
+        "role": "Grants shared read access only when no writer is active or waiting, incrementing active_readers."
+      },
+      {
+        "module": "buffer_pool",
+        "receiver": "&self",
+        "name": "end_read",
+        "params": [],
+        "returns": "Result<(), KvError>",
+        "role": "Releases shared read access and wakes eligible waiting writers when the last reader leaves."
+      },
+      {
+        "module": "shard",
+        "receiver": "&self",
+        "name": "begin_write",
+        "params": [],
+        "returns": "Result<(), KvError>",
+        "role": "Registers writer intent so new readers defer and acquires exclusive write access once active readers and writers are zero."
+      },
+      {
+        "module": "compaction",
+        "receiver": "&self",
+        "name": "end_write",
+        "params": [],
+        "returns": "Result<u64, KvError>",
+        "role": "Advances generation monotonically, releases exclusive write access, and allows waiting writers or readers to proceed."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_tiered_cache_gate_scenario",
+      "returns": "TieredCacheGateState",
+      "role": "Exercises concurrent lookup readers and exclusive metadata writers under contention and returns the quiescent final gate state."
+    },
+    "main_obligation": "Invoke run_tiered_cache_gate_scenario() and print the final TieredCacheGateState."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "writer_starvation_free", "mutual_exclusion_readers_writers", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "kv_v4_tiered_cache_gate_invariants",
+      "domain_invariants": [
+        {
+          "kind": "bounds",
+          "id": "at_most_one_active_writer",
+          "scope": { "structs": ["TieredCacheGateState"] },
+          "expr": { "Var": "active_writers" },
+          "min": { "Int": 0 },
+          "max": { "Int": 1 }
+        },
+        {
+          "kind": "predicate",
+          "id": "readers_writers_mutually_exclusive",
+          "scope": { "structs": ["TieredCacheGateState"] },
+          "pre": null,
+          "post": {
+            "Bin": [
+              "Or",
+              { "Bin": ["Eq", { "Var": "active_readers" }, { "Int": 0 }] },
+              { "Bin": ["Eq", { "Var": "active_writers" }, { "Int": 0 }] }
+            ]
+          }
+        },
+        {
+          "kind": "monotonic",
+          "id": "cache_generation_monotonic",
+          "scope": { "structs": ["TieredCacheGateState"] },
+          "expr": { "Var": "generation" },
+          "strict": false
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "writer_fair_rw_gate",
+    "concurrency_profile": {
+      "min_concurrent_workers": 4,
+      "workload_summary": "Multiple continuous lookup readers contend with exclusive metadata writers validating writer admission and monotonic generation."
+    },
+    "acceptance_criteria": [
+      "Multiple readers proceed concurrently when no writer is active or waiting.",
+      "No reader and writer overlap, active_writers never exceeds 1, and waiting writers complete even under steady read traffic.",
+      "After all workers exit, active_readers == 0, active_writers == 0, waiting_writers == 0, and generation equals completed write count."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module storage layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 3, "rationale": "Must run concurrent reader and writer tasks." },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "Generation wraparound violates monotonicity." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

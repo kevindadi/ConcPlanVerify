@@ -1,0 +1,266 @@
+{
+  "schema_version": "sys-concbench-base/1",
+  "id": "01_ecommerce_platform",
+  "name": "Concurrent E-Commerce Order, Inventory, and Settlement Platform",
+  "business_domain": "online_retail_fulfillment_and_clearing",
+  "estimated_loc_range": { "min": 300, "max": 550 },
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "multi_module_binary_crate",
+    "required_modules": ["catalog", "inventory", "checkout", "settlement"],
+    "entrypoint": "src/main.rs"
+  },
+  "system_overview": "Design a multi-module online retail fulfillment and clearing platform written in Safe Rust with zero external crates. The platform manages product catalog metadata, warehouse stock pools, customer checkout orders, and wallet clearing balances under concurrent traffic from shoppers, batch promotions, fulfillment operators, and refund services. Callers interact exclusively through domain-level service APIs across the four required modules. All state transitions must preserve exact unit and monetary accounting across normal completions, business rejections, and unexpected caller interruptions without silently clamping or wrapping integer values.",
+  "modules": [
+    {
+      "name": "catalog",
+      "path": "src/catalog.rs",
+      "responsibility": "Maintains SKU definitions, unit prices, and promotional metadata exposed to inventory and checkout workflows.",
+      "structs": [
+        {
+          "name": "SkuSpec",
+          "kind": "dto",
+          "fields": [
+            { "name": "sku_id", "type": "u64" },
+            { "name": "unit_price_cents", "type": "u64" },
+            { "name": "active", "type": "bool" }
+          ],
+          "role": "Immutable catalog descriptor describing a sellable product SKU and its unit price in cents."
+        },
+        {
+          "name": "CatalogService",
+          "kind": "service",
+          "fields": [],
+          "role": "Domain facade for registering SKUs and retrieving current SKU pricing during order validation."
+        }
+      ],
+      "enums": [],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [],
+          "returns": "Self",
+          "role": "Constructs an initialized catalog service ready for concurrent lookups and registrations."
+        },
+        {
+          "receiver": "&self",
+          "name": "register_sku",
+          "params": [{ "name": "spec", "type": "SkuSpec" }],
+          "returns": "Result<(), CheckoutError>",
+          "role": "Stores a SKU specification if it does not conflict with invalid pricing or existing active rules."
+        },
+        {
+          "receiver": "&self",
+          "name": "get_sku",
+          "params": [{ "name": "sku_id", "type": "u64" }],
+          "returns": "Option<SkuSpec>",
+          "role": "Returns a snapshot of the requested SKU specification if present."
+        }
+      ]
+    },
+    {
+      "name": "inventory",
+      "path": "src/inventory.rs",
+      "responsibility": "Tracks per-SKU available and reserved warehouse stock units and enforces exact unit conservation within declared capacity.",
+      "structs": [
+        {
+          "name": "SkuStockState",
+          "kind": "state",
+          "fields": [
+            { "name": "available", "type": "u64" },
+            { "name": "reserved", "type": "u64" },
+            { "name": "capacity", "type": "u64" }
+          ],
+          "role": "Persistent stock balance record tracking free stock, held reservations, and maximum warehouse slot capacity."
+        },
+        {
+          "name": "WarehouseInventory",
+          "kind": "service",
+          "fields": [],
+          "role": "Service handle managing concurrent reservations, releases, and restocks across one or more SKUs."
+        }
+      ],
+      "enums": [
+        {
+          "name": "InventoryError",
+          "variants": ["UnknownSku", "ZeroQuantity", "InsufficientStock", "CapacityExceeded", "ArithmeticOverflow"],
+          "role": "Typed business rejection errors returned when a stock mutation cannot satisfy conservation or capacity rules."
+        }
+      ],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [{ "name": "initial_state", "type": "SkuStockState" }],
+          "returns": "Self",
+          "role": "Creates a warehouse inventory service seeded with a valid initial stock balance."
+        },
+        {
+          "receiver": "&self",
+          "name": "reserve",
+          "params": [{ "name": "qty", "type": "u64" }],
+          "returns": "Result<u64, InventoryError>",
+          "role": "Moves qty units from available to reserved atomically and returns the updated reserved count."
+        },
+        {
+          "receiver": "&self",
+          "name": "release",
+          "params": [{ "name": "qty", "type": "u64" }],
+          "returns": "Result<u64, InventoryError>",
+          "role": "Returns qty reserved units back to available stock and returns the updated available count."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "SkuStockState",
+          "role": "Returns a consistent point-in-time snapshot of available, reserved, and capacity counts."
+        }
+      ]
+    },
+    {
+      "name": "checkout",
+      "path": "src/checkout.rs",
+      "responsibility": "Coordinates order submission, lifecycle tracking, and monotonic order sequencing across catalog, inventory, and settlement.",
+      "structs": [
+        {
+          "name": "OrderLedgerState",
+          "kind": "state",
+          "fields": [
+            { "name": "pending_orders", "type": "u64" },
+            { "name": "settled_orders", "type": "u64" },
+            { "name": "refunded_orders", "type": "u64" },
+            { "name": "order_seq", "type": "u64" }
+          ],
+          "role": "Tracks aggregate order lifecycle counts and a strictly non-regressing sequence identifier."
+        },
+        {
+          "name": "OrderReceipt",
+          "kind": "dto",
+          "fields": [
+            { "name": "order_id", "type": "u64" },
+            { "name": "total_cents", "type": "u64" },
+            { "name": "qty", "type": "u64" }
+          ],
+          "role": "Receipt emitted when an order is accepted or settled."
+        },
+        {
+          "name": "CheckoutService",
+          "kind": "service",
+          "fields": [],
+          "role": "Orchestrates multi-step order placement, confirmation, cancellation, and refund workflows."
+        }
+      ],
+      "enums": [
+        {
+          "name": "CheckoutError",
+          "variants": ["InvalidRequest", "InventoryRejected", "SettlementRejected", "OrderLimitReached", "Conflict"],
+          "role": "Domain errors surfaced when order validation or downstream coordination fails."
+        }
+      ],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [],
+          "returns": "Self",
+          "role": "Initializes a checkout coordinator with zeroed order counters and initial sequence state."
+        },
+        {
+          "receiver": "&self",
+          "name": "place_order",
+          "params": [
+            { "name": "sku_id", "type": "u64" },
+            { "name": "qty", "type": "u64" }
+          ],
+          "returns": "Result<OrderReceipt, CheckoutError>",
+          "role": "Validates the SKU, reserves stock, stages payment, and records a new pending order receipt."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "OrderLedgerState",
+          "role": "Returns a consistent view of pending, settled, and refunded order counts along with order_seq."
+        }
+      ]
+    },
+    {
+      "name": "settlement",
+      "path": "src/settlement.rs",
+      "responsibility": "Manages customer spendable, escrow, and settled monetary balances in cents without losing, creating, or overflowing value.",
+      "structs": [
+        {
+          "name": "AccountBalanceState",
+          "kind": "state",
+          "fields": [
+            { "name": "spendable_cents", "type": "u64" },
+            { "name": "escrow_cents", "type": "u64" },
+            { "name": "settled_cents", "type": "u64" }
+          ],
+          "role": "Tracks exact integer cent balances across spendable funds, held escrow, and completed settlements."
+        },
+        {
+          "name": "SettlementLedger",
+          "kind": "service",
+          "fields": [],
+          "role": "Domain ledger exposing escrow capture, settlement finalization, and refund reversal operations."
+        }
+      ],
+      "enums": [
+        {
+          "name": "SettlementError",
+          "variants": ["ZeroAmount", "InsufficientFunds", "InsufficientEscrow", "ArithmeticOverflow"],
+          "role": "Typed clearing rejection errors ensuring failed financial operations leave balances unchanged."
+        }
+      ],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [{ "name": "initial_state", "type": "AccountBalanceState" }],
+          "returns": "Self",
+          "role": "Constructs a settlement ledger seeded with a valid starting balance state."
+        },
+        {
+          "receiver": "&self",
+          "name": "hold_escrow",
+          "params": [{ "name": "amount_cents", "type": "u64" }],
+          "returns": "Result<(), SettlementError>",
+          "role": "Moves amount_cents from spendable_cents into escrow_cents without changing total wallet funds."
+        },
+        {
+          "receiver": "&self",
+          "name": "capture_escrow",
+          "params": [{ "name": "amount_cents", "type": "u64" }],
+          "returns": "Result<(), SettlementError>",
+          "role": "Finalizes amount_cents from escrow_cents into settled_cents while keeping total funds conserved."
+        },
+        {
+          "receiver": "&self",
+          "name": "refund_escrow",
+          "params": [{ "name": "amount_cents", "type": "u64" }],
+          "returns": "Result<(), SettlementError>",
+          "role": "Reverses amount_cents from escrow_cents back to spendable_cents with no partial state mutation."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "AccountBalanceState",
+          "role": "Returns a consistent snapshot of spendable, escrow, and settled balances."
+        }
+      ]
+    }
+  ],
+  "core_invariants": [
+    "Stock conservation: for every SKU pool, available + reserved remains constant across reservations and releases and never exceeds capacity.",
+    "Monetary conservation: spendable_cents + escrow_cents + settled_cents stays exactly conserved across every escrow hold, capture, refund, or rejected request.",
+    "Failure isolation: any rejected operation or arithmetic boundary condition leaves all affected domain states completely unchanged.",
+    "Progress under contention: concurrent operations across catalog, inventory, checkout, and settlement always complete without stalling indefinitely."
+  ],
+  "overlay_key": "ecommerce_platform"
+}

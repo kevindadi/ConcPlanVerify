@@ -1,0 +1,86 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "02_kv_v3_phased_compaction_barrier",
+  "base_system_id": "02_kv_storage_engine",
+  "variant_index": 3,
+  "title": "Multi-Worker Phased Compaction Rendezvous",
+  "difficulty": "hard",
+  "target_modules": ["compaction", "shard", "buffer_pool"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-821",
+    "secondary_cwes": ["CWE-833"],
+    "failure_family": "Synchronization phase mismatch and holding exclusive access across phase rendezvous",
+    "protocol_inspiration": "CONCUR-style multi-worker phased rendezvous pipeline",
+    "conceptual_risk": "Sizing a phase rendezvous incorrectly or holding state ownership while waiting for peers can hang compaction workers forever, halting reclamation progress across the engine."
+  },
+  "natural_language_spec": "Product Requirement: Orchestrate a three-worker phased compaction pipeline spanning compaction, shard metadata, and buffer pool metrics. Each compaction cycle has two sequential phases: in Phase 1, all three participating workers independently record their merged segment counts and reclaimed bytes; no worker may proceed into Phase 2 until all three workers have finished Phase 1. In Phase 2, the designated round coordinator advances active_stage and publishes the completed cycle metrics. Waiting at the phase boundary must never block peer workers from recording their Phase 1 contributions, and active_stage and merged_segments must advance monotonically without wrapping.",
+  "interface_extensions": {
+    "modules": ["compaction", "shard", "buffer_pool"],
+    "structs": [],
+    "enums": [],
+    "methods": [
+      {
+        "module": "compaction",
+        "receiver": "&self",
+        "name": "run_phased_cycle",
+        "params": [
+          { "name": "worker_segments", "type": "u64" },
+          { "name": "worker_bytes", "type": "u64" }
+        ],
+        "returns": "Result<CompactionState, KvError>",
+        "role": "Coordinates Phase 1 accumulation, synchronized phase rendezvous across three workers, and Phase 2 stage advancement."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_phased_compaction_scenario",
+      "returns": "CompactionState",
+      "role": "Launches three concurrent compaction workers executing a coordinated two-phase compaction cycle and returns final compaction state."
+    },
+    "main_obligation": "Invoke run_phased_compaction_scenario() and print the final CompactionState."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "phase_participant_count_matches", "no_lock_held_across_wait", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "kv_v3_phased_compaction_invariants",
+      "domain_invariants": [
+        {
+          "kind": "monotonic",
+          "id": "compaction_stage_monotonic",
+          "scope": { "structs": ["CompactionState"] },
+          "expr": { "Var": "active_stage" },
+          "strict": false
+        },
+        {
+          "kind": "monotonic",
+          "id": "compaction_merged_monotonic",
+          "scope": { "structs": ["CompactionState"] },
+          "expr": { "Var": "merged_segments" },
+          "strict": false
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "phased_compaction_rendezvous",
+    "concurrency_profile": {
+      "min_concurrent_workers": 3,
+      "workload_summary": "Three concurrent compaction workers submit Phase 1 metrics, wait for all peers at the phase boundary, then finalize Phase 2."
+    },
+    "acceptance_criteria": [
+      "All three compaction workers pass Phase 1 and complete Phase 2 reliably without stalling regardless of scheduling order.",
+      "Phase 2 stage advancement strictly observes all three Phase 1 segment and byte contributions.",
+      "active_stage and merged_segments advance monotonically and reject arithmetic overflow without mutating state."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module storage layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 3, "rationale": "Must spawn three participating compaction workers." },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "Stage or segment wraparound breaks monotonicity." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

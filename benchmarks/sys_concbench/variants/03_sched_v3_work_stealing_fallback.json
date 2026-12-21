@@ -1,0 +1,92 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "03_sched_v3_work_stealing_fallback",
+  "base_system_id": "03_tenant_job_scheduler",
+  "variant_index": 3,
+  "title": "Latency-Sensitive Work-Stealing Dispatch with Fallback Accounting",
+  "difficulty": "medium",
+  "target_modules": ["worker_pool", "queue"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-667",
+    "secondary_cwes": ["CWE-833", "CWE-682"],
+    "failure_family": "Blocking on contended peer lanes and mis-reconciled dispatch counters",
+    "protocol_inspiration": "Non-blocking probe with secondary fallback tally under contention",
+    "conceptual_risk": "Holding one worker lane while blocking on a peer lane can stall dispatchers, and uncoordinated bucket updates can break total_dispatches reconciliation on error or overflow paths."
+  },
+  "natural_language_spec": "Product Requirement: Add latency-sensitive work dispatch and peer work-stealing with fallback accounting across worker_pool and queue. When a worker attempts to claim work from its primary lane or steal from a peer lane, it must never block indefinitely behind an already busy peer lane; if the peer lane is currently occupied, dispatch falls back cleanly to a secondary lane or fallback record. Every completed dispatch decision—whether served locally, stolen from a peer, or routed through fallback—must keep local_hits + steal_hits + fallback_hits strictly equal to total_dispatches, and total_dispatches must never decrease or wrap around under integer-limit conditions.",
+  "interface_extensions": {
+    "modules": ["worker_pool", "queue"],
+    "structs": [],
+    "enums": [],
+    "methods": [
+      {
+        "module": "worker_pool",
+        "receiver": "&self",
+        "name": "dispatch_or_fallback",
+        "params": [
+          { "name": "prefer_steal", "type": "bool" },
+          { "name": "lane_id", "type": "u64" }
+        ],
+        "returns": "Result<bool, SchedulerError>",
+        "role": "Attempts non-blocking acquisition of the target lane and records local, steal, or fallback outcome while preserving exact total reconciliation."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_work_stealing_fallback_scenario",
+      "returns": "DispatchMetricsState",
+      "role": "Runs concurrent dispatchers competing over shared lanes with forced contention and returns the final DispatchMetricsState."
+    },
+    "main_obligation": "Invoke run_work_stealing_fallback_scenario() and print the final DispatchMetricsState."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "trylock_guard_clean_release", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "sched_v3_work_stealing_invariants",
+      "domain_invariants": [
+        {
+          "kind": "conservation",
+          "id": "dispatch_buckets_equal_total",
+          "scope": { "structs": ["DispatchMetricsState"] },
+          "expr_lhs": {
+            "Bin": [
+              "Add",
+              { "Bin": ["Add", { "Var": "local_hits" }, { "Var": "steal_hits" }] },
+              { "Var": "fallback_hits" }
+            ]
+          },
+          "expr_rhs": { "Var": "total_dispatches" }
+        },
+        {
+          "kind": "monotonic",
+          "id": "total_dispatches_monotonic",
+          "scope": { "structs": ["DispatchMetricsState"] },
+          "expr": { "Var": "total_dispatches" },
+          "strict": false
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "nonblocking_work_steal_fallback",
+    "concurrency_profile": {
+      "min_concurrent_workers": 3,
+      "workload_summary": "Concurrent dispatchers probe busy lanes while recording primary, stolen, and fallback outcomes without stalling."
+    },
+    "acceptance_criteria": [
+      "Contended peer lane probes return promptly via the fallback path instead of hanging or stalling the caller.",
+      "Final local_hits + steal_hits + fallback_hits strictly equals total_dispatches.",
+      "When total_dispatches approaches u64::MAX, further attempts return an error without breaking bucket equality or wrapping."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module scheduler layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 2, "rationale": "Must spawn concurrent dispatching workers." },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "Wraparound breaks monotonic total_dispatches." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

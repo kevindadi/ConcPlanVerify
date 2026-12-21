@@ -1,0 +1,82 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "04_gw_v3_quorum_role_assembly",
+  "base_system_id": "04_cloud_gateway_broker",
+  "variant_index": 3,
+  "title": "Role-Ratio Quorum Event Assembly Gate",
+  "difficulty": "expert",
+  "target_modules": ["quorum_broker", "shard_tx"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-821",
+    "secondary_cwes": ["CWE-833", "CWE-362"],
+    "failure_family": "Broken role-ratio rendezvous causing mismatched or stranded quorum batches",
+    "protocol_inspiration": "ISSTA/CONCUR H2O-style role-ratio assembly rendezvous",
+    "conceptual_risk": "Releasing participants before a full 2-Alpha + 1-Beta quorum forms, or forgetting to wake matched peers after reset, breaks batch correctness or permanently stalls arriving threads."
+  },
+  "natural_language_spec": "Product Requirement: Add role-ratio quorum event assembly across quorum_broker and shard_tx. Events arrive concurrently labeled as either QuorumRole::Alpha or QuorumRole::Beta. Before advancing to shard publication, arriving callers must be grouped strictly into complete quorum batches composed of exactly TWO Alpha participants and ONE Beta participant. No member of a batch may depart early before its full trio is formed, and extra callers of an already-satisfied role must wait for the next batch without mixing across batch boundaries. Each completed trio increments assembled_batches monotonically. Waiting participants must be cleanly released when a valid batch forms, with zero leftover stranded callers once a balanced workload completes.",
+  "interface_extensions": {
+    "modules": ["quorum_broker", "shard_tx"],
+    "structs": [],
+    "enums": [
+      {
+        "name": "QuorumRole",
+        "variants": ["Alpha", "Beta"],
+        "role": "Participant role required in a 2:1 ratio (two Alpha, one Beta) per assembled quorum batch."
+      }
+    ],
+    "methods": [
+      {
+        "module": "quorum_broker",
+        "receiver": "&self",
+        "name": "arrive_for_quorum",
+        "params": [{ "name": "role", "type": "QuorumRole" }],
+        "returns": "Result<u64, GatewayError>",
+        "role": "Registers an Alpha or Beta arrival, waits until a full 2-Alpha + 1-Beta batch forms, and returns the assigned batch number."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_quorum_role_assembly_scenario",
+      "returns": "QuorumAssemblyState",
+      "role": "Spawns balanced Alpha and Beta callers forming multiple 2:1 quorum batches and returns the quiescent final state."
+    },
+    "main_obligation": "Invoke run_quorum_role_assembly_scenario() and print the final QuorumAssemblyState."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "no_lost_wakeup", "spurious_wakeup_safe", "exact_role_ratio_2_to_1", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "gw_v3_quorum_role_assembly_invariants",
+      "domain_invariants": [
+        {
+          "kind": "monotonic",
+          "id": "assembled_batches_monotonic",
+          "scope": { "structs": ["QuorumAssemblyState"] },
+          "expr": { "Var": "assembled_batches" },
+          "strict": false
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "role_ratio_quorum_assembly",
+    "concurrency_profile": {
+      "min_concurrent_workers": 6,
+      "workload_summary": "Four Alpha workers and two Beta workers arrive in arbitrary interleavings to assemble exactly two 2:1 quorum batches."
+    },
+    "acceptance_criteria": [
+      "Every completed batch contains exactly two Alpha participants and one Beta participant sharing the same batch identifier.",
+      "Balanced arrivals (2N Alpha, N Beta) all complete cleanly leaving waiting_alpha == 0 and waiting_beta == 0.",
+      "assembled_batches increases strictly monotonically across completed batches without wrapping."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module gateway layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 3, "rationale": "Must spawn concurrent Alpha and Beta participants." },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "Batch counter wraparound breaks monotonicity." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

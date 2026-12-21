@@ -1,0 +1,96 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "03_sched_v2_tenant_quota_rate_limit",
+  "base_system_id": "03_tenant_job_scheduler",
+  "variant_index": 2,
+  "title": "High-Throughput Tenant Credit Quota Rate Limiter",
+  "difficulty": "hard",
+  "target_modules": ["quota", "admission"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-662",
+    "secondary_cwes": ["CWE-362", "CWE-190"],
+    "failure_family": "Weak synchronization ordering and non-atomic credit reservation",
+    "protocol_inspiration": "Bounded concurrent credit bucket requiring consistent cross-thread visibility",
+    "conceptual_risk": "Using overly weak cross-thread visibility or split read-modify-write updates can let concurrent admissions observe stale credit counts, overdraft tenant quotas, or wrap counters."
+  },
+  "natural_language_spec": "Product Requirement: Implement a low-latency concurrent tenant credit quota rate limiter spanning the quota and admission modules. Tenants draw bursty compute credits from a shared credit ceiling and return them upon job completion. Every charge request must observe an up-to-date, consistent credit balance across all worker threads, succeed only when sufficient available_credits remain without underflowing or overflowing, and never permit total in_flight_credits to exceed quota_ceiling. Rejected zero-cost, over-budget, or integer-limit requests must leave quota balances completely unchanged. All cross-thread state visibility must be strongly synchronized so concurrent readers and updaters never observe inconsistent credit totals.",
+  "interface_extensions": {
+    "modules": ["quota", "admission"],
+    "structs": [],
+    "enums": [],
+    "methods": [
+      {
+        "module": "admission",
+        "receiver": "&self",
+        "name": "admit_with_quota",
+        "params": [
+          { "name": "quota", "type": "&QuotaManager" },
+          { "name": "cost", "type": "u64" }
+        ],
+        "returns": "Result<u64, SchedulerError>",
+        "role": "Checks and deducts tenant credits atomically before admitting work, returning updated remaining credits."
+      },
+      {
+        "module": "quota",
+        "receiver": "&self",
+        "name": "try_charge_fast",
+        "params": [{ "name": "cost", "type": "u64" }],
+        "returns": "Result<u64, SchedulerError>",
+        "role": "Performs strongly synchronized credit deduction without overdraft or counter wraparound."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_tenant_quota_rate_limit_scenario",
+      "returns": "TenantQuotaState",
+      "role": "Runs concurrent burst admission and release traffic across competing threads and returns the reconciled TenantQuotaState."
+    },
+    "main_obligation": "Invoke run_tenant_quota_rate_limit_scenario() and print the final TenantQuotaState."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "no_weak_ordering_hazard", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "sched_v2_tenant_quota_invariants",
+      "domain_invariants": [
+        {
+          "kind": "conservation",
+          "id": "tenant_credits_conserved",
+          "scope": { "structs": ["TenantQuotaState"] },
+          "expr_lhs": { "Bin": ["Add", { "Var": "available_credits" }, { "Var": "in_flight_credits" }] },
+          "expr_rhs": { "Var": "quota_ceiling" }
+        },
+        {
+          "kind": "bounds",
+          "id": "in_flight_within_ceiling",
+          "scope": { "structs": ["TenantQuotaState"] },
+          "expr": { "Var": "in_flight_credits" },
+          "min": { "Int": 0 },
+          "max": { "Var": "quota_ceiling" }
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "concurrent_credit_rate_limiter",
+    "concurrency_profile": {
+      "min_concurrent_workers": 4,
+      "workload_summary": "Four concurrent admission threads submit bursty credit charges and releases against a tight quota ceiling."
+    },
+    "acceptance_criteria": [
+      "Across all concurrent interleavings, available_credits + in_flight_credits equals quota_ceiling and in_flight_credits stays within [0, quota_ceiling].",
+      "Requests exceeding available headroom, zero-cost requests, and u64::MAX requests return typed errors without mutating balances.",
+      "No stale-visibility overdraft occurs under repeated high-contention runs."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module scheduler layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 3, "rationale": "Must exercise high-contention concurrent callers." },
+    { "kind": "must_not_contain", "pattern": "Ordering::Relaxed", "rationale": "Weak relaxed ordering must not guard shared quota synchronization." },
+    { "kind": "must_not_contain", "pattern": "wrapping_sub", "rationale": "Underflow wraparound violates quota bounds." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

@@ -1,0 +1,95 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "04_gw_v4_two_phase_shard_commit",
+  "base_system_id": "04_cloud_gateway_broker",
+  "variant_index": 4,
+  "title": "Coordinated Two-Shard Event Commit with Epoch Guard",
+  "difficulty": "expert",
+  "target_modules": ["shard_tx", "conn_pool", "quorum_broker"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-833",
+    "secondary_cwes": ["CWE-665", "CWE-682"],
+    "failure_family": "Cross-shard commit circular waiting, invalid boot state, and epoch skew",
+    "protocol_inspiration": "Coupled two-shard atomic commit protocol with initialized bounded state",
+    "conceptual_risk": "Simultaneous commits spanning opposing shard pairs can stall indefinitely, improperly initialized broker shards can break capacity rules from boot, and partial commits can corrupt event counts or epochs."
+  },
+  "natural_language_spec": "Product Requirement: Implement coordinated two-shard atomic event commits spanning shard_tx, conn_pool, and quorum_broker. Producers concurrently submit paired commit requests across two broker shards in arbitrary argument order (such as shard A then shard B alongside shard B then shard A). Each shard must start from a valid bounded state with zero staged or committed events and a positive shard_capacity. A paired commit must verify capacity and staged counts on both shards, move staged events into committed_events on both sides together, and advance tx_epoch monotonically without wrapping. Opposing paired commits must complete reliably without stalling or leaving one shard committed while the other fails.",
+  "interface_extensions": {
+    "modules": ["shard_tx", "conn_pool", "quorum_broker"],
+    "structs": [],
+    "enums": [],
+    "methods": [
+      {
+        "module": "shard_tx",
+        "receiver": "&self",
+        "name": "commit_shard_pair",
+        "params": [
+          { "name": "first_shard", "type": "u64" },
+          { "name": "second_shard", "type": "u64" },
+          { "name": "count", "type": "u64" }
+        ],
+        "returns": "Result<u64, GatewayError>",
+        "role": "Atomically commits count staged events on two shards regardless of argument order and returns the updated commit epoch."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_two_phase_shard_commit_scenario",
+      "returns": "(ShardBrokerState, ShardBrokerState)",
+      "role": "Executes opposing concurrent paired commits alongside capacity and epoch boundary checks, returning both final shard states."
+    },
+    "main_obligation": "Invoke run_two_phase_shard_commit_scenario() and print the final states of both shards."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "consistent_global_lock_order", "valid_initial_state", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "gw_v4_two_phase_shard_commit_invariants",
+      "domain_invariants": [
+        {
+          "kind": "bounds",
+          "id": "shard_events_within_capacity",
+          "scope": { "structs": ["ShardBrokerState"] },
+          "expr": { "Bin": ["Add", { "Var": "committed_events" }, { "Var": "staged_events" }] },
+          "min": { "Int": 0 },
+          "max": { "Var": "shard_capacity" }
+        },
+        {
+          "kind": "monotonic",
+          "id": "tx_epoch_monotonic",
+          "scope": { "structs": ["ShardBrokerState"] },
+          "expr": { "Var": "tx_epoch" },
+          "strict": false
+        },
+        {
+          "kind": "monotonic",
+          "id": "committed_events_monotonic",
+          "scope": { "structs": ["ShardBrokerState"] },
+          "expr": { "Var": "committed_events" },
+          "strict": false
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "coupled_two_shard_commit",
+    "concurrency_profile": {
+      "min_concurrent_workers": 2,
+      "workload_summary": "Concurrent coordinators execute opposing (shard 0, shard 1) and (shard 1, shard 0) commits alongside invalid over-capacity requests."
+    },
+    "acceptance_criteria": [
+      "Opposing paired commits terminate cleanly without stalling or committing only one shard.",
+      "Every shard maintains committed_events + staged_events within [0, shard_capacity] from initialization through shutdown.",
+      "tx_epoch and committed_events advance monotonically and reject arithmetic limits without wrapping or partial commit."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module gateway layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 2, "rationale": "Must run opposing paired commits concurrently." },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "Epoch wraparound violates monotonicity." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

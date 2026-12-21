@@ -1,0 +1,243 @@
+{
+  "schema_version": "sys-concbench-base/1",
+  "id": "02_kv_storage_engine",
+  "name": "Concurrent Sharded Key-Value Storage Engine",
+  "business_domain": "embedded_sharded_kv_database_engine",
+  "estimated_loc_range": { "min": 320, "max": 580 },
+  "crate_constraints": {
+    "edition": "2024",
+    "forbid_unsafe": true,
+    "external_dependencies": [],
+    "crate_layout": "multi_module_binary_crate",
+    "required_modules": ["shard", "buffer_pool", "wal", "compaction"],
+    "entrypoint": "src/main.rs"
+  },
+  "system_overview": "Design a multi-module concurrent sharded key-value storage engine metadata core in Safe Rust with zero external crates. The engine coordinates shard routing metadata, fixed-capacity buffer pool page accounting, write-ahead log sequence progression, and background compaction phases under simultaneous reads, writes, migrations, and maintenance jobs. Public interfaces expose only domain operations across the four required modules. All state updates must maintain strict durability ordering, frame conservation, valid initialization states, and deadlock-free forward progress even at integer boundary values or under rejected operations.",
+  "modules": [
+    {
+      "name": "shard",
+      "path": "src/shard.rs",
+      "responsibility": "Tracks live key counts, tombstones, key capacity ceilings, and epoch versions for individual storage shards.",
+      "structs": [
+        {
+          "name": "ShardMetaState",
+          "kind": "state",
+          "fields": [
+            { "name": "live_keys", "type": "u64" },
+            { "name": "tombstones", "type": "u64" },
+            { "name": "max_keys", "type": "u64" },
+            { "name": "shard_epoch", "type": "u64" }
+          ],
+          "role": "Shard metadata state recording active keys, deletion tombstones, capacity limit, and monotonically advancing epoch."
+        },
+        {
+          "name": "ShardRouter",
+          "kind": "service",
+          "fields": [],
+          "role": "Coordinates concurrent shard mutations, metadata snapshots, and cross-shard administrative transfers."
+        }
+      ],
+      "enums": [
+        {
+          "name": "KvError",
+          "variants": ["ShardFull", "InsufficientKeys", "WalCapacityReached", "InvalidFrameState", "EpochExhausted", "InvalidPhase", "ArithmeticOverflow"],
+          "role": "Shared storage engine error enum returned when an operation cannot uphold durability, capacity, or arithmetic guarantees."
+        }
+      ],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [{ "name": "initial_state", "type": "ShardMetaState" }],
+          "returns": "Self",
+          "role": "Constructs a shard router initialized from a valid starting metadata record."
+        },
+        {
+          "receiver": "&self",
+          "name": "put_batch",
+          "params": [{ "name": "count", "type": "u64" }],
+          "returns": "Result<u64, KvError>",
+          "role": "Admits count live keys without exceeding max_keys and advances shard_epoch."
+        },
+        {
+          "receiver": "&self",
+          "name": "delete_batch",
+          "params": [{ "name": "count", "type": "u64" }],
+          "returns": "Result<u64, KvError>",
+          "role": "Moves count live keys into tombstones and advances shard_epoch without underflow."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "ShardMetaState",
+          "role": "Returns a consistent snapshot of shard counters and epoch."
+        }
+      ]
+    },
+    {
+      "name": "buffer_pool",
+      "path": "src/buffer_pool.rs",
+      "responsibility": "Accounts for clean, dirty, and free memory frames within a fixed-size buffer pool without leaking or creating frames.",
+      "structs": [
+        {
+          "name": "BufferPoolState",
+          "kind": "state",
+          "fields": [
+            { "name": "clean_pages", "type": "u64" },
+            { "name": "dirty_pages", "type": "u64" },
+            { "name": "free_pages", "type": "u64" },
+            { "name": "total_frames", "type": "u64" }
+          ],
+          "role": "Tracks exact allocation of every page frame among clean, dirty, and free buckets."
+        },
+        {
+          "name": "BufferPool",
+          "kind": "service",
+          "fields": [],
+          "role": "Manages concurrent page allocations, dirty markings, flushes, and evictions while conserving total frames."
+        }
+      ],
+      "enums": [],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [{ "name": "initial_state", "type": "BufferPoolState" }],
+          "returns": "Self",
+          "role": "Initializes the buffer pool from a balanced frame accounting state."
+        },
+        {
+          "receiver": "&self",
+          "name": "allocate_dirty",
+          "params": [{ "name": "pages", "type": "u64" }],
+          "returns": "Result<(), KvError>",
+          "role": "Transitions pages from free_pages into dirty_pages while preserving total_frames."
+        },
+        {
+          "receiver": "&self",
+          "name": "flush_dirty",
+          "params": [{ "name": "pages", "type": "u64" }],
+          "returns": "Result<(), KvError>",
+          "role": "Transitions pages from dirty_pages into clean_pages after durable persistence."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "BufferPoolState",
+          "role": "Returns a consistent view of clean, dirty, free, and total frame counts."
+        }
+      ]
+    },
+    {
+      "name": "wal",
+      "path": "src/wal.rs",
+      "responsibility": "Manages write-ahead log sequence numbers (LSNs) and bounded pending write buffers to uphold crash-recovery durability ordering.",
+      "structs": [
+        {
+          "name": "WalState",
+          "kind": "state",
+          "fields": [
+            { "name": "committed_lsn", "type": "u64" },
+            { "name": "flushed_lsn", "type": "u64" },
+            { "name": "pending_entries", "type": "u64" },
+            { "name": "max_pending", "type": "u64" }
+          ],
+          "role": "Tracks write-ahead log sequence numbers and bounded pending entry backlog."
+        },
+        {
+          "name": "WalManager",
+          "kind": "service",
+          "fields": [],
+          "role": "Provides concurrent log append and flush operations enforcing monotonic LSN ordering and backlog bounds."
+        }
+      ],
+      "enums": [],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [{ "name": "initial_state", "type": "WalState" }],
+          "returns": "Self",
+          "role": "Creates a log manager starting in a valid durability state with flushed_lsn not ahead of committed_lsn."
+        },
+        {
+          "receiver": "&self",
+          "name": "append",
+          "params": [{ "name": "entries", "type": "u64" }],
+          "returns": "Result<u64, KvError>",
+          "role": "Records entries into the pending backlog and advances committed_lsn, returning the new committed LSN."
+        },
+        {
+          "receiver": "&self",
+          "name": "flush_up_to",
+          "params": [{ "name": "target_lsn", "type": "u64" }],
+          "returns": "Result<u64, KvError>",
+          "role": "Advances flushed_lsn up to target_lsn without overtaking committed_lsn and reduces pending entries accordingly."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "WalState",
+          "role": "Returns a consistent view of committed_lsn, flushed_lsn, pending_entries, and max_pending."
+        }
+      ]
+    },
+    {
+      "name": "compaction",
+      "path": "src/compaction.rs",
+      "responsibility": "Coordinates multi-stage segment compaction rounds and records monotonically increasing reclaimed storage metrics.",
+      "structs": [
+        {
+          "name": "CompactionState",
+          "kind": "state",
+          "fields": [
+            { "name": "active_stage", "type": "u64" },
+            { "name": "merged_segments", "type": "u64" },
+            { "name": "reclaimed_bytes", "type": "u64" }
+          ],
+          "role": "Records the current monotonic compaction stage, total merged segments, and reclaimed bytes."
+        },
+        {
+          "name": "CompactionCoordinator",
+          "kind": "service",
+          "fields": [],
+          "role": "Drives coordinated compaction cycles across participating worker tasks."
+        }
+      ],
+      "enums": [],
+      "methods": [
+        {
+          "receiver": null,
+          "name": "new",
+          "params": [{ "name": "initial_state", "type": "CompactionState" }],
+          "returns": "Self",
+          "role": "Initializes a compaction coordinator with valid starting stage and metric counters."
+        },
+        {
+          "receiver": "&self",
+          "name": "advance_stage",
+          "params": [{ "name": "segments", "type": "u64" }, { "name": "bytes", "type": "u64" }],
+          "returns": "Result<u64, KvError>",
+          "role": "Advances compaction stage and accumulates merged segments and reclaimed bytes without overflow."
+        },
+        {
+          "receiver": "&self",
+          "name": "snapshot",
+          "params": [],
+          "returns": "CompactionState",
+          "role": "Returns a consistent snapshot of compaction progress."
+        }
+      ]
+    }
+  ],
+  "core_invariants": [
+    "Buffer frame conservation: clean_pages + dirty_pages + free_pages always equals total_frames.",
+    "Durability ordering: flushed_lsn never exceeds committed_lsn, and pending_entries remains bounded by max_pending.",
+    "Monotonic versioning: shard_epoch, committed_lsn, active_stage, and merged_segments never regress or wrap around.",
+    "Safe concurrent progress: concurrent foreground requests and background maintenance finish without indefinite waiting or corrupted metadata."
+  ],
+  "overlay_key": "kv_storage_engine"
+}

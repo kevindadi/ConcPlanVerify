@@ -1,0 +1,107 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "01_ecom_v4_multi_warehouse_rebalance",
+  "base_system_id": "01_ecommerce_platform",
+  "variant_index": 4,
+  "title": "Three-Warehouse Ring Stock Rebalancing",
+  "difficulty": "expert",
+  "target_modules": ["inventory", "settlement"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-833",
+    "secondary_cwes": ["CWE-362", "CWE-682"],
+    "failure_family": "Multi-party ring circular wait and cross-warehouse accounting drift",
+    "protocol_inspiration": "3-way ring resource acquisition combined with bounded slot conservation",
+    "conceptual_risk": "Three regional transfers arranged in a ring (east to central, central to west, west to east) can form a three-way stall while losing or duplicating in-transit inventory units."
+  },
+  "natural_language_spec": "Product Requirement: Support automated regional stock rebalancing across three warehouses (East, Central, and West) coordinated with settlement freight tracking. Three concurrent logistics operators move stock simultaneously along a cycle: East-to-Central, Central-to-West, and West-to-East. Each warehouse tracks on_hand units, in_transit units, and max_capacity. Every transfer must validate source availability and destination capacity together, conserve each warehouse's accounted slot total without losing units or overflowing capacity, and guarantee that all three concurrent ring transfers always complete promptly without entering a multi-way stall.",
+  "interface_extensions": {
+    "modules": ["inventory", "settlement"],
+    "structs": [
+      {
+        "name": "WarehouseSlotState",
+        "kind": "state",
+        "fields": [
+          { "name": "on_hand", "type": "u64" },
+          { "name": "in_transit", "type": "u64" },
+          { "name": "max_capacity", "type": "u64" }
+        ],
+        "role": "Tracks on-hand stock, in-transit allocation, and maximum warehouse capacity for a single regional site."
+      }
+    ],
+    "enums": [],
+    "methods": [
+      {
+        "module": "inventory",
+        "receiver": "&self",
+        "name": "rebalance_pair",
+        "params": [
+          { "name": "source_id", "type": "u64" },
+          { "name": "target_id", "type": "u64" },
+          { "name": "units", "type": "u64" }
+        ],
+        "returns": "Result<(), InventoryError>",
+        "role": "Moves units between two regional warehouses atomically while respecting capacity bounds and preventing stalls across cyclic pairs."
+      },
+      {
+        "module": "inventory",
+        "receiver": "&self",
+        "name": "dispatch_to_transit",
+        "params": [{ "name": "units", "type": "u64" }],
+        "returns": "Result<(), InventoryError>",
+        "role": "Shifts units from on_hand to in_transit within a single warehouse slot state while preserving on_hand + in_transit."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_three_warehouse_rebalance_scenario",
+      "returns": "(WarehouseSlotState, WarehouseSlotState, WarehouseSlotState)",
+      "role": "Executes three concurrent ring transfers (0->1, 1->2, 2->0) and returns the final snapshots of all three warehouses."
+    },
+    "main_obligation": "Invoke run_three_warehouse_rebalance_scenario() and print the final three warehouse snapshots."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "consistent_global_lock_order", "no_partial_deadlock", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "ecom_v4_multi_warehouse_invariants",
+      "domain_invariants": [
+        {
+          "kind": "bounds",
+          "id": "warehouse_on_hand_bounded",
+          "scope": { "structs": ["WarehouseSlotState"] },
+          "expr": { "Var": "on_hand" },
+          "min": { "Int": 0 },
+          "max": { "Var": "max_capacity" }
+        },
+        {
+          "kind": "conservation",
+          "id": "warehouse_slot_conservation",
+          "scope": { "structs": ["WarehouseSlotState"] },
+          "expr_lhs": { "Bin": ["Add", { "Var": "on_hand" }, { "Var": "in_transit" }] },
+          "expr_rhs": { "Bin": ["Add", { "Pre": "on_hand" }, { "Pre": "in_transit" }] }
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "three_way_ring_rebalance",
+    "concurrency_profile": {
+      "min_concurrent_workers": 3,
+      "workload_summary": "Three concurrent operators perform overlapping transfers along the 0->1, 1->2, and 2->0 ring simultaneously."
+    },
+    "acceptance_criteria": [
+      "All three concurrent cyclic rebalance workers terminate cleanly across repeated runs without stalling.",
+      "Every warehouse maintains on_hand within [0, max_capacity] and exact unit conservation on local dispatch transitions.",
+      "Total stock summed across all three warehouses remains unchanged after the full ring rebalance completes."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module platform layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 3, "rationale": "Must spawn three concurrent ring rebalance workers." },
+    { "kind": "must_not_contain", "pattern": "saturating_add", "rationale": "Silent saturation breaks unit conservation." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

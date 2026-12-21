@@ -1,0 +1,91 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "03_sched_v1_bounded_mpmc_shutdown",
+  "base_system_id": "03_tenant_job_scheduler",
+  "variant_index": 1,
+  "title": "Bounded Multi-Producer Multi-Consumer Queue with Graceful Shutdown",
+  "difficulty": "hard",
+  "target_modules": ["queue", "worker_pool"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-821",
+    "secondary_cwes": ["CWE-833"],
+    "failure_family": "Incomplete wake-up and termination protocol in bounded blocking queue",
+    "protocol_inspiration": "CONCUR bounded multi-producer multi-consumer blocking queue with shutdown broadcast",
+    "conceptual_risk": "Missing notifications when capacity frees, items arrive, or shutdown begins can leave producers or consumers permanently parked even after all remaining work finishes."
+  },
+  "natural_language_spec": "Product Requirement: Deliver a bounded multi-producer, multi-consumer job pipeline connecting the queue and worker pool modules with graceful shutdown semantics. Multiple producer tasks submit jobs into a fixed-capacity queue; when the queue is full, producers wait until space becomes available or the queue closes (returning QueueClosed if closed while waiting). Multiple worker tasks dequeue jobs; when the queue is empty and still open, workers wait until a job arrives or shutdown is triggered. Once close() is called, no further jobs may be admitted, every already-queued job must still be delivered to workers exactly once, and all blocked producers and workers must wake and exit cleanly. Queue accounting must uphold queued_jobs <= capacity and submitted_total == queued_jobs + completed_total across all operations.",
+  "interface_extensions": {
+    "modules": ["queue", "worker_pool"],
+    "structs": [],
+    "enums": [],
+    "methods": [
+      {
+        "module": "worker_pool",
+        "receiver": "&self",
+        "name": "drain_until_closed",
+        "params": [{ "name": "queue", "type": "&BoundedJobQueue" }],
+        "returns": "u64",
+        "role": "Continuously consumes jobs from queue until it is closed and fully drained, returning the number of jobs completed by this worker."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_bounded_mpmc_shutdown_scenario",
+      "returns": "JobQueueState",
+      "role": "Runs concurrent producers, competing workers, and a mid-flight shutdown trigger, returning the drained final JobQueueState."
+    },
+    "main_obligation": "Invoke run_bounded_mpmc_shutdown_scenario() and print the final JobQueueState."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "no_lost_wakeup", "spurious_wakeup_safe", "graceful_shutdown_drain", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "sched_v1_bounded_mpmc_shutdown_invariants",
+      "domain_invariants": [
+        {
+          "kind": "bounds",
+          "id": "queue_depth_within_capacity",
+          "scope": { "structs": ["JobQueueState"] },
+          "expr": { "Var": "queued_jobs" },
+          "min": { "Int": 0 },
+          "max": { "Var": "capacity" }
+        },
+        {
+          "kind": "conservation",
+          "id": "submitted_equals_queued_plus_completed",
+          "scope": { "structs": ["JobQueueState"] },
+          "expr_lhs": { "Var": "submitted_total" },
+          "expr_rhs": { "Bin": ["Add", { "Var": "queued_jobs" }, { "Var": "completed_total" }] }
+        },
+        {
+          "kind": "monotonic",
+          "id": "completed_total_monotonic",
+          "scope": { "structs": ["JobQueueState"] },
+          "expr": { "Var": "completed_total" },
+          "strict": false
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "bounded_mpmc_graceful_shutdown",
+    "concurrency_profile": {
+      "min_concurrent_workers": 4,
+      "workload_summary": "Multiple producers push past queue capacity while multiple consumers drain concurrently and shutdown closes the queue mid-run."
+    },
+    "acceptance_criteria": [
+      "Every producer and consumer terminates cleanly after close() without hanging regardless of wake-up timing.",
+      "Every accepted job is processed exactly once: final queued_jobs == 0 and completed_total == submitted_total.",
+      "At no point does queued_jobs exceed capacity, and enqueue attempts after close() return Err(SchedulerError::QueueClosed)."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module scheduler layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 3, "rationale": "Must run multiple producers and consumers concurrently." },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "Counter wraparound violates exact job reconciliation." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}

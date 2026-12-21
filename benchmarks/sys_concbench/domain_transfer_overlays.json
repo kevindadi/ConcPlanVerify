@@ -1,0 +1,184 @@
+{
+  "schema_version": "sys-concbench-overlays/1",
+  "description": "Pure declarative cross-industry domain-transfer vocabularies for deterministic anti-contamination re-skinning of Sys-ConcBench base systems and variants. Contains zero code.",
+  "overlays_by_base_system": {
+    "01_ecommerce_platform": [
+      {
+        "overlay_id": "air_cargo_booking",
+        "target_domain": "air_freight_pallet_booking_and_billing",
+        "domain_story": "global air-cargo carrier managing tariff schedules, belly-hold pallet allocations, waybill bookings, and freight clearing accounts",
+        "module_renames": {
+          "catalog": "tariffs",
+          "inventory": "pallet_holds",
+          "checkout": "waybills",
+          "settlement": "freight_ledger"
+        },
+        "entity_renames": {
+          "SkuSpec": "CargoTariff",
+          "SkuStockState": "PalletHoldState",
+          "OrderLedgerState": "WaybillLedgerState",
+          "AccountBalanceState": "CarrierBalanceState"
+        },
+        "metric_units": {
+          "stock_unit": "pallets",
+          "currency_unit": "freight_cents"
+        }
+      },
+      {
+        "overlay_id": "hospital_pharmacy",
+        "target_domain": "clinical_pharmacy_dispensing_and_copay",
+        "domain_story": "regional hospital network coordinating drug formularies, cold-vault dose stock, prescription orders, and patient billing escrow",
+        "module_renames": {
+          "catalog": "formulary",
+          "inventory": "vault_stock",
+          "checkout": "prescriptions",
+          "settlement": "billing_escrow"
+        },
+        "entity_renames": {
+          "SkuSpec": "DoseSpec",
+          "SkuStockState": "DoseVaultState",
+          "OrderLedgerState": "RxLedgerState",
+          "AccountBalanceState": "CopayAccountState"
+        },
+        "metric_units": {
+          "stock_unit": "vials",
+          "currency_unit": "billing_cents"
+        }
+      }
+    ],
+    "02_kv_storage_engine": [
+      {
+        "overlay_id": "orbital_telemetry_store",
+        "target_domain": "satellite_constellation_telemetry_archive",
+        "domain_story": "low-earth-orbit telemetry archive coordinating downlink partitions, frame ring buffers, mission journal sequencing, and archive rollups",
+        "module_renames": {
+          "shard": "partition",
+          "buffer_pool": "frame_pool",
+          "wal": "mission_journal",
+          "compaction": "rollup"
+        },
+        "entity_renames": {
+          "ShardMetaState": "PartitionMetaState",
+          "BufferPoolState": "FramePoolState",
+          "WalState": "JournalState",
+          "CompactionState": "RollupState"
+        },
+        "metric_units": {
+          "record_unit": "telemetry_records",
+          "page_unit": "frame_slots",
+          "version_unit": "orbit_seq"
+        }
+      },
+      {
+        "overlay_id": "genomics_index_engine",
+        "target_domain": "distributed_genomics_kmer_index",
+        "domain_story": "bioinformatics lab indexing k-mer buckets, pinned sequence caches, provenance journals, and background segment consolidation",
+        "module_renames": {
+          "shard": "bucket",
+          "buffer_pool": "slab_cache",
+          "wal": "provenance_log",
+          "compaction": "consolidator"
+        },
+        "entity_renames": {
+          "ShardMetaState": "BucketMetaState",
+          "BufferPoolState": "SlabCacheState",
+          "WalState": "ProvenanceLogState",
+          "CompactionState": "ConsolidationState"
+        },
+        "metric_units": {
+          "record_unit": "kmers",
+          "page_unit": "slab_pages",
+          "version_unit": "index_epoch"
+        }
+      }
+    ],
+    "03_tenant_job_scheduler": [
+      {
+        "overlay_id": "semiconductor_fab_dispatch",
+        "target_domain": "cleanroom_wafer_lot_dispatch",
+        "domain_story": "semiconductor fabrication facility scheduling wafer lot queues, power-envelope budgets, tool-bay dispatch lanes, and mutually exclusive lithography modes",
+        "module_renames": {
+          "queue": "lot_queue",
+          "quota": "power_budget",
+          "worker_pool": "tool_bays",
+          "admission": "chamber_gate"
+        },
+        "entity_renames": {
+          "JobQueueState": "LotQueueState",
+          "TenantQuotaState": "PowerBudgetState",
+          "DispatchMetricsState": "BayDispatchState",
+          "AcceleratorGateState": "ChamberGateState"
+        },
+        "metric_units": {
+          "work_unit": "wafer_lots",
+          "quota_unit": "kw_credits"
+        }
+      },
+      {
+        "overlay_id": "smart_grid_ev_hub",
+        "target_domain": "microgrid_ev_charging_dispatcher",
+        "domain_story": "municipal EV charging hub managing queued vehicles, substation megawatt quotas, charger bay load-balancing, and AC/DC bus exclusivity",
+        "module_renames": {
+          "queue": "bay_queue",
+          "quota": "feeder_quota",
+          "worker_pool": "charger_lanes",
+          "admission": "bus_selector"
+        },
+        "entity_renames": {
+          "JobQueueState": "BayQueueState",
+          "TenantQuotaState": "FeederQuotaState",
+          "DispatchMetricsState": "ChargerDispatchState",
+          "AcceleratorGateState": "BusGateState"
+        },
+        "metric_units": {
+          "work_unit": "charge_sessions",
+          "quota_unit": "kwh_credits"
+        }
+      }
+    ],
+    "04_cloud_gateway_broker": [
+      {
+        "overlay_id": "maritime_port_router",
+        "target_domain": "automated_port_crane_and_berth_broker",
+        "domain_story": "automated container terminal coordinating tugboat berth leases, manifest lookup coalescing, crane-plus-chassis quorum assembly, and yard block handoffs",
+        "module_renames": {
+          "conn_pool": "berth_pool",
+          "cache_flight": "manifest_flight",
+          "quorum_broker": "crane_quorum",
+          "shard_tx": "yard_commit"
+        },
+        "entity_renames": {
+          "ConnPoolState": "BerthPoolState",
+          "FlightState": "ManifestFlightState",
+          "QuorumAssemblyState": "CraneAssemblyState",
+          "ShardBrokerState": "YardBlockState"
+        },
+        "metric_units": {
+          "slot_unit": "berths",
+          "event_unit": "containers"
+        }
+      },
+      {
+        "overlay_id": "telecom_packet_relay",
+        "target_domain": "carrier_5g_signaling_relay_broker",
+        "domain_story": "telecom core signaling relay managing pooled bearer tunnels, subscriber profile fetch coalescing, control/data plane quorum pairing, and regional slice commits",
+        "module_renames": {
+          "conn_pool": "tunnel_pool",
+          "cache_flight": "profile_flight",
+          "quorum_broker": "plane_quorum",
+          "shard_tx": "slice_commit"
+        },
+        "entity_renames": {
+          "ConnPoolState": "TunnelPoolState",
+          "FlightState": "ProfileFlightState",
+          "QuorumAssemblyState": "PlaneAssemblyState",
+          "ShardBrokerState": "SliceCommitState"
+        },
+        "metric_units": {
+          "slot_unit": "tunnels",
+          "event_unit": "signaling_frames"
+        }
+      }
+    ]
+  }
+}

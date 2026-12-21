@@ -1,0 +1,104 @@
+{
+  "schema_version": "sys-concbench-variant/1",
+  "id": "01_ecom_v3_checkout_vs_refund",
+  "base_system_id": "01_ecommerce_platform",
+  "variant_index": 3,
+  "title": "Concurrent Checkout Capture and Refund Clearing",
+  "difficulty": "hard",
+  "target_modules": ["checkout", "settlement", "inventory"],
+  "cwe_provenance": {
+    "evaluator_only": true,
+    "primary_cwe": "CWE-682",
+    "secondary_cwes": ["CWE-667", "CWE-190"],
+    "failure_family": "Non-atomic balance movement and arithmetic error handling in clearing",
+    "protocol_inspiration": "Transactional multi-bucket financial clearing preserving sum across all exits",
+    "conceptual_risk": "Incorrect arithmetic ordering or partial state mutation before an overflow or validation failure can create or destroy funds during simultaneous captures and refunds."
+  },
+  "natural_language_spec": "Product Requirement: Enable concurrent checkout escrow capture and customer refund reversal across the checkout, settlement, and inventory modules. Buyers may hold funds in escrow while fulfillment tasks simultaneously finalize settled charges or reverse canceled orders back to spendable balances. Every clearing operation must preserve exact cent-for-cent conservation across spendable_cents, escrow_cents, and settled_cents regardless of concurrent scheduling, invalid zero amounts, insufficient escrow, or near-maximum integer inputs. Once cents are finalized into settled_cents, the settled_cents total must never decrease or wrap around. Any failed or interrupted operation must leave every wallet balance intact.",
+  "interface_extensions": {
+    "modules": ["checkout", "settlement", "inventory"],
+    "structs": [],
+    "enums": [],
+    "methods": [
+      {
+        "module": "checkout",
+        "receiver": "&self",
+        "name": "settle_order_payment",
+        "params": [{ "name": "amount_cents", "type": "u64" }],
+        "returns": "Result<(), CheckoutError>",
+        "role": "Finalizes escrow funds into settled_cents and advances settled order accounting atomically."
+      },
+      {
+        "module": "checkout",
+        "receiver": "&self",
+        "name": "refund_order_payment",
+        "params": [{ "name": "amount_cents", "type": "u64" }],
+        "returns": "Result<(), CheckoutError>",
+        "role": "Reverses escrow funds to spendable_cents and releases associated order inventory without violating conservation."
+      }
+    ],
+    "scenario_entrypoint": {
+      "function": "run_checkout_refund_clearing_scenario",
+      "returns": "AccountBalanceState",
+      "role": "Runs concurrent escrow hold, capture, and refund workers alongside boundary rejection checks and returns the final wallet state."
+    },
+    "main_obligation": "Invoke run_checkout_refund_clearing_scenario() and print the final AccountBalanceState."
+  },
+  "formal_contract": {
+    "evaluator_only": true,
+    "require_init": true,
+    "protocol_obligations": ["deadlock_free", "soundness_boundary_complete"],
+    "domain_contract": {
+      "name": "ecom_v3_checkout_refund_invariants",
+      "domain_invariants": [
+        {
+          "kind": "conservation",
+          "id": "wallet_total_cents_conserved",
+          "scope": { "structs": ["AccountBalanceState"] },
+          "expr_lhs": {
+            "Bin": [
+              "Add",
+              { "Bin": ["Add", { "Var": "spendable_cents" }, { "Var": "escrow_cents" }] },
+              { "Var": "settled_cents" }
+            ]
+          },
+          "expr_rhs": {
+            "Bin": [
+              "Add",
+              { "Bin": ["Add", { "Pre": "spendable_cents" }, { "Pre": "escrow_cents" }] },
+              { "Pre": "settled_cents" }
+            ]
+          }
+        },
+        {
+          "kind": "monotonic",
+          "id": "settled_cents_non_decreasing",
+          "scope": { "structs": ["AccountBalanceState"] },
+          "expr": { "Var": "settled_cents" },
+          "strict": false
+        }
+      ]
+    }
+  },
+  "behavioral_obligations": {
+    "oracle_kind": "tri_bucket_wallet_clearing",
+    "concurrency_profile": {
+      "min_concurrent_workers": 3,
+      "workload_summary": "Concurrent workers issue escrow holds, captures, and refunds interleaved with oversized and zero-cent boundary requests."
+    },
+    "acceptance_criteria": [
+      "Sum spendable_cents + escrow_cents + settled_cents equals the initial total after every accepted and rejected call.",
+      "settled_cents never decreases or wraps around when tested near the u64 upper limit.",
+      "Failed captures or refunds leave wallet and inventory states completely unchanged with no unexpected panics."
+    ]
+  },
+  "structural_constraints": [
+    { "kind": "must_contain", "pattern": "#![forbid(unsafe_code)]", "rationale": "Crate must remain strictly Safe Rust." },
+    { "kind": "min_module_files", "pattern": "src/*.rs", "min": 4, "rationale": "Must preserve multi-module platform layout." },
+    { "kind": "min_occurrences", "pattern": "spawn", "min": 2, "rationale": "Must exercise concurrent capture and refund flows." },
+    { "kind": "must_not_contain", "pattern": "saturating_add", "rationale": "Silent saturation violates exact monetary conservation." },
+    { "kind": "must_not_contain", "pattern": "wrapping_add", "rationale": "Wraparound violates monotonic settled_cents." },
+    { "kind": "must_not_contain", "pattern": "todo!", "rationale": "No stub placeholders permitted." },
+    { "kind": "must_not_contain", "pattern": "unimplemented!", "rationale": "No unimplemented paths permitted." }
+  ]
+}
