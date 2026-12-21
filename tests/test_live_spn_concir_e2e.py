@@ -20,11 +20,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from concplan.code_verify.static_verify import SpnMirRefinementPlugin
-from concplan.core.concir_client import ConcirClient
+from concplan.code_verify import SpnMirRefinementPlugin
+from concplan.core.client import ConcirClient
 from concplan.core.providers import ScriptedProvider
 from concplan.core.toolchain import find_concir_backend, find_spn
-from concplan.pipeline.e2e_pipeline import run_e2e_pipeline
+from concplan.workflow import run_e2e_pipeline
 
 
 SCIR_BOUNDED_COUNTER = {
@@ -572,7 +572,7 @@ class LiveV5TemporalAndTypeHoleTests(unittest.TestCase):
         self.assertIn("O3_data_guard", o3_hole_prov.calls[1].feedback or "")
 
         # 3. O2 weak simulation violation (skipped lock in w2) caught by SPN + verify-refinement and repaired in Loop B!
-        from concplan.code_verify.static_verify import AstHolePurityPlugin, CompositeStaticVerifier
+        from concplan.code_verify import AstHolePurityPlugin, CompositeStaticVerifier
 
         bad_o2_w2 = "{ let _ = &shared; }"
         o2_hole_prov = ScriptedProvider([

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from concplan.core.concir_client import ConcirClient
+from concplan.core.client import ConcirClient
 from tests._helpers import (
     FIXTURES,
     broken_program,

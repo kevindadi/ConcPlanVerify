@@ -7,15 +7,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from concplan.code_verify.static_verify import AstHolePurityPlugin, CompositeStaticVerifier
-from concplan.core.concir_client import ConcirClient
+from concplan.code_verify import AstHolePurityPlugin, CompositeStaticVerifier
+from concplan.core.client import ConcirClient
 from concplan.core.providers import ScriptedProvider
 from concplan.formalize import (
     ensure_implication_non_vacuous,
     explain_contract_data,
     validate_contract_sanity,
 )
-from concplan.pipeline.e2e import build_approved_plan, run_e2e_pipeline
+from concplan.workflow.build_stage import build_approved_plan, run_e2e_pipeline
 from concplan.planning import (
     IntentContract,
     PlanBundle,
@@ -397,7 +397,7 @@ class VerifiedPlanWorkflowTests(unittest.TestCase):
 
     def test_stepwise_subtask_code_refinement_repairs_domain_type_before_workers(self) -> None:
         import re
-        from concplan.code_verify.static_verify import O3DataGuardPlugin, SpnMirRefinementPlugin
+        from concplan.code_verify import O3DataGuardPlugin, SpnMirRefinementPlugin
         from concplan.core.providers import CandidateResponse
         from concplan.core.toolchain import find_spn
 

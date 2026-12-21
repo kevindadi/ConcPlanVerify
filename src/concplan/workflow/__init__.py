@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .build_stage import build_approved_plan, run_e2e_pipeline
 from .code_first import CodeFirstResult, resume_code_first_workflow, run_code_first_workflow
+from .fill_prompts import build_hole_fill_prompt, build_hole_repair_prompt, parse_hole_reply
 from .guards import (
     AntiOscillationGuard,
     BudgetGuard,
@@ -20,6 +22,7 @@ from .guards import (
     canonical_json_hash,
 )
 from .ledger import Checkpoint, LedgerEntry, RunLedger, WorkflowState, atomic_write_json
+from .manifest import CLAUSE_RE, E2EResult, EscalationEvent, build_traceability_manifest
 from .plan_first import (
     PlanFirstResult,
     build_plan_workflow,
@@ -73,12 +76,15 @@ __all__ = [
     "AntiOscillationGuard",
     "BudgetGuard",
     "BudgetStatus",
+    "CLAUSE_RE",
     "CandidateScore",
     "Checkpoint",
     "CheckpointUpdate",
     "CodeFirstResult",
     "Diagnosis",
     "DiagnosticRouter",
+    "E2EResult",
+    "EscalationEvent",
     "FAILURE_CATEGORIES",
     "LedgerEntry",
     "MonotonicBestCheckpoint",
@@ -89,13 +95,19 @@ __all__ = [
     "RunLedger",
     "WorkflowState",
     "atomic_write_json",
+    "build_approved_plan",
+    "build_hole_fill_prompt",
+    "build_hole_repair_prompt",
     "build_plan_workflow",
+    "build_traceability_manifest",
     "canonical_crate_hash",
     "canonical_json_hash",
+    "parse_hole_reply",
     "resume_code_first_workflow",
     "resume_plan_workflow",
     "resume_workflow",
     "revise_plan_workflow",
     "run_code_first_workflow",
+    "run_e2e_pipeline",
     "run_plan_workflow",
 ]

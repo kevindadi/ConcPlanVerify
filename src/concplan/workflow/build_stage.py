@@ -14,7 +14,7 @@ from ..code_verify.holes import (
     holes_of,
     type_holes_of,
 )
-from ..code_verify.static_verify import (
+from ..code_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
     O3DataGuardPlugin,
@@ -23,7 +23,7 @@ from ..code_verify.static_verify import (
     augment_codegen_map_with_hole_ranges,
     fill_holes_marked,
 )
-from ..core.concir_client import ConcirClient
+from ..core.client import ConcirClient
 from ..core.json_utils import exclusive_run_dir, extract_json, write_json
 from ..core.llm import LlmClient, create_llm_client, default_base_url
 from ..core.llm_trace import LlmTraceRecorder

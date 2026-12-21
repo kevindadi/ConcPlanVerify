@@ -14,7 +14,7 @@ from ..code_verify.holes import (
     o3_obligations_of,
     type_holes_of,
 )
-from ..code_verify.static_verify import (
+from ..code_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
     O3DataGuardPlugin,

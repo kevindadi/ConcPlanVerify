@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 
 from concplan.__main__ import main as cli_main
-from concplan.code_verify.static_verify import AstHolePurityPlugin, CompositeStaticVerifier
-from concplan.core.concir_client import ConcirClient
+from concplan.code_verify import AstHolePurityPlugin, CompositeStaticVerifier
+from concplan.core.client import ConcirClient
 from concplan.core.providers import ScriptedProvider
 from concplan.core.toolchain import find_concir_backend
 from concplan.formalize import (
@@ -19,7 +19,7 @@ from concplan.formalize import (
 )
 from concplan.formalize.models import GroundedEntities
 from concplan.mcp import create_server
-from concplan.pipeline.e2e_pipeline import run_e2e_pipeline
+from concplan.workflow import run_e2e_pipeline
 from concplan.planning import GoalItem, IntentContract, ScopeSpec
 
 

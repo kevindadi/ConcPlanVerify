@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..code_verify.spn_mir import attribute_rustc_errors_to_holes
+from ..code_verify.mir_refinement import attribute_rustc_errors_to_holes
 from ..core.engine import EngineResult, Verdict
 
 FAILURE_CATEGORIES = frozenset({

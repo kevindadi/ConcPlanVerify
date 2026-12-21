@@ -7,23 +7,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..code_verify.static_verify import (
+from ..code_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
     O3DataGuardPlugin,
     SpnMirRefinementPlugin,
 )
-from ..core.concir_client import ConcirClient
+from ..core.client import ConcirClient
 from ..core.engine import ConcVerifyEngine, EngineResult, Verdict
 from ..core.llm import LlmClient
 from ..core.models import ModelConfig
 from ..core.providers import CandidateProvider
 from ..core.toolchain import find_concverify
-from ..pipeline.e2e import build_approved_plan
-from ..pipeline.manifest import E2EResult
 from ..planning import PlanBundle, approve_plan, create_plan, revise_plan
+from .build_stage import build_approved_plan
 from .guards import RequirementPreservationGuard, canonical_json_hash
 from .ledger import RunLedger, WorkflowState
+from .manifest import E2EResult
 from .router import Diagnosis, DiagnosticRouter
 
 
@@ -98,7 +98,7 @@ def run_plan_workflow(
     """Run Track B Stage 0-2 (`NL -> IntentContract -> SCIR Proof -> plan.md`) with ledger persistence."""
     run_root = Path(out_dir).expanduser().resolve()
     run_root.mkdir(parents=True, exist_ok=True)
-    plan_dir = run_root / "plan"
+    plan_dir = run_root
     nl_hash = canonical_json_hash({"nl_spec": nl_spec})
 
     active_ledger = ledger or RunLedger(
@@ -221,7 +221,7 @@ def revise_plan_workflow(
     ledger: RunLedger | None = None
     if (src / "state.json").is_file():
         ledger = RunLedger.load(src)
-        plan_dir_str = ledger.checkpoint.artifacts.get("plan_dir") or str(src / "plan")
+        plan_dir_str = ledger.checkpoint.artifacts.get("plan_dir") or str(src)
         plan_target = Path(plan_dir_str)
         run_root = Path(out_dir).expanduser().resolve() if out_dir else src
     else:
@@ -236,7 +236,7 @@ def revise_plan_workflow(
         prev_bundle,
         feedback,
         client=resolved_client,
-        out_dir=run_root / "plan",
+        out_dir=run_root,
         llm_client=llm_client,
         model_config=model_config,
         intent_provider=intent_provider,

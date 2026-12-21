@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from ..core.concir_client import ConcirClient
+from ..core.client import ConcirClient
 from ..core.toolchain import find_concir_backend, find_spn
 from .holes import (
     RUSTC_ERROR_SPAN_RE,

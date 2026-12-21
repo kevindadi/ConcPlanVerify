@@ -18,7 +18,7 @@ from ..formalize import (
     explain_contract_data,
     validate_contract_sanity,
 )
-from ..pipeline.examples import examples_summary, load_example
+from ..core.examples import examples_summary, load_example
 from ..workflow.plan_first import build_plan_workflow, revise_plan_workflow, run_plan_workflow
 from ..workflow.router import DiagnosticRouter
 from .protocol import ToolSpec

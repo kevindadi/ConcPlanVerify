@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from concplan.code_verify.static_verify import (
+from concplan.code_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
     SpnMirRefinementPlugin,
@@ -20,7 +20,7 @@ from concplan.code_verify.static_verify import (
     strip_rust_comments_and_literals,
 )
 from concplan.core import toolchain
-from concplan.core.concir_client import ConcirClient
+from concplan.core.client import ConcirClient
 from tests._helpers import make_stub_binary, stub_env
 
 SAMPLE_SKELETON = """\
@@ -512,7 +512,7 @@ class SpnMirRefinementAndLockbudPluginTests(unittest.TestCase):
 
     def test_spn_unavailable_returns_unknown_never_pass(self):
         plugin = SpnMirRefinementPlugin(spn_binary=None)
-        with mock.patch("concplan.code_verify.spn_mir.find_spn", return_value=None):
+        with mock.patch("concplan.code_verify.mir_refinement.find_spn", return_value=None):
             rep = plugin.verify(
                 skeleton_dir=self.skel,
                 filled_dir=self.filled,
@@ -566,7 +566,7 @@ class SpnMirRefinementAndLockbudPluginTests(unittest.TestCase):
         fake_run, captured = self._mock_cargo_exporting_net(
             {"schema": "concir-impl-net/1", "states": [], "edges": [], "truncated": False}
         )
-        with mock.patch("concplan.code_verify.spn_mir.subprocess.run", side_effect=fake_run):
+        with mock.patch("concplan.code_verify.mir_refinement.subprocess.run", side_effect=fake_run):
             rep = plugin.verify(
                 skeleton_dir=self.skel,
                 filled_dir=self.filled,
@@ -603,7 +603,7 @@ class SpnMirRefinementAndLockbudPluginTests(unittest.TestCase):
         )
         plugin = SpnMirRefinementPlugin(client=client, spn_binary=self.fake_spn)
         fake_run, _ = self._mock_cargo_exporting_net({"schema": "concir-impl-net/1", "states": []})
-        with mock.patch("concplan.code_verify.spn_mir.subprocess.run", side_effect=fake_run):
+        with mock.patch("concplan.code_verify.mir_refinement.subprocess.run", side_effect=fake_run):
             rep = plugin.verify(
                 skeleton_dir=self.skel,
                 filled_dir=self.filled,
@@ -630,7 +630,7 @@ class SpnMirRefinementAndLockbudPluginTests(unittest.TestCase):
         )
         plugin = SpnMirRefinementPlugin(client=client, spn_binary=self.fake_spn)
         fake_run, _ = self._mock_cargo_exporting_net({"schema": "concir-impl-net/1", "truncated": True})
-        with mock.patch("concplan.code_verify.spn_mir.subprocess.run", side_effect=fake_run):
+        with mock.patch("concplan.code_verify.mir_refinement.subprocess.run", side_effect=fake_run):
             rep = plugin.verify(
                 skeleton_dir=self.skel,
                 filled_dir=self.filled,
@@ -643,7 +643,7 @@ class SpnMirRefinementAndLockbudPluginTests(unittest.TestCase):
             AstHolePurityPlugin(),
             SpnMirRefinementPlugin(spn_binary=None),
         ])
-        with mock.patch("concplan.code_verify.spn_mir.find_spn", return_value=None):
+        with mock.patch("concplan.code_verify.mir_refinement.find_spn", return_value=None):
             rep = composite.verify(
                 skeleton_dir=self.skel,
                 filled_dir=self.filled,
@@ -713,7 +713,7 @@ class SpnMirRefinementAndLockbudPluginTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
         plugin = SpnMirRefinementPlugin(client=_FakeClient(), spn_binary=self.fake_spn, modular=True)
-        with mock.patch("concplan.code_verify.spn_mir.subprocess.run", side_effect=_fake_cargo):
+        with mock.patch("concplan.code_verify.mir_refinement.subprocess.run", side_effect=_fake_cargo):
             rep = plugin.verify(
                 skeleton_dir=self.skel,
                 filled_dir=self.filled,

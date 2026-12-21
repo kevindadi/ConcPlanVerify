@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from concplan.code_verify.verifier import aggregate_statuses
-from concplan.core.concir_client import ConcirClient
+from concplan.core.client import ConcirClient
 from concplan.core.toolchain import find_concverify, find_concverify_mir
 
 

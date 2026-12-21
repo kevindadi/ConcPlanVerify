@@ -10,12 +10,12 @@ from unittest import mock
 
 from concplan.code_verify.ast_purity import AstHolePurityPlugin
 from concplan.code_verify.o3_data_guard import O3DataGuardPlugin
-from concplan.code_verify.spn_mir import SpnMirRefinementPlugin
+from concplan.code_verify.mir_refinement import SpnMirRefinementPlugin
 from concplan.code_verify.verifier import CompositeStaticVerifier
-from concplan.core.concir_client import ConcirClient
+from concplan.core.client import ConcirClient
 from concplan.core.toolchain import find_concir_backend, find_spn
-from concplan.pipeline.e2e import build_approved_plan, run_e2e_pipeline
-from concplan.pipeline.subtask_refiner import check_crate_compiles
+from concplan.workflow.build_stage import build_approved_plan, run_e2e_pipeline
+from concplan.workflow.subtask_refiner import check_crate_compiles
 from concplan.planning import create_plan
 from concplan.core.providers import ScriptedProvider
 from tests.test_planning_workflow import _sample_intent_json, _sample_scir, _valid_plan_md
@@ -186,7 +186,7 @@ class R1CodeVerifyGapsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             crate = Path(tmp) / "crate"
             _write_rust_crate(crate, "fn main() {}\n")
-            with mock.patch("concplan.pipeline.subtask_refiner.subprocess.run", side_effect=FileNotFoundError("cargo")):
+            with mock.patch("concplan.workflow.subtask_refiner.subprocess.run", side_effect=FileNotFoundError("cargo")):
                 rep = check_crate_compiles(crate, crate, cmap={})
             self.assertEqual(rep.status, "error", rep)
             self.assertFalse(rep.ok)

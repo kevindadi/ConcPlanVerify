@@ -9,9 +9,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from concplan.core.concir_client import ConcirClient
+from concplan.core.client import ConcirClient
 from concplan.core.providers import ScriptedProvider
-from concplan.pipeline.e2e import build_approved_plan
+from concplan.workflow.build_stage import build_approved_plan
 from concplan.planning import (
     IntentContract,
     PlanBundle,
@@ -212,7 +212,7 @@ class R2RequirementAndBundleTests(unittest.TestCase):
 
             client = ConcirClient(self.binary, workdir=root / "calls")
             called = {"codegen": 0}
-            with mock.patch("concplan.pipeline.e2e.default_codegen", side_effect=lambda *a, **kw: called.__setitem__("codegen", 1)):
+            with mock.patch("concplan.workflow.build_stage.default_codegen", side_effect=lambda *a, **kw: called.__setitem__("codegen", 1)):
                 res = build_approved_plan(
                     tampered,
                     client=client,

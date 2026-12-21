@@ -14,7 +14,7 @@ from .models import (
     migrate_legacy_plan_bundle,
 )
 from .validator import render_fallback_plan_markdown, validate_plan_markdown
-from .workflow import approve_plan, create_plan, reverify_plan_bundle, revise_plan
+from .planner import approve_plan, create_plan, reverify_plan_bundle, revise_plan
 
 __all__ = [
     "AssumptionItem",

@@ -10,19 +10,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from concplan.code_verify.static_verify import (
+from concplan.code_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
     StaticVerificationReport,
     StaticViolation,
 )
-from concplan.core.concir_client import ConcirClient
+from concplan.core.client import ConcirClient
 from concplan.core.prompts import (
     hole_repair_system_prompt,
     scir_generation_system_prompt,
 )
 from concplan.core.providers import ScriptedProvider
-from concplan.pipeline.e2e_pipeline import parse_hole_reply, run_e2e_pipeline
+from concplan.workflow import parse_hole_reply, run_e2e_pipeline
 
 SCIR_PROGRAM = {
     "program": "demo_counter",

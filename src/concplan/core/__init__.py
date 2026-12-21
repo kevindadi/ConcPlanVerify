@@ -1,9 +1,9 @@
-"""Core infrastructure: toolchain discovery, ConcirClient, LLM clients, providers, prompts."""
+"""Core infrastructure: toolchain discovery, ConcVerifyEngine, ConcirClient, examples, LLM clients, prompts."""
 
-from .concir_client import ConcirClient, ConcirIdentity, ConcirResult
-from .concverify_client import ConcverifyClient
+from .client import ConcirClient, ConcirIdentity, ConcirResult
 from .engine import (
     ConcVerifyEngine,
+    ConcverifyClient,
     DomainCheckRow,
     EngineResult,
     MirFactsReport,
@@ -13,6 +13,7 @@ from .engine import (
     Verdict,
 )
 from .env import load_dotenv
+from .examples import ExampleTask, examples_summary, list_examples, load_example
 from .json_utils import exclusive_run_dir, extract_json, sha256_bytes, sha256_file, sha256_text, write_json
 from .llm import DeepSeekClient, LlmClient, LlmError, QwenClient, create_llm_client, default_base_url
 from .llm_trace import LlmCallRecord, LlmTraceRecorder, TracedLlmClient
@@ -52,7 +53,8 @@ from .toolchain import (
     ToolchainConfig,
     ToolchainError,
     find_concir_backend,
-    find_lockbud,
+    find_concverify,
+    find_concverify_mir,
     find_spn,
     resolve_binary_path,
     resolve_exe_in_dir,
@@ -75,6 +77,7 @@ __all__ = [
     "DeepSeekClient",
     "DomainCheckRow",
     "EngineResult",
+    "ExampleTask",
     "MirFactsReport",
     "ProtocolReport",
     "SimulationReport",
@@ -102,14 +105,18 @@ __all__ = [
     "build_explore_feedback",
     "create_llm_client",
     "default_base_url",
+    "examples_summary",
     "exclusive_run_dir",
     "extract_json",
     "find_concir_backend",
-    "find_lockbud",
+    "find_concverify",
+    "find_concverify_mir",
     "find_spn",
     "generation_system_prompt",
     "hole_repair_system_prompt",
+    "list_examples",
     "load_dotenv",
+    "load_example",
     "local_revision_system_prompt",
     "normalize_token_usage",
     "plan_blueprint_md_system_prompt",

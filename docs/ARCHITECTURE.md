@@ -29,12 +29,11 @@ sync-ir -> mir-extractor (`concverify-mir`, nightly-2026-11-25 rustc_driver)
 
 ## 2. Python Dual-Track FSM Layer (`src/concplan/`)
 
-### 2.1 Unified Backend Facade (`concplan.core.engine`)
-- `ConcVerifyEngine` is the single typed Python interface to `concverify` + `concverify-mir`, exposing all 13 native operations with typed `Verdict`, `SoundnessBoundary`, `MirFactsReport`, `DomainCheckRow`, `ProtocolReport`, `SimulationReport`, and `EngineResult`.
-- `concverify_client.py` remains as a thin dict-returning compatibility wrapper over `ConcVerifyEngine`.
-- Legacy dead modules (`lockbud.py`, `dynamic.py`, `conformance.py`, `revision_workflow.py`) and retired placeholder commands (`check_req`, `verify_design`, `export_cvn`, `repair_context`, `evaluate_patch`, `replay`) are removed.
+### 2.1 Unified Backend Facade (`concplan.core`)
+- `core/engine.py` (`ConcVerifyEngine`, plus backward-compatible `ConcverifyClient`) is the single typed Python interface to `concverify` + `concverify-mir`, exposing all 13 native operations with typed `Verdict`, `SoundnessBoundary`, `MirFactsReport`, `DomainCheckRow`, `ProtocolReport`, `SimulationReport`, and `EngineResult`.
+- `core/client/` holds the low-level protocol wrapper (`ConcirClient`), `core/examples.py` discovers `examples/`, and legacy thin shims (`concir_client.py`, `concverify_client.py`, `static_verify.py`, `pipeline/`, `mcp/tools.py`) and retired modules (`lockbud.py`, `dynamic.py`, `conformance.py`, `revision_workflow.py`) are removed.
 
-### 2.2 Failure Triage & FSM Workflow Engine (`concplan.workflow`)
+### 2.2 Single Unified Orchestration Layer (`concplan.workflow`)
 - **`router.py` (`DiagnosticRouter`, `Diagnosis`)**: Classifies any `EngineResult` or raw report into 12 concrete failure classes (`schema_invalid`, `compile_error`, `lock_order_deadlock`, `o1_purity`, `o3_data_guard`, `lock_across_await`, `toctou_split`, `domain_invariant_fail`, `protocol_or_refinement_fail`, `soundness_boundary_incomplete`, `state_space_truncated`, `solver_unavailable_or_timeout`) with deterministic `next_action` and compact `to_prompt_feedback()`.
 - **`ledger.py` (`RunLedger`, `WorkflowState`, `Checkpoint`)**: Persists append-only `run_ledger.jsonl` transitions and atomic `state.json` snapshots (`os.replace`) for crash-safe `resume_workflow(run_dir)`.
 - **`guards.py`**:
@@ -43,7 +42,7 @@ sync-ir -> mir-extractor (`concverify-mir`, nightly-2026-11-25 rustc_driver)
   - `RequirementPreservationGuard` (backed by `planning/diff.py`): blocks dropping or weakening protocol `properties`, `preserved`, OR `domain_invariants`.
   - `BudgetGuard`: per-stage attempt caps, global wall-clock/token limits, and consecutive error circuit breaker.
 - **`code_first.py` (Track A)**: `run_code_first_workflow` / `resume_code_first_workflow` for direct crate analysis and iterative `ANALYZE_CRATE -> TRIAGE -> PATCH -> VERIFY` under FSM guards.
-- **`plan_first.py` (Track B)**: `run_plan_workflow` / `revise_plan_workflow` / `build_plan_workflow` / `resume_plan_workflow` wrapping Event-B Plan Mode (`IntentContract` with protocol + `domain_invariants`, `WAITING_APPROVAL` checkpoint, Anchor codegen, stepwise hole fill, and unified MIR + SMT refinement).
+- **`plan_first.py` + `build_stage.py` + `subtask_refiner.py` + `fill_prompts.py` + `manifest.py` (Track B)**: Unified Plan-First execution over `planning/planner.py` (Stage 0–2) and `code_verify/mir_refinement.py` (Stage 3–4), shared by both CLI (`plan`/`revise`/`build`/`resume`) and MCP.
 
 ### 2.3 Agent-First MCP (`concplan.mcp`) & CLI (`concplan.cli`)
 - **MCP (`concplan-mcp`)**: 17 focused tools (zero retired placeholders), 9 resources, 3 prompts. Every verification tool returns structured `diagnosis` + `next_action`.

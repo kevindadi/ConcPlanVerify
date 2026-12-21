@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from concplan.core.concir_client import ConcirClient
+from concplan.core.client import ConcirClient
 from concplan.model_verify.normalize import normalize
 from concplan.model_verify.runner import verify_model_candidate
 from concplan.model_verify.triage import triage_verification_failure

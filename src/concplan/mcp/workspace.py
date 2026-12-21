@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..core.concir_client import ConcirClient, ConcirResult
+from ..core.client import ConcirClient, ConcirResult
 from ..core.engine import ConcVerifyEngine
 from ..core.toolchain import find_concverify, find_concverify_mir
 

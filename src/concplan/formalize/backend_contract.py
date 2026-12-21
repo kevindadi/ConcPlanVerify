@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from ..core.concir_client import ConcirClient
+from ..core.client import ConcirClient
 from ..core.toolchain import find_concir_backend
 from .models import (
     ContractExplanation,

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..core.concir_client import ConcirClient, ConcirResult
+from ..core.client import ConcirClient, ConcirResult
 from .runner import ModelVerificationOutcome, verify_model_candidate
 
 

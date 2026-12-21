@@ -7,8 +7,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..code_verify.static_verify import StaticVerificationReport
-from ..core.concir_client import ConcirClient
+from ..code_verify import StaticVerificationReport
+from ..core.client import ConcirClient
 from ..formalize import explain_contract_data
 
 CLAUSE_RE = re.compile(r"\b([GR]\d+)\b")

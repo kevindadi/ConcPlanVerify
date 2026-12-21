@@ -9,8 +9,8 @@ from .protocol import (
     ResourceSpec,
     ToolSpec,
 )
-from .server import SERVER_INSTRUCTIONS, create_server, main
-from .tools import McpWorkspace, register_concplan_tools
+from .server import SERVER_INSTRUCTIONS, create_server, main, register_concplan_tools
+from .workspace import McpWorkspace
 
 __all__ = [
     "DEFAULT_PROTOCOL_VERSION",

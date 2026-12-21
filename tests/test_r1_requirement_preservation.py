@@ -8,10 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from concplan.code_verify.static_verify import StaticVerificationReport
-from concplan.core.concir_client import ConcirClient
+from concplan.code_verify import StaticVerificationReport
+from concplan.core.client import ConcirClient
 from concplan.core.providers import ScriptedProvider
-from concplan.pipeline.e2e import build_approved_plan
+from concplan.workflow.build_stage import build_approved_plan
 from concplan.planning import (
     AssumptionItem,
     GoalItem,

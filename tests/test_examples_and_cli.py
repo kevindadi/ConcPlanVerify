@@ -12,10 +12,10 @@ from pathlib import Path
 from unittest import mock
 
 from concplan.__main__ import main as cli_main
-from concplan.code_verify.static_verify import SpnMirRefinementPlugin
-from concplan.core.concir_client import ConcirClient
+from concplan.code_verify import SpnMirRefinementPlugin
+from concplan.core.client import ConcirClient
 from concplan.formalize import GroundedEntities, validate_contract_sanity
-from concplan.pipeline.examples import (
+from concplan.core.examples import (
     examples_summary,
     list_examples,
     load_example,
@@ -157,9 +157,9 @@ class TypedSymbolAndHoleErrorAttributionTests(unittest.TestCase):
             )
             plugin = SpnMirRefinementPlugin(spn_binary=root / "fake-spn.exe")
             with (
-                mock.patch("concplan.code_verify.spn_mir.find_spn", return_value=root / "fake-spn.exe"),
-                mock.patch("concplan.code_verify.spn_mir.find_concir_backend", return_value=root / "fake-concir.exe"),
-                mock.patch("concplan.code_verify.spn_mir.subprocess.run", return_value=fake_proc),
+                mock.patch("concplan.code_verify.mir_refinement.find_spn", return_value=root / "fake-spn.exe"),
+                mock.patch("concplan.code_verify.mir_refinement.find_concir_backend", return_value=root / "fake-concir.exe"),
+                mock.patch("concplan.code_verify.mir_refinement.subprocess.run", return_value=fake_proc),
             ):
                 rep = plugin.verify(
                     skeleton_dir=skel,
@@ -210,9 +210,9 @@ class TypedSymbolAndHoleErrorAttributionTests(unittest.TestCase):
             )
             plugin = SpnMirRefinementPlugin(spn_binary=root / "fake-spn.exe")
             with (
-                mock.patch("concplan.code_verify.spn_mir.find_spn", return_value=root / "fake-spn.exe"),
-                mock.patch("concplan.code_verify.spn_mir.find_concir_backend", return_value=root / "fake-concir.exe"),
-                mock.patch("concplan.code_verify.spn_mir.subprocess.run", return_value=fake_proc),
+                mock.patch("concplan.code_verify.mir_refinement.find_spn", return_value=root / "fake-spn.exe"),
+                mock.patch("concplan.code_verify.mir_refinement.find_concir_backend", return_value=root / "fake-concir.exe"),
+                mock.patch("concplan.code_verify.mir_refinement.subprocess.run", return_value=fake_proc),
             ):
                 rep = plugin.verify(
                     skeleton_dir=skel,
@@ -375,6 +375,8 @@ class UnifiedCliTests(unittest.TestCase):
             plan_out = json.loads(buf.getvalue())
             self.assertFalse(plan_out["approved"])
             self.assertTrue((plan_dir / "plan.md").is_file())
+            self.assertTrue((plan_dir / "state.json").is_file())
+            self.assertTrue((plan_dir / "run_ledger.jsonl").is_file())
             self.assertTrue((plan_dir / "llm_trace" / "trace_summary.json").is_file())
 
             # Without --approve, build must fail (exit 1).

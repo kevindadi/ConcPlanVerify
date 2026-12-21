@@ -3,8 +3,7 @@
 Resolution order for each binary:
 1. Explicit path passed by caller
 2. Unified environment variables (``CONCVERIFY_BIN``, ``CONCVERIFY_MIR``)
-   and legacy compatibility aliases (``CONCIR_BACKEND``, ``CONCIR_SPN``,
-   ``CONCIR_LOCKBUD`` / ``LOCKBUD_BIN``)
+   and legacy compatibility aliases (``CONCIR_BACKEND``, ``CONCIR_SPN``)
 3. ``CONCIR_TOOLCHAIN`` directory (for ``concverify``)
 4. In-repo build outputs (``backends/concverify/target/{release,debug}``)
 
@@ -128,18 +127,6 @@ def find_concir_backend(explicit: Path | str | None = None) -> Path | None:
 def find_spn(explicit: Path | str | None = None) -> Path | None:
     """Compatibility alias resolving the unified ``concverify-mir`` binary."""
     return find_concverify_mir(explicit=explicit)
-
-
-def find_lockbud(explicit: Path | str | None = None) -> Path | None:
-    """Optional external lockbud analyzer discovery via explicit path or env vars."""
-    if explicit:
-        return find_binary("lockbud", explicit=explicit)
-    return find_binary(
-        "lockbud",
-        env_vars=("CONCIR_LOCKBUD", "LOCKBUD_BIN"),
-        search_dirs=(),
-        check_toolchain_env=False,
-    )
 
 
 @dataclass(frozen=True)

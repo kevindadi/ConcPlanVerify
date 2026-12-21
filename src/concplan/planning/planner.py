@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..core.concir_client import ConcirClient
+from ..core.client import ConcirClient
 from ..core.json_utils import extract_json
 from ..core.llm import LlmClient, create_llm_client, default_base_url
 from ..core.llm_trace import LlmTraceRecorder

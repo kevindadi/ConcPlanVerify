@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from concplan.core.concir_client import ConcirClient
+from concplan.core.client import ConcirClient
 from concplan.core.env import load_dotenv
 from concplan.core.json_utils import extract_json, sha256_bytes, sha256_file, sha256_text
 from concplan.core.llm import DeepSeekClient, QwenClient, _resolve_api_key, create_llm_client

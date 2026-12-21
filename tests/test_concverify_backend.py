@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from concplan.core.concverify_client import ConcverifyClient
+from concplan.core.engine import ConcverifyClient
 from concplan.core.toolchain import find_concverify, find_concverify_mir
 
 

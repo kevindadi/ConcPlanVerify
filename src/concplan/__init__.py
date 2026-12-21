@@ -1,17 +1,16 @@
-"""ConcPlanVerify v8 — NL-Only Verified Plan Mode -> Formally Verified Safe Rust.
+"""ConcPlanVerify v9 — Dual-Track FSM Verification & Agent-First MCP for Concurrent Rust.
 
 Public entry points:
-- Concurrency Plan Mode: ``create_plan``, ``revise_plan``, ``approve_plan``, ``PlanBundle``
-- Formal Contract & Explanations: ``IntentContract``, ``validate_contract_sanity``, ``explain_contract_data``
-- Core clients & LLM providers: ``ConcirClient``, ``create_llm_client``, ``LlmTraceRecorder``
-- Model-level verification & triage: ``verify_model_candidate``, ``triage_verification_failure``
-- Codegen & static/dynamic verification: ``codegen``, ``CompositeStaticVerifier``, ``build_approved_plan``
-- Traceable E2E pipeline & examples: ``run_e2e_pipeline``, ``list_examples``, ``load_example``
+- Dual-Track FSM Workflows: ``run_code_first_workflow``, ``run_plan_workflow``, ``revise_plan_workflow``, ``build_plan_workflow``, ``resume_workflow``
+- Unified Rust Formal Engine: ``ConcVerifyEngine``, ``DiagnosticRouter``, ``RunLedger``
+- Plan Mode & Contracts: ``create_plan``, ``revise_plan``, ``approve_plan``, ``PlanBundle``, ``validate_contract_sanity``, ``explain_contract_data``
+- Code Verification & Examples: ``codegen``, ``CompositeStaticVerifier``, ``MirRefinementPlugin``, ``list_examples``, ``load_example``
 """
 
 from .code_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
+    MirRefinementPlugin,
     O3DataGuardPlugin,
     SpnMirRefinementPlugin,
     StaticVerificationReport,
@@ -40,6 +39,7 @@ from .core import (
     DeepSeekClient,
     DomainCheckRow,
     EngineResult,
+    ExampleTask,
     LlmCallRecord,
     LlmCandidateProvider,
     LlmClient,
@@ -58,10 +58,15 @@ from .core import (
     Verdict,
     create_llm_client,
     default_base_url,
+    examples_summary,
     extract_json,
     find_concir_backend,
+    find_concverify,
+    find_concverify_mir,
     find_spn,
+    list_examples,
     load_dotenv,
+    load_example,
 )
 from .formalize import (
     ContractExplanation,
@@ -83,16 +88,6 @@ from .model_verify import (
     normalize,
     triage_verification_failure,
     try_deterministic_lock_repair,
-)
-from .pipeline import (
-    E2EResult,
-    EscalationEvent,
-    ExampleTask,
-    build_approved_plan,
-    examples_summary,
-    list_examples,
-    load_example,
-    run_e2e_pipeline,
 )
 from .planning import (
     AssumptionItem,
@@ -116,18 +111,22 @@ from .workflow import (
     CodeFirstResult,
     Diagnosis,
     DiagnosticRouter,
+    E2EResult,
+    EscalationEvent,
     LedgerEntry,
     MonotonicBestCheckpoint,
     PlanFirstResult,
     RequirementPreservationGuard,
     RunLedger,
     WorkflowState,
+    build_approved_plan,
     build_plan_workflow,
     resume_code_first_workflow,
     resume_plan_workflow,
     resume_workflow,
     revise_plan_workflow,
     run_code_first_workflow,
+    run_e2e_pipeline,
     run_plan_workflow,
 )
 
@@ -171,6 +170,7 @@ __all__ = [
     "LlmError",
     "LlmTraceRecorder",
     "MirFactsReport",
+    "MirRefinementPlugin",
     "ModelConfig",
     "MonotonicBestCheckpoint",
     "O3DataGuardPlugin",
@@ -219,6 +219,8 @@ __all__ = [
     "fill_holes_marked",
     "fill_type_holes_marked",
     "find_concir_backend",
+    "find_concverify",
+    "find_concverify_mir",
     "find_spn",
     "fn_holes_of",
     "holes_of",

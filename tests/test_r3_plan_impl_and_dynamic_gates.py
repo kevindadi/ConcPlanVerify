@@ -11,12 +11,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from concplan.code_verify.spn_mir import SpnMirRefinementPlugin
+from concplan.code_verify.mir_refinement import SpnMirRefinementPlugin
 from concplan.code_verify.verifier import StaticVerificationReport
-from concplan.core.concir_client import ConcirClient
+from concplan.core.client import ConcirClient
 from concplan.core.providers import ScriptedProvider
 from concplan.core.toolchain import find_spn
-from concplan.pipeline.e2e import build_approved_plan
+from concplan.workflow.build_stage import build_approved_plan
 from concplan.planning import PlanBundle, approve_plan, create_plan, diff_intent_contracts, revise_plan
 from tests._helpers import real_binary
 from tests.test_planning_workflow import _sample_intent_json, _sample_scir, _valid_plan_md

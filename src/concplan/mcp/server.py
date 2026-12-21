@@ -19,8 +19,16 @@ from ..core.prompts import (
     scir_generation_system_prompt,
 )
 from ..core.toolchain import REPO
+from .handlers_code import build_code_tool_specs
+from .handlers_model import build_model_tool_specs
 from .protocol import McpServer, PromptArgument, PromptSpec, ResourceSpec
-from .tools import McpWorkspace, register_concplan_tools
+from .workspace import McpWorkspace
+
+
+def register_concplan_tools(server: McpServer, ws: McpWorkspace) -> None:
+    """Register all ConcPlanVerify v9 MCP tools on ``server``."""
+    for spec in [*build_model_tool_specs(ws), *build_code_tool_specs(ws)]:
+        server.register_tool(spec)
 
 SERVER_INSTRUCTIONS = """ConcPlanVerify v9 MCP server for Dual-Track Formally Verified Concurrent Rust.
 

@@ -12,27 +12,29 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..code_verify.ast_purity import AstHolePurityPlugin
-from ..code_verify.holes import fn_holes_of, holes_of, type_holes_of
-from ..code_verify.o3_data_guard import O3DataGuardPlugin
-from ..code_verify.spn_mir import (
-    _detect_spn_toolchain,
-    _inject_toolchain_runtime_env,
-    attribute_rustc_errors_to_holes,
-)
-from ..core.toolchain import find_spn
 from ..code_verify.holes import (
     augment_codegen_map_with_hole_ranges,
     fill_holes_marked,
     fn_hole_meta_index,
+    fn_holes_of,
     hole_meta_index,
+    holes_of,
     type_hole_meta_index,
+    type_holes_of,
 )
-from ..code_verify.static_verify import (
-    CompositeStaticVerifier,
+from ..code_verify.mir_refinement import (
     SpnMirRefinementPlugin,
+    _detect_spn_toolchain,
+    _inject_toolchain_runtime_env,
+    attribute_rustc_errors_to_holes,
+)
+from ..code_verify.o3_data_guard import O3DataGuardPlugin
+from ..code_verify.verifier import (
+    CompositeStaticVerifier,
     StaticVerificationReport,
     StaticViolation,
 )
+from ..core.toolchain import find_spn
 from ..core.llm_trace import LlmTraceRecorder
 from ..core.providers import CandidateProvider, CandidateRequest
 from ..planning.models import SubtaskSpec

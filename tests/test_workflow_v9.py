@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from concplan.__main__ import main as cli_main
-from concplan.core.concir_client import ConcirClient
+from concplan.core.client import ConcirClient
 from concplan.core.engine import ConcVerifyEngine, EngineResult, Verdict
 from concplan.core.providers import ScriptedProvider
 from concplan.core.toolchain import find_concverify, find_concverify_mir

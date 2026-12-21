@@ -8,23 +8,29 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ..code_verify.static_verify import (
+from ..code_verify import (
     AstHolePurityPlugin,
     CompositeStaticVerifier,
     O3DataGuardPlugin,
     SpnMirRefinementPlugin,
 )
-from ..core.concir_client import ConcirClient
+from ..core.client import ConcirClient
 from ..core.engine import ConcVerifyEngine
 from ..core.env import load_dotenv
+from ..core.examples import examples_summary, load_example
 from ..core.json_utils import write_json
 from ..core.llm import LlmClient, create_llm_client, default_base_url
 from ..core.models import ModelConfig
 from ..core.providers import CandidateProvider, ScriptedProvider
-from ..pipeline.e2e import build_approved_plan, run_e2e_pipeline
-from ..pipeline.examples import examples_summary, load_example
-from ..planning import PlanBundle, approve_plan, create_plan, revise_plan
-from ..workflow import resume_workflow, run_code_first_workflow
+from ..planning import PlanBundle, approve_plan
+from ..workflow import (
+    build_plan_workflow,
+    resume_workflow,
+    revise_plan_workflow,
+    run_code_first_workflow,
+    run_e2e_pipeline,
+    run_plan_workflow,
+)
 from .parser import build_parser
 
 
@@ -271,8 +277,9 @@ def main(argv: list[str] | None = None) -> int:
             repair_prov = _load_script_provider(args.repair_script) or scir_prov
             blueprint_prov = _load_script_provider(args.blueprint_script) or fallback_script
 
+            wf_res = None
             if args.command == "revise":
-                bundle = revise_plan(
+                wf_res = revise_plan_workflow(
                     args.from_plan,
                     args.feedback,
                     client=client,
@@ -288,9 +295,11 @@ def main(argv: list[str] | None = None) -> int:
                     no_por=args.no_por,
                     approve=args.approve,
                 )
+                assert wf_res.plan_bundle is not None
+                bundle = wf_res.plan_bundle
             elif args.from_plan:
                 if args.revise:
-                    bundle = revise_plan(
+                    wf_res = revise_plan_workflow(
                         args.from_plan,
                         args.revise,
                         client=client,
@@ -306,6 +315,8 @@ def main(argv: list[str] | None = None) -> int:
                         no_por=args.no_por,
                         approve=args.approve,
                     )
+                    assert wf_res.plan_bundle is not None
+                    bundle = wf_res.plan_bundle
                 elif args.approve:
                     bundle = approve_plan(args.from_plan)
                 else:
@@ -314,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
                 nl_text = _resolve_nl_spec(args)
                 if not nl_text:
                     raise ValueError("provide --nl-spec, --nl-file, --example, or --from")
-                bundle = create_plan(
+                wf_res = run_plan_workflow(
                     nl_text,
                     client=client,
                     out_dir=args.out,
@@ -330,6 +341,8 @@ def main(argv: list[str] | None = None) -> int:
                     enable_deterministic_repair=not args.no_deterministic_repair,
                     approve=args.approve,
                 )
+                assert wf_res.plan_bundle is not None
+                bundle = wf_res.plan_bundle
 
             if args.command == "plan" and args.interactive:
                 while not bundle.approved:
@@ -343,8 +356,8 @@ def main(argv: list[str] | None = None) -> int:
                     if reply.lower() in ("a", "approve", "yes"):
                         bundle = approve_plan(bundle)
                         break
-                    bundle = revise_plan(
-                        bundle,
+                    wf_res = revise_plan_workflow(
+                        bundle.out_dir or args.out,
                         reply,
                         client=client,
                         llm_client=llm_client,
@@ -358,8 +371,14 @@ def main(argv: list[str] | None = None) -> int:
                         no_por=args.no_por,
                         approve=False,
                     )
+                    assert wf_res.plan_bundle is not None
+                    bundle = wf_res.plan_bundle
 
             payload = _plan_summary_payload(bundle)
+            if wf_res is not None:
+                payload["workflow_state"] = wf_res.state
+                payload["state_path"] = wf_res.state_path
+                payload["ledger_path"] = wf_res.ledger_path
             if args.report:
                 write_json(args.report, payload)
             print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -370,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
             fallback_script = _load_script_provider(args.script) if args.provider == "scripted" else None
             hole_prov = _load_script_provider(args.hole_script) or fallback_script
             verifier = _build_static_verifier(args, client)
-            result = build_approved_plan(
+            wf_res = build_plan_workflow(
                 args.plan,
                 client=client,
                 out_dir=args.out if args.out != str(Path.cwd() / "concplan-out") else None,
@@ -385,16 +404,32 @@ def main(argv: list[str] | None = None) -> int:
                 auto_escalate_replan=args.auto_escalate_replan,
                 modular_refinement=args.modular_refinement,
                 focus_modules=args.focus_module,
-                codegen_mode="anchor",
                 taskwise=False if args.monolithic_fill else None,
+                solver=args.solver,
+                require_init=args.require_init,
             )
-            payload = result.as_dict()
+            if wf_res.build_result is not None:
+                payload = wf_res.build_result.as_dict()
+                payload["workflow_state"] = wf_res.state
+                payload["state_path"] = wf_res.state_path
+                payload["ledger_path"] = wf_res.ledger_path
+                status = wf_res.build_result.status
+            else:
+                payload = {
+                    "status": "failed",
+                    "ok": False,
+                    "workflow_state": wf_res.state,
+                    "state_path": wf_res.state_path,
+                    "ledger_path": wf_res.ledger_path,
+                    "error": wf_res.error,
+                }
+                status = "failed"
             if args.report:
                 write_json(args.report, payload)
             print(json.dumps(payload, ensure_ascii=False, indent=2))
-            if result.status == "verified":
+            if status == "verified":
                 return 0
-            if result.status in ("unknown", "needs_plan_reapproval"):
+            if status in ("unknown", "needs_plan_reapproval"):
                 return 3
             return 1
 
